@@ -7,18 +7,20 @@
 //!
 //! | Trust Atom | Reputon | Notes |
 //! |---|---|---|
-//! | `source` | `rater` | |
-//! | `target` | `rated` | |
+//! | `source` | `rater` | A `dns:` URI is written as the bare domain name |
+//! | `target` | `rated` | Likewise |
 //! | `content` | `assertion` | [`DEFAULT_ASSERTION`] (`"trust"`) when there is no content |
 //! | `value` (`-1..=1`) | `rating` (`0..=1`) | `rating = (value + 1) / 2`, `value = 2 × rating − 1` |
 //! | `timestamp` | `generated` | Whole seconds since 1970; see `trustgraph-timestamp` |
+//! | `replaces` | `trustgraph-replaces` | `ipfs://bafkrei…`, as in the credential |
 //! | `extra` | `trustgraph-extra` | An object of strings, copied as is |
 //! | rollup `extra.confidence` | `confidence` | Only for rollups (`extra.rollup = "agent-lens"`) |
 //! | rollup `extra.raters` | `sample-size` | Only for rollups |
 //!
 //! Trust Graph reputons use the application name [`APPLICATION`]
 //! (`"trustgraph"`). RFC 7071 asks that extension members be prefixed with the
-//! application name, hence `trustgraph-extra` and `trustgraph-timestamp`.
+//! application name, hence `trustgraph-extra`, `trustgraph-replaces` and
+//! `trustgraph-timestamp`.
 //! The latter holds the exact RFC 3339 timestamp, and is only written when
 //! `generated` can't hold it exactly (fractional seconds, or before 1970).
 //!
@@ -26,10 +28,10 @@
 //!
 //! - an atom without a value can't be converted (a reputon needs a rating);
 //! - content that is exactly `"trust"` comes back as no content;
-//! - a signed credential's proof is dropped (reputons are not signed);
-//! - values with more than 14 decimal places can lose precision, because a
-//!   rating is a JSON number (a double). Values have nine significant
-//!   figures, so this only affects values smaller than about `0.00001`.
+//! - a signed credential's proof is dropped (reputons are not signed).
+//!
+//! Values have at most nine decimal places, so every rating has at most ten
+//! and is exact as a JSON number (a double): values never lose precision.
 //!
 //! Ratings are written exactly, which is lossless but can exceed the
 //! three decimal places RFC 7071 recommends (it is a SHOULD NOT).
@@ -37,8 +39,10 @@
 //! Reputons from other applications (such as RFC 7073's `email-id`) convert
 //! too: the assertion becomes the content, and every other member becomes an
 //! `extra` field (as a string), plus `extra["reputon-application"]` naming
-//! the application. Raters and rated entities must still be valid atom
-//! identifiers, so `"Alex Rodriguez"` (with a space) is rejected.
+//! the application. A bare domain name as rater or rated entity (as in RFC
+//! 7073's `email-id`) becomes a `dns:` URI ([`DNS_SCHEME`]); anything else
+//! must already be a valid atom identifier, an absolute URI, so
+//! `"Alex Rodriguez"` is rejected.
 //!
 //! [RFC 7070]: https://www.rfc-editor.org/rfc/rfc7070
 //! [RFC 7071]: https://www.rfc-editor.org/rfc/rfc7071
@@ -63,7 +67,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::{Error, Result, TrustAtom, Value};
+use crate::{ContentId, Error, Result, TrustAtom, Value};
 
 /// The media type of a reputation response ([RFC 7071 §7.1](https://www.rfc-editor.org/rfc/rfc7071#section-7.1)).
 pub const MEDIA_TYPE: &str = "application/reputon+json";
@@ -77,12 +81,54 @@ pub const DEFAULT_ASSERTION: &str = "trust";
 /// Extension member holding an atom's `extra` fields.
 pub const EXTRA_MEMBER: &str = "trustgraph-extra";
 
+/// Extension member holding the credential an atom replaces, as
+/// `ipfs://bafkrei…`.
+pub const REPLACES_MEMBER: &str = "trustgraph-replaces";
+
 /// Extension member holding an exact RFC 3339 timestamp, when `generated`
 /// can't represent it.
 pub const TIMESTAMP_MEMBER: &str = "trustgraph-timestamp";
 
 /// The `extra` key that records a foreign reputon's application name.
 pub const APPLICATION_EXTRA: &str = "reputon-application";
+
+/// The URI scheme for domain names ([RFC 4501]). RFC 7071 raters are domain
+/// names, and atom identifiers must be absolute URIs, so a bare domain name
+/// in a reputon is the atom identifier `dns:<name>`, and back.
+///
+/// [RFC 4501]: https://www.rfc-editor.org/rfc/rfc4501
+pub const DNS_SCHEME: &str = "dns:";
+
+/// True for a domain name such as `rep.example.net`: two or more labels of
+/// letters, digits and inner hyphens (RFC 1123), the last not all digits (so
+/// numbers and IPv4 addresses don't count).
+fn is_domain_name(s: &str) -> bool {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    s.len() <= 253
+        && s.contains('.')
+        && s.split('.').all(label)
+        && s.rsplit('.').next().is_some_and(|tld| !tld.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// An atom identifier as a reputon `rater` or `rated`: `dns:<name>` becomes
+/// the bare domain name RFC 7071 expects; anything else is unchanged.
+fn reputon_id(id: &str) -> String {
+    match id.strip_prefix(DNS_SCHEME) {
+        Some(name) if is_domain_name(name) => name.to_owned(),
+        _ => id.to_owned(),
+    }
+}
+
+/// A reputon `rater` or `rated` as an atom identifier: a bare domain name
+/// becomes a `dns:` URI; anything else is unchanged (and still validated).
+fn atom_id(id: &str) -> String {
+    if is_domain_name(id) { format!("{DNS_SCHEME}{id}") } else { id.to_owned() }
+}
 
 /// A reputation response: the body of an `application/reputon+json`
 /// document ([RFC 7071 §6.2.2](https://www.rfc-editor.org/rfc/rfc7071#section-6.2.2)).
@@ -194,7 +240,7 @@ pub fn value_to_rating(value: Value) -> f64 {
 }
 
 /// Maps a reputon rating (`0..=1`) to an atom value (`-1..=1`):
-/// `2 × rating − 1`, rounded to nine significant figures.
+/// `2 × rating − 1`, rounded to nine decimal places.
 ///
 /// # Errors
 ///
@@ -202,7 +248,7 @@ pub fn value_to_rating(value: Value) -> f64 {
 pub fn rating_to_value(rating: f64) -> Result<Value> {
     check_unit("rating", rating)?;
     // The double nearest 0.95 is 0.94999999999999995559…; rounding the value
-    // to nine significant figures recovers the 0.9 that was meant.
+    // to nine decimal places recovers the 0.9 that was meant.
     // With rating = m / 10^s: 2 × rating − 1 = (2m − 10^s) / 10^s.
     // (Integer arithmetic keeps the WebAssembly build small.)
     let unrepresentable = || Error::InvalidReputon(format!("rating {} is not representable", number(rating)));
@@ -275,6 +321,9 @@ impl Reputon {
         if !atom.extra.is_empty() {
             extensions.insert(EXTRA_MEMBER.to_owned(), serde_json::to_value(&atom.extra)?);
         }
+        if let Some(replaces) = atom.replaces {
+            extensions.insert(REPLACES_MEMBER.to_owned(), Json::String(replaces.to_iri()));
+        }
         let generated = atom.timestamp.and_then(|t| u64::try_from(t.as_second()).ok());
         if let Some(timestamp) = atom.timestamp {
             if generated.is_none() || timestamp.subsec_nanosecond() != 0 {
@@ -291,9 +340,9 @@ impl Reputon {
             .filter(|c| (0.0..=1.0).contains(c));
         let sample_size = atom.extra.get("raters").filter(|_| rollup).and_then(|n| n.parse::<u64>().ok());
         Ok(Self {
-            rater: atom.source.clone(),
+            rater: reputon_id(&atom.source),
             assertion: atom.content.clone().unwrap_or_else(|| DEFAULT_ASSERTION.to_owned()),
-            rated: atom.target.clone(),
+            rated: reputon_id(&atom.target),
             rating: value_to_rating(value),
             confidence,
             normal_rating: None,
@@ -340,7 +389,7 @@ impl Reputon {
             copy("expires", expires.to_string());
         }
         for (key, value) in &self.extensions {
-            if key == EXTRA_MEMBER || key == TIMESTAMP_MEMBER {
+            if [EXTRA_MEMBER, REPLACES_MEMBER, TIMESTAMP_MEMBER].contains(&key.as_str()) {
                 continue;
             }
             copy(
@@ -367,13 +416,19 @@ impl Reputon {
             ),
             (None, None) => None,
         };
+        let replaces = match self.extensions.get(REPLACES_MEMBER) {
+            Some(Json::String(iri)) => Some(ContentId::from_iri(iri)?),
+            Some(_) => return Err(Error::InvalidReputon(format!("{REPLACES_MEMBER} must be a string"))),
+            None => None,
+        };
         let content = if ours && self.assertion == DEFAULT_ASSERTION { None } else { Some(self.assertion.clone()) };
         let atom = TrustAtom {
-            source: self.rater.clone(),
-            target: self.rated.clone(),
+            source: atom_id(&self.rater),
+            target: atom_id(&self.rated),
             content,
             value: Some(rating_to_value(self.rating)?),
             timestamp,
+            replaces,
             extra,
         };
         atom.validate()?;
@@ -451,17 +506,20 @@ mod tests {
         for bad in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
             assert!(rating_to_value(bad).is_err(), "{bad}");
         }
-        // Tiny values lose digits: 0.5 + 0.5e-10·1.23456789 needs 19 digits.
-        let tiny = value("0.000000000123456789");
-        assert_ne!(rating_to_value(value_to_rating(tiny)).unwrap(), tiny);
+        // Values have nine decimal places, so even the smallest round-trips.
+        for v in ["0.000000001", "-0.999999999", "0.987654321"] {
+            assert_eq!(rating_to_value(value_to_rating(value(v))).unwrap(), value(v), "{v}");
+        }
     }
 
     #[test]
     fn atom_round_trip() {
+        let replaced = ContentId::of_bytes(b"an earlier credential");
         let atom = TrustAtom::new("did:key:z6MkAlice", "https://sushi.example")
             .with_content("sushi, ramen")
             .with_value(value("-0.25"))
             .with_timestamp("2026-10-05T12:00:00Z".parse().unwrap())
+            .with_replaces(replaced)
             .with_extra("lang", "en");
         let reputon = Reputon::from_atom(&atom).unwrap();
         assert_eq!(
@@ -473,18 +531,26 @@ mod tests {
                 "rating": 0.375,
                 "generated": 1_791_201_600,
                 "trustgraph-extra": { "lang": "en" },
+                "trustgraph-replaces": replaced.to_iri(),
             })
         );
         assert_eq!(reputon.to_atom(APPLICATION).unwrap(), atom);
+
+        // A legacy `Qm…` ID is read too, and written back as `ipfs://bafkrei…`.
+        let mut legacy = reputon;
+        legacy.extensions.insert(REPLACES_MEMBER.into(), json!(replaced.to_legacy_string()));
+        assert_eq!(legacy.to_atom(APPLICATION).unwrap(), atom);
+        legacy.extensions.insert(REPLACES_MEMBER.into(), json!("nope"));
+        assert!(legacy.to_atom(APPLICATION).is_err());
     }
 
     #[test]
     fn minimal_atom_uses_default_assertion() {
-        let atom = TrustAtom::new("a", "b").with_value(Value::MAX);
+        let atom = TrustAtom::new("urn:a", "urn:b").with_value(Value::MAX);
         let reputon = Reputon::from_atom(&atom).unwrap();
         assert_eq!(
             serde_json::to_value(&reputon).unwrap(),
-            json!({"rater":"a","assertion":"trust","rated":"b","rating":1.0})
+            json!({"rater":"urn:a","assertion":"trust","rated":"urn:b","rating":1.0})
         );
         assert_eq!(reputon.to_atom(APPLICATION).unwrap(), atom);
         // Lossy: content "trust" reads back as no content.
@@ -498,20 +564,21 @@ mod tests {
 
     #[test]
     fn atoms_without_values_are_rejected() {
-        let err = Response::from_atoms([&TrustAtom::new("a", "b")]).unwrap_err();
+        let err = Response::from_atoms([&TrustAtom::new("urn:a", "urn:b")]).unwrap_err();
         assert!(err.to_string().contains("item 1") && err.to_string().contains("no value"), "{err}");
     }
 
     #[test]
     fn inexact_timestamps_are_kept_exactly() {
         for ts in ["2026-10-05T12:00:00.5Z", "1969-12-31T23:59:59Z"] {
-            let atom = TrustAtom::new("a", "b").with_value(Value::ZERO).with_timestamp(ts.parse().unwrap());
+            let atom = TrustAtom::new("urn:a", "urn:b").with_value(Value::ZERO).with_timestamp(ts.parse().unwrap());
             let reputon = Reputon::from_atom(&atom).unwrap();
             assert_eq!(reputon.extensions[TIMESTAMP_MEMBER], json!(ts.parse::<Timestamp>().unwrap().to_string()));
             assert_eq!(reputon.to_atom(APPLICATION).unwrap(), atom);
         }
-        let atom =
-            TrustAtom::new("a", "b").with_value(Value::ZERO).with_timestamp("2026-10-05T12:00:00.5Z".parse().unwrap());
+        let atom = TrustAtom::new("urn:a", "urn:b")
+            .with_value(Value::ZERO)
+            .with_timestamp("2026-10-05T12:00:00.5Z".parse().unwrap());
         assert_eq!(Reputon::from_atom(&atom).unwrap().generated, Some(1_791_201_600));
     }
 
@@ -537,7 +604,7 @@ mod tests {
     #[test]
     fn foreign_reputons_keep_their_members_as_extras() {
         let reputon: Reputon = serde_json::from_value(json!({
-            "rater": "rep.example.net", "assertion": "spam", "rated": "example.com", "rating": 0.012,
+        "rater": "rep.example.net", "assertion": "spam", "rated": "example.com", "rating": 0.012,
             "confidence": 0.95, "normal-rating": 0.1, "sample-size": 16_938_213, "generated": 1_317_795_852,
             "expires": 1_317_799_452, "identity": "dkim", "email-id-score": [1, 2],
         }))
@@ -546,7 +613,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&atom).unwrap(),
             json!({
-                "source": "rep.example.net", "target": "example.com", "content": "spam", "value": "-0.976",
+            "source": "dns:rep.example.net", "target": "dns:example.com", "content": "spam", "value": "-0.976",
                 "timestamp": "2011-10-05T06:24:12Z",
                 "extra": {
                     "confidence": "0.95", "email-id-score": "[1,2]", "expires": "1317799452", "identity": "dkim",
@@ -554,30 +621,59 @@ mod tests {
                 },
             })
         );
+        // Written as `dns:` URIs to begin with, they import the same.
+        let mut uris = reputon;
+        (uris.rater, uris.rated) = ("dns:rep.example.net".into(), "dns:example.com".into());
+        assert_eq!(uris.to_atom("email-id").unwrap(), atom);
+        // Names that are neither domains nor URIs are still rejected.
+        uris.rated = "Alex Rodriguez".into();
+        assert!(uris.to_atom("email-id").is_err());
+    }
+
+    #[test]
+    fn domain_names_are_dns_uris() {
+        for name in ["rep.example.net", "example.com", "RatingsRUs.example.com", "xn--bcher-kva.example"] {
+            assert!(is_domain_name(name), "{name}");
+            assert_eq!(atom_id(name), format!("dns:{name}"));
+            assert_eq!(reputon_id(&atom_id(name)), name);
+        }
+        for other in ["localhost", "192.0.2.1", "0.95", "-a.example", "a..example", "a b.example", "Alex Rodriguez"] {
+            assert!(!is_domain_name(other), "{other}");
+            assert_eq!(atom_id(other), other);
+        }
+        // Only plain `dns:<name>` URIs are shortened.
+        for id in ["dns://192.0.2.1/example.com", "did:web:example.com", "https://example.com", "dns:localhost"] {
+            assert_eq!(reputon_id(id), id);
+        }
+
+        let atom = TrustAtom::new("dns:rep.example.net", "dns:example.com").with_value(value("-0.5"));
+        let reputon = Reputon::from_atom(&atom).unwrap();
+        assert_eq!((reputon.rater.as_str(), reputon.rated.as_str()), ("rep.example.net", "example.com"));
+        assert_eq!(reputon.to_atom(APPLICATION).unwrap(), atom);
     }
 
     #[test]
     fn rejects_bad_reputons() {
         let bad = |json: Json| Response::from_json(json).unwrap_err().to_string();
-        let ok = json!({"rater": "a", "assertion": "x", "rated": "b", "rating": 0.5});
+        let ok = json!({"rater": "urn:a", "assertion": "x", "rated": "urn:b", "rating": 0.5});
         assert!(bad(json!({"reputons": [ok]})).contains("application"));
         assert!(bad(json!({"application": "x", "reputons": [{"rater": "a"}]})).contains("assertion"));
         assert!(
-            bad(json!({"application": "x", "reputons": [ok, {"rater":"a","assertion":"x","rated":"b","rating":2}]}))
+            bad(json!({"application": "x", "reputons": [ok, {"rater":"urn:a","assertion":"x","rated":"urn:b","rating":2}]}))
                 .contains("reputon 2")
         );
-        assert!(bad(json!({"application": "x", "reputons": [{"rater":"a","assertion":"x","rated":"b","rating":0.5,"confidence":-1}]})).contains("confidence"));
-        assert!(bad(json!({"application": "x", "reputons": [{"rater":"a","assertion":"x","rated":"b","rating":0.5,"sample-size":-1}]})).contains("non-negative"));
+        assert!(bad(json!({"application": "x", "reputons": [{"rater":"urn:a","assertion":"x","rated":"urn:b","rating":0.5,"confidence":-1}]})).contains("confidence"));
+        assert!(bad(json!({"application": "x", "reputons": [{"rater":"urn:a","assertion":"x","rated":"urn:b","rating":0.5,"sample-size":-1}]})).contains("non-negative"));
 
         let to_atoms = |json: Json| Response::from_json(json).unwrap().to_atoms().unwrap_err().to_string();
         assert!(
             to_atoms(
-                json!({"application": "x", "reputons": [{"rater":"a b","assertion":"x","rated":"b","rating":0.5}]})
+                json!({"application": "x", "reputons": [{"rater":"urn:a b","assertion":"x","rated":"b","rating":0.5}]})
             )
             .contains("whitespace")
         );
-        assert!(to_atoms(json!({"application": "trustgraph", "reputons": [{"rater":"a","assertion":"x","rated":"b","rating":0.5,"trustgraph-extra":{"n":1}}]})).contains("trustgraph-extra"));
-        assert!(to_atoms(json!({"application": "trustgraph", "reputons": [{"rater":"a","assertion":"x","rated":"b","rating":0.5,"trustgraph-timestamp":"soon"}]})).contains("RFC 3339"));
-        assert!(to_atoms(json!({"application": "trustgraph", "reputons": [{"rater":"a","assertion":"x","rated":"b","rating":0.5,"generated":u64::MAX}]})).contains("out of range"));
+        assert!(to_atoms(json!({"application": "trustgraph", "reputons": [{"rater":"urn:a","assertion":"x","rated":"urn:b","rating":0.5,"trustgraph-extra":{"n":1}}]})).contains("trustgraph-extra"));
+        assert!(to_atoms(json!({"application": "trustgraph", "reputons": [{"rater":"urn:a","assertion":"x","rated":"urn:b","rating":0.5,"trustgraph-timestamp":"soon"}]})).contains("RFC 3339"));
+        assert!(to_atoms(json!({"application": "trustgraph", "reputons": [{"rater":"urn:a","assertion":"x","rated":"urn:b","rating":0.5,"generated":u64::MAX}]})).contains("out of range"));
     }
 }

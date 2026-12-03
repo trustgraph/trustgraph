@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+use trustgraph_core::ContentId;
 use trustgraph_core::feed::{ATOMS_FILE, INDEX_FILE, WELL_KNOWN_DIR};
 
 /// The largest `index.json` we will read.
@@ -171,11 +172,15 @@ pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
     }
 }
 
-/// True if the index has the same digest as the last pull, so the atoms
-/// need not be fetched again.
+/// True if the index has the same atoms digest as the last pull, so the
+/// atoms need not be fetched again. Digests compare as content IDs, so a
+/// legacy `Qm…` digest remembered in `following.json` matches the same
+/// digest written `bafkrei…`.
 fn unchanged(index: &Json, cached: Option<&Followed>) -> bool {
-    let digest = index.pointer("/atoms/digest").and_then(Json::as_str);
-    digest.is_some() && cached.and_then(|c| c.digest.as_deref()) == digest
+    let parse = |s: &str| s.parse::<ContentId>().ok();
+    let digest = index.pointer("/credentialSubject/atomsDigest").and_then(Json::as_str).and_then(parse);
+    let last = cached.and_then(|c| c.digest.as_deref()).and_then(parse);
+    digest.is_some() && digest == last
 }
 
 fn read_index(text: &str) -> Result<Json> {
@@ -210,11 +215,13 @@ pub struct Followed {
     /// anyone else is rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// The `updated` time of the last pulled index. Older indexes are
-    /// rejected, so a feed can't be rolled back.
+    /// When the last pulled index was published (its `validFrom`). Older
+    /// indexes are rejected, so a feed can't be rolled back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<Timestamp>,
-    /// The digest of the last pulled `atoms.ndjson`.
+    /// The digest (`atomsDigest`, a CIDv1) of the last pulled
+    /// `atoms.ndjson`. A legacy `Qm…` digest from an older `trust` is still
+    /// understood.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
     /// The index's `ETag`, sent back as `If-None-Match`.

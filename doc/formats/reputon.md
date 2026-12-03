@@ -50,12 +50,13 @@ or more responses and writes one atom per reputon; add `--to credential` or
 
 | Trust Atom | Reputon | Notes |
 |---|---|---|
-| `source` | `rater` | RFC 7071 expects a domain name; any string is allowed, and a DID works well |
-| `target` | `rated` | |
+| `source` | `rater` | An absolute URI, as for every atom: usually a DID. RFC 7071 expects a domain name: `dns:rep.example.net` is written as `rep.example.net`, and back |
+| `target` | `rated` | Likewise |
 | `content` | `assertion` | `"trust"` when the atom has no content |
 | `value` (`-1..=1`) | `rating` (`0..=1`) | `rating = (value + 1) / 2`; `value = 2 × rating − 1` |
 | `timestamp` | `generated` | Whole seconds since 1970 |
 | `timestamp`, exactly | `trustgraph-timestamp` | RFC 3339; only when `generated` can't hold it (fractions of a second, or before 1970) |
+| `replaces` | `trustgraph-replaces` | `ipfs://bafkrei…` (a credential ID); a legacy `Qm…` is accepted on import |
 | `extra` | `trustgraph-extra` | An object of strings, copied as is |
 | Rollup `extra.confidence` | `confidence` | Rollups only (`extra.rollup = "agent-lens"`) |
 | Rollup `extra.raters` | `sample-size` | Rollups only |
@@ -75,7 +76,7 @@ Graph keeps every digit instead, so that a round trip gives back the same
 atom. Consumers parse these as ordinary JSON numbers.
 
 On import, ratings are read as doubles and the value is rounded to nine
-significant figures, like every Trust Graph value. A rating written as
+decimal places, like every Trust Graph value. A rating written as
 `0.95` becomes value `0.9`, and `0.333` becomes `-0.334`.
 
 ### Rollups
@@ -97,18 +98,19 @@ travel in `trustgraph-extra`, so importing gives back the same rollup.
 RFC 7071 keeps an IANA registry of reputation applications, and asks that
 an application's own extension members be prefixed with its name. Trust Graph
 uses the application name `trustgraph`, with the extension members
-`trustgraph-extra` and `trustgraph-timestamp`.
+`trustgraph-extra`, `trustgraph-replaces` and `trustgraph-timestamp`.
 
 `trustgraph` is **not registered** with IANA. Registration needs a
 specification document (this page is a start) and expert review. The
 application would define:
 
-- **Subject (`rated`)**: any identifier without whitespace: a DID, a URL, or
-  another identifier.
+- **Subject (`rated`)**: a domain name, or any other absolute URI: a DID, a
+  URL, a `urn:`.
 - **Assertions**: free-form topics (`sushi`, `rust, programming`), with
   `trust` for general trust. `1.0` means full trust about the topic, `0.5`
   neutral, `0.0` full distrust. The scale is linear.
-- **Extension keys**: `trustgraph-extra` (an object of strings) and
+- **Extension keys**: `trustgraph-extra` (an object of strings),
+  `trustgraph-replaces` (`ipfs://` and a credential ID) and
   `trustgraph-timestamp` (an RFC 3339 time).
 
 ## Round trips
@@ -121,26 +123,26 @@ Atom → reputon → atom gives back the same atom, except:
   back as no content.
 - **Signatures are dropped.** Converting a signed credential exports its atom;
   reputons carry no proof. Keep the credentials if you need to verify them.
-- **Very small values lose digits.** A rating is a double, which holds about
-  15 significant digits. Values with up to 14 decimal places (anything not
-  smaller than about `0.00001`) are exact.
 
 Property tests check this for random atoms.
 
 ## Other applications
 
 Reputons from other applications import too, as long as `rater` and `rated`
-are valid atom identifiers (no whitespace). The assertion becomes the
+are valid atom identifiers. Atom identifiers are absolute URIs, so a bare
+domain name as `rater` or `rated` (as in RFC 7073's `email-id` examples)
+becomes a `dns:` URI ([RFC 4501](https://www.rfc-editor.org/rfc/rfc4501)),
+and is written back as the bare name on export. The assertion becomes the
 content, and every other member is kept as an `extra` field (as a string),
 along with `reputon-application`, the application's name. The `email-id`
 example from RFC 7071 §6.3 becomes:
 
 ```json
-{"source":"rep.example.net","target":"example.com","content":"spam","value":"-0.976","extra":{"confidence":"0.95","identity":"dkim","reputon-application":"email-id","sample-size":"16938213","updated":"1317795852"}}
+{"source":"dns:rep.example.net","target":"dns:example.com","content":"spam","value":"-0.976","extra":{"confidence":"0.95","identity":"dkim","reputon-application":"email-id","sample-size":"16938213","updated":"1317795852"}}
 ```
 
-The baseball examples rate `"Alex Rodriguez"`, which has a space, so they are
-rejected with a clear error.
+The baseball examples rate `"Alex Rodriguez"`, which is neither a domain name
+nor a URI, so they are rejected with a clear error.
 
 Within the `trustgraph` application, `confidence` and `sample-size` are only
 derived from rollups, so they are ignored on import; everything else

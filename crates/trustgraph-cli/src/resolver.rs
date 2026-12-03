@@ -229,13 +229,19 @@ impl Resolver {
             Ok((id, atom)) => Verification {
                 valid: true,
                 id: Some(id.to_string()),
+                credential_id: credential::credential_id(credential).ok().map(|id| id.to_string()),
                 issuer: Some(atom.source.clone()),
                 atom: Some(atom),
                 error: None,
             },
-            Err(err) => {
-                Verification { valid: false, id: None, issuer: None, atom: None, error: Some(format!("{err:#}")) }
-            }
+            Err(err) => Verification {
+                valid: false,
+                id: None,
+                credential_id: None,
+                issuer: None,
+                atom: None,
+                error: Some(format!("{err:#}")),
+            },
         }
     }
 

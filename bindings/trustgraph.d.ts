@@ -5,40 +5,62 @@
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {
+  /** An absolute URI, usually a DID (`did:key:z6Mk…`). */
   source: string;
+  /** An absolute URI: a DID, URL, `urn:…`, or `ipfs://<ID>`. */
   target: string;
   content?: string;
-  /** A decimal in -1..=1, as a string (e.g. "0.9"). */
+  /** A canonical decimal in -1..=1, as a string (e.g. "0.9"), at most 9 decimal places. */
   value?: string;
-  /** RFC 3339, e.g. "2026-01-01T00:00:00Z". */
+  /** RFC 3339, e.g. "2026-01-01T00:00:00Z". Always present once signed. */
   timestamp?: string;
+  /** The credential this atom supersedes: `ipfs://bafkrei…` (its credential ID). */
+  replaces?: string;
   extra?: Record<string, string>;
 }
 
 /** An atom as accepted on input: `value` may also be a number. */
 export type TrustAtomInput = Omit<TrustAtom, "value"> & { value?: string | number };
 
-/** A Trust Atom as a W3C Verifiable Credential 2.0, optionally signed. */
+/** A Trust Atom as a W3C Verifiable Credential 2.0 (Trust Graph v1 profile), optionally signed. */
 export interface Credential {
-  "@context": string[];
-  type: string[];
+  "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"];
+  type: ["VerifiableCredential", "TrustAtomCredential"];
   issuer: string;
+  /** Required once signed. */
   validFrom?: string;
   credentialSubject: {
     id: string;
     content?: string;
     value?: string;
     extra?: Record<string, string>;
+    replaces?: string;
   };
-  proof?: {
-    type: "DataIntegrityProof";
-    cryptosuite: "eddsa-jcs-2022";
-    created: string;
-    verificationMethod: string;
-    proofPurpose: "assertionMethod";
-    "@context"?: string[];
-    proofValue: string;
-  };
+  name?: string;
+  description?: string;
+  credentialSchema?: CredentialReference | CredentialReference[];
+  relatedResource?: CredentialReference | CredentialReference[];
+  proof?: DataIntegrityProof | DataIntegrityProof[];
+}
+
+export interface DataIntegrityProof {
+  type: "DataIntegrityProof";
+  cryptosuite: "eddsa-jcs-2022" | string;
+  created?: string;
+  /** `did:key:z6Mk…#z6Mk…` */
+  verificationMethod: string;
+  proofPurpose: "assertionMethod";
+  "@context"?: string[];
+  proofValue: string;
+}
+
+/** `credentialSchema` or `relatedResource` entries. */
+export interface CredentialReference {
+  id: string;
+  type?: string;
+  digestSRI?: string;
+  digestMultibase?: string;
+  mediaType?: string;
 }
 
 export interface KeyInfo {
@@ -51,7 +73,10 @@ export interface KeyInfo {
 
 export interface Verification {
   valid: boolean;
+  /** The atom ID (`bafkrei…`). */
   id?: string;
+  /** The credential ID (`bafkrei…`). */
+  credentialId?: string;
   issuer?: string;
   atom?: TrustAtom;
   error?: string;
@@ -112,20 +137,23 @@ export interface LensEntry {
 /** Graph formats for `renderLens`. */
 export type GraphFormat = "dot" | "mermaid";
 
-/** A feed's signed index (`index.json`). See doc/feeds.md. */
+/** A feed's signed index (`index.json`): a v1 `TrustFeedCredential`. See doc/feeds.md. */
 export interface FeedIndex {
-  "@context": string[];
-  type: "TrustFeedIndex";
+  "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"];
+  type: ["VerifiableCredential", "TrustFeedCredential"];
   /** The owner's DID: it signs the index and issued every atom. */
-  owner: string;
-  /** RFC 3339. */
-  updated: string;
-  atoms: {
-    count: number;
-    /** SHA2-256 multihash (`Qm…`) of the exact bytes of `atoms.ndjson`. */
-    digest: string;
+  issuer: string;
+  /** When the feed was published, RFC 3339. */
+  validFrom: string;
+  credentialSubject: {
+    /** The owner again: a feed is its owner's statement about itself. */
+    id: string;
+    /** The number of atoms in `atoms.ndjson`. */
+    atomCount: number;
+    /** CIDv1 (`bafkrei…`) of the exact bytes of `atoms.ndjson`. */
+    atomsDigest: string;
   };
-  proof?: Credential["proof"];
+  proof: DataIntegrityProof;
 }
 
 /** A feed's two files: `index.json` (parsed) and `atoms.ndjson` (text). */
@@ -235,12 +263,16 @@ export function generateKeypair(): KeyInfo;
 /** Derives an identity from a 32-byte seed you supply (deterministic). */
 export function keypairFromSeed(seed: Uint8Array): KeyInfo;
 export function parseAtom(input: Item): TrustAtom;
-/** Content ID (`Qm…`). */
+/** Atom ID (`bafkrei…`): the same however the atom is wrapped or signed. */
 export function atomId(input: Item): string;
+/** Credential ID (`bafkrei…`) of the exact credential, proof included. */
+export function credentialId(credential: Credential): string;
+/** Any accepted ID form (`bafkrei…`, legacy `Qm…`, `ipfs://…`) to `bafkrei…`. */
+export function normalizeId(id: string): string;
 /** Canonical JSON (RFC 8785), exactly as hashed. */
 export function canonicalAtom(input: Item): string;
 export function toCredential(atom: TrustAtomInput): Credential;
-/** `created` is RFC 3339, e.g. `new Date().toISOString()`. */
+/** `created` is RFC 3339, e.g. `new Date().toISOString()`. An atom without a timestamp is stamped with `created`. */
 export function signAtom(atom: TrustAtomInput, secretKeyMultibase: string, created: string): Credential;
 export function verify(credential: Credential): Verification;
 /** The Agent Lens: everything `root` can see in `items`, best first. */
@@ -249,7 +281,7 @@ export function lens(items: Item[], root: string, options?: LensOptions | null):
 export function rollup(items: Item[], root: string, options: LensOptions | null | undefined, at: string): TrustAtom[];
 /** Where a did:web document (`did.json`) or did:webvh log (`did.jsonl`) is published. Fetch it, then use `verifyWith`. */
 export function didDocumentUrl(did: string): string;
-/** The DID document of a `did:key`. */
+/** The DID document of a `did:key` (one `Multikey`), resolved offline. */
 export function resolveDidKey(did: string): DidDocument;
 /** Verifies a did:webvh log and resolves the DID (latest version unless `options` picks one). */
 export function resolveDidWebvh(did: string, didLog: string, options?: WebvhOptions | null): DidResolution;

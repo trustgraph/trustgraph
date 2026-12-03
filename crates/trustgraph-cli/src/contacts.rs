@@ -10,16 +10,20 @@
 //!
 //! - `@NAME` always means the contact `NAME`, and is an error if there is
 //!   no such contact.
-//! - A bare `NAME` means the contact `NAME` if one exists, and is otherwise
-//!   used as is. Contact names may only contain letters, digits, `-` and
-//!   `_`, so DIDs, URLs and anything else with a `:` or `/` are never
-//!   replaced.
+//! - A bare `NAME` means the contact `NAME` if one exists. Contact names may
+//!   only contain letters, digits, `-` and `_`, so DIDs, URLs and anything
+//!   else with a `:` or `/` are never replaced.
+//! - Anything else is used as is. Atoms only take absolute URIs, so a bare
+//!   name that is not a contact is an error (suggesting `trust contact add`).
+//!
+//! Contacts themselves must be absolute URIs (usually DIDs).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use trustgraph_core::atom::is_absolute_uri;
 
 /// The contact book.
 #[derive(Debug, Default)]
@@ -50,8 +54,8 @@ impl Contacts {
 
     /// Adds (or with `force`, replaces) a contact and saves the book.
     pub fn add(&mut self, name: &str, id: &str, force: bool) -> Result<()> {
-        if id.is_empty() || id.chars().any(char::is_whitespace) || id.starts_with('@') {
-            bail!("`{id}` is not an identifier (expected something like did:key:z6Mk…)");
+        if !is_absolute_uri(id) {
+            bail!("`{id}` is not an absolute URI (expected something like did:key:z6Mk… or https://example.com)");
         }
         if let Some(existing) = self.names.get(name) {
             if !force && existing != id {
@@ -75,7 +79,8 @@ impl Contacts {
     }
 
     /// Resolves `@NAME` or a bare contact name to its identifier; anything
-    /// else is returned unchanged. See the module docs for the rule.
+    /// else that could not be a contact name is returned unchanged. See the
+    /// module docs for the rule.
     pub fn resolve(&self, input: &str) -> Result<String> {
         if let Some(name) = input.strip_prefix('@') {
             return match self.names.get(name) {
@@ -83,7 +88,16 @@ impl Contacts {
                 None => bail!("no contact named `{name}`; add one with `trust contact add {name} <DID>`"),
             };
         }
-        Ok(self.names.get(input).cloned().unwrap_or_else(|| input.to_owned()))
+        if let Some(id) = self.names.get(input) {
+            return Ok(id.clone());
+        }
+        if !input.is_empty() && input.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+            bail!(
+                "`{input}` is not a contact or an absolute URI; give a full URI (such as did:key:z6Mk… or \
+                 https://example.com), or add a contact with `trust contact add {input} <DID>`"
+            );
+        }
+        Ok(input.to_owned())
     }
 
     /// Display names for identifiers (`did → @name`). If several contacts
@@ -113,12 +127,14 @@ mod tests {
         assert!(contacts.add("bob", "did:key:z6MkOther", false).unwrap_err().to_string().contains("--force"));
         assert!(contacts.add("eve", "has space", false).is_err());
         assert!(contacts.add("eve", "@bob", false).is_err());
+        assert!(contacts.add("eve", "eve", false).is_err(), "contacts are absolute URIs");
         contacts.add("rob", "did:key:z6MkBob", false).unwrap();
 
         let contacts = Contacts::load(path.clone()).unwrap();
         assert_eq!(contacts.resolve("@bob").unwrap(), "did:key:z6MkBob");
         assert_eq!(contacts.resolve("bob").unwrap(), "did:key:z6MkBob");
-        assert_eq!(contacts.resolve("carol").unwrap(), "carol", "unknown bare names pass through");
+        let err = contacts.resolve("carol").unwrap_err().to_string();
+        assert!(err.contains("not a contact or an absolute URI"), "{err}");
         assert_eq!(contacts.resolve("https://bob.example").unwrap(), "https://bob.example");
         assert!(contacts.resolve("@carol").unwrap_err().to_string().contains("trust contact add carol"));
         assert_eq!(contacts.labels()["did:key:z6MkBob"], "@bob");

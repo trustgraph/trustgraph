@@ -40,6 +40,14 @@
         "raters": "2",
         "rollup": "agent-lens"
       }
+    },
+    {
+      "rater": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+      "assertion": "sushi",
+      "rated": "https://sushi.example",
+      "rating": 1.0,
+      "generated": 1791331200,
+      "trustgraph-replaces": "ipfs://bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq"
     }
   ]
 }

@@ -11,11 +11,11 @@ use clap::CommandFactory;
 use jiff::{Timestamp, Unit};
 use serde_json::{Value as Json, json};
 use trustgraph_core::render::{self, GraphFormat, RenderOptions};
-use trustgraph_core::{Keypair, LensEntry, Query, Record, TrustAtom, TrustGraph, api, credential, feed};
+use trustgraph_core::{Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed};
 
 use crate::cli::{
-    AtomArgs, Cli, Command, ContactCommand, ConvertArgs, FollowArgs, Format, InputArgs, InputFormat, KeyCommand,
-    LensArgs, LensFormat, ListFormat, PublishArgs, QueryArgs, RateArgs, SignArgs,
+    AtomArgs, Cli, Command, ContactCommand, ConvertArgs, FollowArgs, Format, IdArgs, InputArgs, InputFormat,
+    KeyCommand, LensArgs, LensFormat, ListFormat, PublishArgs, QueryArgs, RateArgs, SignArgs,
 };
 use crate::did::Signer;
 use crate::feeds::{self, Fetch, Followed, Following, Location};
@@ -124,6 +124,7 @@ fn atom<W: Write>(home: &Home, args: AtomArgs, out: &mut Output<W>) -> Result<Ou
     let mut atom = TrustAtom::new(source, contacts.resolve(&args.target)?);
     atom.content = args.content;
     atom.value = args.value;
+    atom.replaces = args.replaces;
     atom.extra = args.extra.into_iter().collect();
     if !args.no_timestamp {
         atom.timestamp = Some(args.timestamp.unwrap_or_else(now));
@@ -174,9 +175,18 @@ fn verify<W: Write>(resolver: &Resolver, args: &InputArgs, out: &mut Output<W>) 
     Ok(outcome)
 }
 
-fn id<W: Write>(args: &InputArgs, out: &mut Output<W>) -> Result<Outcome> {
-    for atom in atoms_from(args)? {
-        out.line(&atom.id()?.to_string())?;
+fn id<W: Write>(args: &IdArgs, out: &mut Output<W>) -> Result<Outcome> {
+    if args.credential {
+        for (n, json) in read_items(&args.input)? {
+            if json.get("@context").is_none() {
+                bail!("item {n}: not a credential (sign it first, or drop --credential for the atom ID)");
+            }
+            out.line(&api::credential_id(&json).with_context(|| format!("item {n}"))?)?;
+        }
+    } else {
+        for atom in atoms_from(&args.input)? {
+            out.line(&atom.id()?.to_string())?;
+        }
     }
     Ok(Outcome::Success)
 }
@@ -214,9 +224,14 @@ fn add<W: Write>(home: &Home, resolver: &Resolver, args: &InputArgs, out: &mut O
     let mut store = home.open_store()?;
     for (n, json) in read_items(args)? {
         let record = record(resolver, json).with_context(|| format!("item {n}"))?;
-        let (id, signed) = (record.id, record.is_signed());
+        let (id, credential_id) = (record.id, record.credential_id()?);
         let added = store.add(record)?;
-        out.json(&json!({ "id": id, "added": added, "signed": signed }))?;
+        match credential_id {
+            Some(credential_id) => {
+                out.json(&json!({ "id": id, "added": added, "signed": true, "credentialId": credential_id }))?;
+            }
+            None => out.json(&json!({ "id": id, "added": added, "signed": false }))?,
+        }
     }
     Ok(Outcome::Success)
 }
@@ -320,7 +335,8 @@ fn lens<W: Write>(home: &Home, args: LensArgs, out: &mut Output<W>) -> Result<Ou
 
     let store = home.open_store()?;
     let q = Query { signed_only: args.signed_only, ..Query::default() };
-    let graph: TrustGraph = store.query(&q).map(|r| &r.atom).collect();
+    let records: Vec<&Record> = store.query(&q).collect();
+    let graph: TrustGraph = Supersession::current(&records)?.into_iter().map(|r| &r.atom).collect();
     let mut entries = graph.lens(&agent, &options);
     if let Some(limit) = args.limit {
         entries.truncate(limit);
@@ -513,8 +529,8 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
 
     out.json(&json!({
         "owner": did,
-        "count": feed.index["atoms"]["count"],
-        "digest": feed.index["atoms"]["digest"],
+        "count": feed.index["credentialSubject"]["atomCount"],
+        "digest": feed.index["credentialSubject"]["atomsDigest"],
         "index": index_path,
         "atoms": atoms_path,
     }))?;
@@ -634,7 +650,7 @@ fn pull_one(location: &Location, entry: &mut Followed, store: &mut Store) -> Res
     }
     entry.owner = Some(owner);
     entry.updated = Some(verified.index.updated);
-    entry.digest = Some(verified.index.atoms.digest.to_string());
+    entry.digest = Some(verified.index.atoms_digest.to_string());
     entry.etag = fetched.etag;
     entry.pulled = Some(now());
     Ok(json!({ "feed": entry.feed, "owner": entry.owner, "status": "updated", "atoms": count, "added": added }))

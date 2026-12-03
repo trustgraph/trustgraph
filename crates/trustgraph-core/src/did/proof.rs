@@ -6,16 +6,18 @@
 //! instead, so the same credential format works for `did:web` and
 //! `did:webvh` issuers, whose keys can change over time.
 
-use jiff::{Timestamp, Unit};
-use serde_json::{Map, Value as Json, json};
+use jiff::Timestamp;
+use serde_json::Value as Json;
 
-use super::{DidDocument, split_did_url};
-use crate::credential::{self, CRYPTOSUITE, PROOF_PURPOSE, PROOF_TYPE, hash_data};
+use super::DidDocument;
+use crate::credential;
 use crate::{Error, Keypair, Result, TrustAtom};
 
 /// Signs a Trust Atom as the DID that `document` describes, with `keypair`
 /// (which must be one of the document's `assertionMethod` keys). The proof's
-/// `verificationMethod` is that key's ID in the document.
+/// `verificationMethod` is that key's ID in the document. Like
+/// [`credential::sign_atom`], `created` is truncated to whole seconds and
+/// stamps an atom that has no timestamp, so the credential has a `validFrom`.
 ///
 /// For a `did:key` source, [`credential::sign_atom`] gives the same result.
 ///
@@ -35,34 +37,18 @@ pub fn sign_atom_as(atom: &TrustAtom, keypair: &Keypair, document: &DidDocument,
             document.id
         ))
     })?;
-    let unsigned = credential::to_credential(atom)?;
-    let Json::Object(doc) = unsigned else { unreachable!("credentials are objects") };
-    let created = created.round(Unit::Second).map_err(|e| Error::InvalidCredential(e.to_string()))?;
-
-    let mut proof = Map::new();
-    proof.insert("type".into(), json!(PROOF_TYPE));
-    proof.insert("cryptosuite".into(), json!(CRYPTOSUITE));
-    proof.insert("created".into(), json!(created.to_string()));
-    proof.insert("verificationMethod".into(), json!(method));
-    proof.insert("proofPurpose".into(), json!(PROOF_PURPOSE));
-    if let Some(context) = doc.get("@context") {
-        proof.insert("@context".into(), context.clone());
-    }
-    let signature = keypair.sign(&hash_data(&proof, &doc)?);
-    proof.insert("proofValue".into(), json!(format!("z{}", bs58::encode(signature).into_string())));
-
-    let mut secured = doc;
-    secured.insert("proof".into(), Json::Object(proof));
-    Ok(Json::Object(secured))
+    credential::sign_atom_with_method(atom, keypair, &method, created)
 }
 
 /// Verifies a signed Trust Atom credential against its issuer's resolved
 /// DID document, and returns the atom.
 ///
-/// Checks that the document is the issuer's, that the proof's
-/// `verificationMethod` is one of the document's `assertionMethod` keys,
-/// and that the signature matches. Works for every method, `did:key`
-/// included (with [`DidDocument::for_did_key`]).
+/// The checks are exactly those of [`credential::verify_atom`] (the v1
+/// profile, `validFrom`, one `eddsa-jcs-2022` proof whose verification
+/// method is a DID URL of the issuer, and the signature), run by the same
+/// code; only the key comes from `document`, which must be the issuer's and
+/// list the method under `assertionMethod`. Works for every method,
+/// `did:key` included (with [`DidDocument::for_did_key`]).
 ///
 /// For `did:webvh`, pass the document that was current when the proof was
 /// made ([`webvh::DidLog::document_at`](super::webvh::DidLog::document_at)
@@ -75,58 +61,15 @@ pub fn sign_atom_as(atom: &TrustAtom, keypair: &Keypair, document: &DidDocument,
 /// key is not an assertion key, or the signature does not match, and
 /// [`Error::InvalidCredential`] if the credential is malformed.
 pub fn verify_atom_with(secured: &Json, document: &DidDocument) -> Result<TrustAtom> {
-    let atom = credential::from_credential(secured)?;
-    if atom.source != document.id {
-        return Err(Error::Verification(format!(
-            "the DID document is for `{}`, but the issuer is `{}`",
-            document.id, atom.source
-        )));
-    }
-    let bad = |msg: &str| Error::InvalidCredential(msg.into());
-    let mut doc = secured.as_object().ok_or_else(|| bad("document must be a JSON object"))?.clone();
-    let mut proof = match doc.remove("proof") {
-        Some(Json::Object(proof)) => proof,
-        Some(_) => return Err(bad("only a single proof object is supported")),
-        None => return Err(bad("document has no proof")),
-    };
-    let Some(Json::String(proof_value)) = proof.remove("proofValue") else {
-        return Err(bad("proof has no string `proofValue`"));
-    };
-    if proof.get("type") != Some(&json!(PROOF_TYPE)) || proof.get("cryptosuite") != Some(&json!(CRYPTOSUITE)) {
-        return Err(bad("proof is not a DataIntegrityProof using eddsa-jcs-2022"));
-    }
-    if proof.get("proofPurpose") != Some(&json!(PROOF_PURPOSE)) {
-        return Err(bad("proofPurpose must be assertionMethod"));
-    }
-    if proof.contains_key("created") && proof_created(secured).is_none() {
-        return Err(bad("proof `created` is not an RFC 3339 date-time"));
-    }
-    if let Some(proof_context) = proof.get("@context") {
-        let as_list = |v: &Json| match v {
-            Json::Array(items) => items.clone(),
-            other => vec![other.clone()],
-        };
-        let doc_context = doc.get("@context").map(as_list).unwrap_or_default();
-        if !doc_context.starts_with(&as_list(proof_context)) {
-            return Err(Error::Verification("proof @context does not match the document".into()));
+    if let Some(issuer) = secured.get("issuer").and_then(Json::as_str) {
+        if issuer != document.id {
+            return Err(Error::Verification(format!(
+                "the DID document is for `{}`, but the issuer is `{issuer}`",
+                document.id
+            )));
         }
     }
-    let method = proof
-        .get("verificationMethod")
-        .and_then(Json::as_str)
-        .ok_or_else(|| bad("proof has no `verificationMethod`"))?;
-    if split_did_url(method).0 != atom.source {
-        return Err(Error::Verification(format!("`{method}` is not a key of the issuer `{}`", atom.source)));
-    }
-    let key = document.assertion_key(method)?;
-    let signature: [u8; 64] = proof_value
-        .strip_prefix('z')
-        .and_then(|s| bs58::decode(s).into_vec().ok())
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| bad("`proofValue` is not a base58btc multibase Ed25519 signature"))?;
-    key.verify(&hash_data(&proof, &doc)?, &signature)
-        .map_err(|_| Error::Verification("signature does not match the document".into()))?;
-    Ok(atom)
+    credential::verify_atom_with_key(secured, &|method| document.assertion_key(method))
 }
 
 /// The `created` time of a credential's proof, if it has a valid one.
@@ -139,6 +82,7 @@ pub fn proof_created(secured: &Json) -> Option<Timestamp> {
 mod tests {
     use super::*;
     use crate::did::{Relationship, VerificationMethod};
+    use serde_json::{Map, json};
 
     fn alice() -> Keypair {
         Keypair::from_seed(&[1; 32])
@@ -167,7 +111,11 @@ mod tests {
         let doc = web_doc(&alice());
         let signed = sign_atom_as(&atom(&doc.id), &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap();
         assert_eq!(signed["proof"]["verificationMethod"], "did:web:alice.example#key-1");
-        assert_eq!(verify_atom_with(&signed, &doc).unwrap(), atom(&doc.id));
+        assert_eq!(
+            verify_atom_with(&signed, &doc).unwrap(),
+            atom(&doc.id).with_timestamp(Timestamp::UNIX_EPOCH),
+            "stamped"
+        );
         assert_eq!(proof_created(&signed), Some(Timestamp::UNIX_EPOCH));
 
         // A rotated document (new key) no longer verifies it.
@@ -201,6 +149,13 @@ mod tests {
         assert!(sign_atom_as(&atom(&doc.id), &Keypair::from_seed(&[9; 32]), &doc, Timestamp::UNIX_EPOCH).is_err());
     }
 
+    /// Signs any document with `doc`'s assertion key, bypassing the atom
+    /// checks, to build validly signed credentials that break the profile.
+    fn signed_proof_over(unsigned: &Json, doc: &DidDocument) -> Json {
+        let method = doc.assertion_method_for(&alice().public()).unwrap();
+        credential::sign_with_method(unsigned, &alice(), &method, Timestamp::UNIX_EPOCH).unwrap()
+    }
+
     #[test]
     fn rejects_malformed_proofs() {
         let doc = web_doc(&alice());
@@ -220,8 +175,26 @@ mod tests {
         let mut no_proof = signed.clone();
         no_proof.as_object_mut().unwrap().remove("proof");
         assert!(verify_atom_with(&no_proof, &doc).is_err());
+        // As in the v1 profile: one eddsa-jcs-2022 proof in a set is fine, two are not.
         let mut proof_set = signed.clone();
         proof_set["proof"] = json!([signed["proof"]]);
+        assert!(verify_atom_with(&proof_set, &doc).is_ok());
+        proof_set["proof"] = json!([signed["proof"], signed["proof"]]);
         assert!(verify_atom_with(&proof_set, &doc).is_err());
+        // A relative method (`#key-1`) is not a DID URL of the issuer.
+        let mut relative = signed.clone();
+        relative["proof"]["verificationMethod"] = json!("#key-1");
+        assert!(verify_atom_with(&relative, &doc).is_err());
+        // Credentials outside the v1 profile are rejected here too.
+        let unstamped = sign_atom_as(&atom(&doc.id), &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(unstamped["validFrom"], "1970-01-01T00:00:00Z", "signing stamps the atom");
+        let mut extra_member = credential::to_credential(&atom(&doc.id).with_timestamp(Timestamp::UNIX_EPOCH)).unwrap();
+        extra_member["stars"] = json!("5");
+        let mut no_valid_from = credential::to_credential(&atom(&doc.id)).unwrap();
+        no_valid_from.as_object_mut().unwrap().remove("validFrom");
+        for unsigned in [extra_member, no_valid_from] {
+            let proof = signed_proof_over(&unsigned, &doc);
+            assert!(verify_atom_with(&proof, &doc).is_err(), "{unsigned}");
+        }
     }
 }

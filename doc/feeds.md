@@ -11,8 +11,10 @@ format and its verification live in
 [`trustgraph_core::feed`](../crates/trustgraph-core/src/feed.rs) (pure, no
 I/O) and are exposed to JavaScript as `buildFeed` and `verifyFeed`.
 
-> Status: provisional, like the rest of the data format before 1.0
-> (roadmap Phase 1).
+The format is part of the [v1 protocol](protocol.md#7-feeds). Indexes
+written before v1 (`"type": "TrustFeedIndex"`, with `owner`, `updated` and
+a `Qm…` digest) are rejected with a message saying the owner needs to run
+`trust publish` again.
 
 ## Layout
 
@@ -20,7 +22,7 @@ A feed is a directory with two files:
 
 ```text
 feed/
-├── index.json      # signed: owner, updated, count and digest of atoms.ndjson
+├── index.json      # a signed TrustFeedCredential: owner, published, count and CID of atoms.ndjson
 └── atoms.ndjson    # signed Trust Atom credentials, one per line
 ```
 
@@ -47,36 +49,58 @@ Blank lines are ignored. Duplicate atoms are dropped when publishing.
 
 ## `index.json`
 
+The index is a **feed credential**: a W3C VC 2.0 credential of type
+`TrustFeedCredential`, in the same strict v1 profile as Trust Atom
+credentials ([protocol §7](protocol.md#7-feeds)) and signed by the same
+code. This one is the golden vector
+[`test-vectors/v1/feed/index.json`](../test-vectors/v1/feed/index.json):
+
 ```json
 {
-  "@context": ["https://trustgraph.net/ns/v1"],
-  "type": "TrustFeedIndex",
-  "owner": "did:key:z6MkqJ11EWUyVZoCziAN3vqK9Dp2uSYhUmj3rKe4WgD6HsV7",
-  "updated": "2026-10-08T15:04:08Z",
-  "atoms": {
-    "count": 1,
-    "digest": "QmYqYz1eCtgGmsmWmPM9MpGibFjKuC6PWHmGcreyWJmYZK"
+  "@context": [
+    "https://www.w3.org/ns/credentials/v2",
+    "https://trustgraph.net/ns/v1"
+  ],
+  "type": [
+    "VerifiableCredential",
+    "TrustFeedCredential"
+  ],
+  "issuer": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
+  "validFrom": "2026-10-09T09:00:00Z",
+  "credentialSubject": {
+    "id": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
+    "atomCount": 3,
+    "atomsDigest": "bafkreiapssb2dyzrnvcj6bkrydxsswxtezff4fqksksrhftd77uscir5ha"
   },
   "proof": {
     "type": "DataIntegrityProof",
     "cryptosuite": "eddsa-jcs-2022",
-    "created": "2026-10-08T15:04:08Z",
-    "verificationMethod": "did:key:z6MkqJ11…#z6MkqJ11…",
+    "created": "2026-10-09T09:00:00Z",
+    "verificationMethod": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2#z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
     "proofPurpose": "assertionMethod",
-    "@context": ["https://trustgraph.net/ns/v1"],
-    "proofValue": "z5eHM32Re6cVd…"
+    "@context": [
+      "https://www.w3.org/ns/credentials/v2",
+      "https://trustgraph.net/ns/v1"
+    ],
+    "proofValue": "zc2kGHF53KwMeQait1A6mwSFfqJXMpUALnmrFNZz4QC86ysyyYWNiJYDUJMeHdtT99o3FRFDiDqW2m1L6cKsgbsz"
   }
 }
 ```
 
-| Field | Meaning |
+| Member | Meaning |
 |---|---|
-| `type` | Always `TrustFeedIndex` |
-| `owner` | The DID that signs the index and issued every atom |
-| `updated` | When the feed was published (RFC 3339, whole seconds). Passed in by the publisher; the core never reads a clock |
-| `atoms.count` | Number of non-blank lines in `atoms.ndjson` |
-| `atoms.digest` | SHA2-256 multihash (`Qm…`, base58btc) of the exact bytes of `atoms.ndjson` |
-| `proof` | An `eddsa-jcs-2022` Data Integrity proof by `owner`, made with the same code that signs atoms |
+| `@context` | Exactly `["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"]`, as for atoms. The v1 context defines `TrustFeedCredential`, `atomCount` and `atomsDigest`, so JSON-LD tools find no undefined terms |
+| `type` | Exactly `["VerifiableCredential", "TrustFeedCredential"]` |
+| `issuer` | The owner: the DID that signs the index and issued every atom |
+| `validFrom` | When the feed was published (RFC 3339, whole seconds). Passed in by the publisher; the core never reads a clock |
+| `credentialSubject.id` | The owner again: a feed is its owner's statement about itself |
+| `credentialSubject.atomCount` | Number of non-blank lines in `atoms.ndjson` |
+| `credentialSubject.atomsDigest` | The CIDv1 (`bafkrei…`) of the exact bytes of `atoms.ndjson`, like every Trust Graph ID. A legacy `Qm…` digest is accepted when reading |
+| `proof` | An `eddsa-jcs-2022` Data Integrity proof by the owner's `did:key` (a Multikey `verificationMethod`) |
+
+Nothing else is allowed. Because the index is an ordinary Verifiable
+Credential, off-the-shelf VC libraries verify it too (CI checks this with
+Digital Bazaar's, in [`tests/js/interop.mjs`](../tests/js/interop.mjs)).
 
 The index is small and changes whenever the atoms do, so it is the only file
 a reader needs to poll.
@@ -86,12 +110,13 @@ a reader needs to poll.
 A feed is accepted only if **all** of these hold. One failure rejects the
 whole feed, and nothing from it is stored.
 
-1. The index's proof verifies, and was made by `owner`.
-2. `type` is `TrustFeedIndex`.
-3. The SHA2-256 multihash of the bytes of `atoms.ndjson` equals `atoms.digest`.
-4. Every line of `atoms.ndjson` is a signed Trust Atom credential whose proof
-   verifies and whose issuer is `owner`.
-5. The number of atoms equals `atoms.count`.
+1. The index is a v1 feed credential (exact `@context` and `type`, a DID
+   `issuer`, a `validFrom`, and nothing else).
+2. Its proof verifies, and was made by the `issuer`.
+3. The CID of the bytes of `atoms.ndjson` equals `atomsDigest`.
+4. Every line of `atoms.ndjson` is a signed v1 Trust Atom credential whose
+   proof verifies and whose issuer is the owner.
+5. The number of atoms equals `atomCount`.
 
 The digest check (3) catches any change to the atoms file after the index
 was signed. The per-atom check (4) means even a re-signed index can't vouch
@@ -128,13 +153,15 @@ directory (`trust info` shows where):
 
 - **Caching.** The index's `ETag` is sent back as `If-None-Match`, so an
   unchanged feed costs one small `304 Not Modified` request. If a host sends
-  no `ETag`, an index with the same digest as last time is still recognised,
-  and `atoms.ndjson` is not downloaded again.
+  no `ETag`, an index with the same `atomsDigest` as last time is still
+  recognised, and `atoms.ndjson` is not downloaded again. Digests are
+  compared as IDs, so a `Qm…` digest remembered by an older `trust` matches
+  the same digest written `bafkrei…`.
 - **Owner pinning.** The owner's DID is recorded on the first pull. A later
   index signed by anyone else is rejected (unfollow and follow again to
   accept a new owner).
-- **No rollbacks.** An index older than the last one pulled is rejected, so
-  an old copy of a feed can't be replayed.
+- **No rollbacks.** An index whose `validFrom` is older than the last one
+  pulled is rejected, so an old copy of a feed can't be replayed.
 
 State is only updated after a feed verifies completely. Atoms already pulled
 stay in the store after `trust unfollow` (the store is append-only).
@@ -158,4 +185,6 @@ GitHub Pages (Jekyll) does not serve directories that start with a dot.
   rather than a `did:key`.
 - Incremental feeds (paging or appending for very large feeds), and
   revocation of published atoms.
-- Other transports, such as IPFS (atom IDs are already SHA2-256 multihashes).
+- Other transports, such as IPFS. Atom and credential IDs, and
+  `atomsDigest`, are already CIDv1s, though IPFS chunks files larger than
+  one block, so a large `atoms.ndjson` would get a different CID there.

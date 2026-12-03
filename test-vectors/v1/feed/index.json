@@ -1,0 +1,29 @@
+{
+  "@context": [
+    "https://www.w3.org/ns/credentials/v2",
+    "https://trustgraph.net/ns/v1"
+  ],
+  "type": [
+    "VerifiableCredential",
+    "TrustFeedCredential"
+  ],
+  "issuer": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
+  "validFrom": "2026-10-09T09:00:00Z",
+  "credentialSubject": {
+    "id": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
+    "atomCount": 3,
+    "atomsDigest": "bafkreiapssb2dyzrnvcj6bkrydxsswxtezff4fqksksrhftd77uscir5ha"
+  },
+  "proof": {
+    "type": "DataIntegrityProof",
+    "cryptosuite": "eddsa-jcs-2022",
+    "created": "2026-10-09T09:00:00Z",
+    "verificationMethod": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2#z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
+    "proofPurpose": "assertionMethod",
+    "@context": [
+      "https://www.w3.org/ns/credentials/v2",
+      "https://trustgraph.net/ns/v1"
+    ],
+    "proofValue": "zc2kGHF53KwMeQait1A6mwSFfqJXMpUALnmrFNZz4QC86ysyyYWNiJYDUJMeHdtT99o3FRFDiDqW2m1L6cKsgbsz"
+  }
+}

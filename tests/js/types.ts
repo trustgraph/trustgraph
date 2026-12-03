@@ -13,10 +13,19 @@ const credential: TG.Credential = tg.signAtom(
 );
 const check: TG.Verification = tg.verify(credential);
 const atom: TG.TrustAtom | undefined = check.atom;
-const view: TG.LensEntry[] = tg.lens([credential, { source: "a", target: "b", value: "1" }], me.did, { topic: "sushi" });
+const view: TG.LensEntry[] = tg.lens([credential, { source: "urn:a", target: "urn:b", value: "1" }], me.did, { topic: "sushi" });
 const best: number = view[0]?.score ?? 0;
 const rollups: TG.TrustAtom[] = tg.rollup([credential], me.did, null, new Date().toISOString());
 const id: string = tg.atomId(rollups[0]!);
+const credentialId: string = tg.credentialId(credential);
+const replacing: TG.Credential = tg.signAtom(
+  { source: me.did, target: "https://sushi.example", value: "1", replaces: `ipfs://${credentialId}` },
+  me.secretKeyMultibase,
+  new Date().toISOString(),
+);
+const doc: TG.DidDocument = tg.resolveDidKey(me.did);
+const method: string | undefined = doc.verificationMethod?.[0]?.type;
+const normalized: string = tg.normalizeId(id);
 const reputons: TG.ReputonResponse = tg.toReputons(rollups);
 const rating: number = reputons.reputons[0]?.rating ?? 0;
 const sampleSize: number | undefined = reputons.reputons[0]?.["sample-size"];
@@ -27,7 +36,8 @@ const dot: string = tg.renderLens([credential], me.did, "dot", { topic: "sushi" 
 const mermaid: string = tg.renderLens([credential], me.did, "mermaid");
 const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date().toISOString());
 const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
-const owner: string | undefined = fed.owner;
+const feedOwner: string | undefined = fed.owner;
+const feedDigest: string = feed.index.credentialSubject.atomsDigest;
 
 const url: string = tg.didDocumentUrl("did:web:example.com");
 const keyDoc: TG.DidDocument = tg.resolveDidKey(me.did);
@@ -40,4 +50,4 @@ tg.lens([], me.did, { depth: "3" });
 // @ts-expect-error only dot and mermaid
 tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, url, withDoc, withLog, resolution, firstHop, dot, mermaid, owner, rating, sampleSize, back };
+export { atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid, feedOwner, feedDigest, rating, sampleSize, back };

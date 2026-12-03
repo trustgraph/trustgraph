@@ -53,13 +53,24 @@ fn sort(json: &mut Json) {
 
 #[test]
 fn rfc7071_email_id_example_becomes_atoms() {
-    let got = api::from_reputons(serde_json::from_str(EMAIL_ID).unwrap()).unwrap();
-    assert_eq!(got, atoms(EMAIL_ID_ATOMS));
+    // As printed in the RFC, raters and rated entities are bare domain
+    // names; they become `dns:` URIs (RFC 4501).
+    assert_eq!(api::from_reputons(serde_json::from_str(EMAIL_ID).unwrap()).unwrap(), atoms(EMAIL_ID_ATOMS));
+
+    // Written as `dns:` URIs to begin with, they convert the same.
+    let mut json: Json = serde_json::from_str(EMAIL_ID).unwrap();
+    for reputon in json["reputons"].as_array_mut().unwrap() {
+        for key in ["rater", "rated"] {
+            reputon[key] = format!("dns:{}", reputon[key].as_str().unwrap()).into();
+        }
+    }
+    assert_eq!(api::from_reputons(json).unwrap(), atoms(EMAIL_ID_ATOMS));
 }
 
 #[test]
 fn rfc7071_baseball_examples_rate_names_that_are_not_identifiers() {
-    // "Alex Rodriguez" has a space, so it can't be an atom's target.
+    // The rater is a domain name, but "Alex Rodriguez" is neither a domain
+    // name nor an absolute URI.
     for example in [BASEBALL, STRONG_HITTER] {
         let err = api::from_reputons(serde_json::from_str(example).unwrap()).unwrap_err();
         assert!(err.to_string().contains("reputon 1") && err.to_string().contains("whitespace"), "{err}");
