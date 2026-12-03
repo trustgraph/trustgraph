@@ -52,7 +52,7 @@ pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
         Command::Publish(args) => publish(&home, &args, out),
         Command::Follow(args) => follow(&home, &args, out),
         Command::Unfollow { feed } => unfollow(&home, &feed, out),
-        Command::Following => following(&home, out),
+        Command::Following { format } => following(&home, format.format, out),
         Command::Pull { feed } => pull(&home, feed.as_deref(), out),
         Command::Info => {
             out.json(&json!({
@@ -636,9 +636,31 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     Ok(Outcome::Success)
 }
 
-fn following<W: Write>(home: &Home, out: &mut Output<W>) -> Result<Outcome> {
-    for feed in Following::load(&home.following_path())?.feeds {
-        out.json(&feed)?;
+fn following<W: Write>(home: &Home, format: ListFormat, out: &mut Output<W>) -> Result<Outcome> {
+    let feeds = Following::load(&home.following_path())?.feeds;
+    match format {
+        ListFormat::Json => {
+            for feed in feeds {
+                out.json(&feed)?;
+            }
+        }
+        ListFormat::Table => {
+            // Owners are DIDs, so show them by contact name where there is one.
+            let labels = home.contacts()?.labels();
+            let rows: Vec<Vec<String>> = feeds
+                .iter()
+                .map(|f| {
+                    vec![
+                        f.feed.clone(),
+                        f.owner.as_deref().map(|owner| table::name(owner, &labels)).unwrap_or_default(),
+                        f.pulled.map(|t| t.to_string()).unwrap_or_default(),
+                    ]
+                })
+                .collect();
+            for line in table::layout(&["FEED", "OWNER", "PULLED"], &rows) {
+                out.line(&line)?;
+            }
+        }
     }
     Ok(Outcome::Success)
 }

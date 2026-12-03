@@ -128,7 +128,7 @@ for a forged or foreign atom.
 trust follow https://alice.github.io/trust/   # → …/trust/index.json
 trust follow alice.example                     # → https://alice.example/.well-known/trust/index.json
 trust follow ./alice-feed                      # a local directory (or file://), handy for testing
-trust following                                # the feeds you follow, and what was last pulled
+trust following [--format table]               # the feeds you follow, and what was last pulled
 trust pull                                     # fetch every feed you follow
 trust pull https://alice.github.io/trust/      # fetch one (followed or not)
 trust unfollow alice.example
@@ -143,6 +143,10 @@ How a location is resolved:
 | `https://host/some/dir` or `https://host/some/dir/` | `https://host/some/dir/index.json` |
 | `https://host/some/feed.json` | as given |
 | A local directory or `file://` URL | `DIR/index.json`, or `DIR/.well-known/trust/index.json` if only that exists |
+
+Feeds are always given by location. Contacts (`@bob`) name people, not
+feeds, so `trust follow @bob` is an error; `trust following --format table`
+does show each feed's owner by contact name when you have one for their DID.
 
 Plain `http://` URLs are accepted too, since signatures, not TLS, protect the
 content; bare domains always use HTTPS. Proxies are taken from the usual
