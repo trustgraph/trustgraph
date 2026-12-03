@@ -3,6 +3,7 @@
 mod cli;
 mod commands;
 mod contacts;
+mod feeds;
 mod home;
 mod io;
 mod prompt;
