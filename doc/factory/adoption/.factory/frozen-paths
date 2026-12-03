@@ -1,0 +1,10 @@
+# Extra frozen globs for this repo, on top of the factory's defaults.
+# The factory's agents can't edit these; CI's oracle-diff fails PRs that do
+# unless a human applies the `spec-change` label.
+schema/**
+crates/trustgraph-core/src/credential.rs
+crates/trustgraph-core/src/keys.rs
+crates/trustgraph-core/src/canonical.rs
+crates/trustgraph-core/src/id.rs
+scripts/check-core-purity.sh
+install.sh

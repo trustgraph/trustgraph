@@ -1,0 +1,83 @@
+# The factory, pinned. Bump FACTORY_SHA (in all three places) in a reviewed PR
+# to adopt a new factory version.
+name: factory
+
+on:
+  issues:
+    types: [labeled]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  schedule:
+    - cron: "17 6 * * 1"   # Monday triage
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "plan | implement | review | triage"
+        required: true
+        default: triage
+      issue:
+        description: "Issue or PR number"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  # Plan when a maintainer labels an issue factory:go.
+  plan:
+    if: github.event_name == 'issues' && github.event.label.name == 'factory:go'
+    uses: harlantwood/factory/.github/workflows/agent-run.yml@FACTORY_SHA
+    with:
+      task: plan
+      issue: ${{ github.event.issue.number }}
+      factory_ref: FACTORY_SHA
+    secrets:
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+      app_id: ${{ secrets.FACTORY_APP_ID }}
+      app_private_key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+  # Build when a maintainer approves the plan.
+  implement:
+    if: github.event_name == 'issues' && github.event.label.name == 'factory:plan-approved'
+    uses: harlantwood/factory/.github/workflows/agent-run.yml@FACTORY_SHA
+    with:
+      task: implement
+      issue: ${{ github.event.issue.number }}
+      factory_ref: FACTORY_SHA
+    secrets:
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+      app_id: ${{ secrets.FACTORY_APP_ID }}
+      app_private_key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+  triage:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.task == 'triage')
+    uses: harlantwood/factory/.github/workflows/agent-run.yml@FACTORY_SHA
+    with:
+      task: triage
+      factory_ref: FACTORY_SHA
+      max_budget_usd: 3
+      rust: false
+    secrets:
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+      app_id: ${{ secrets.FACTORY_APP_ID }}
+      app_private_key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+  manual:
+    if: github.event_name == 'workflow_dispatch' && inputs.task != 'triage'
+    uses: harlantwood/factory/.github/workflows/agent-run.yml@FACTORY_SHA
+    with:
+      task: ${{ inputs.task }}
+      issue: ${{ fromJSON(inputs.issue) }}
+      factory_ref: FACTORY_SHA
+    secrets:
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+      app_id: ${{ secrets.FACTORY_APP_ID }}
+      app_private_key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+
+  # Every PR, human or factory: did it weaken the oracle?
+  oracle-diff:
+    if: github.event_name == 'pull_request'
+    uses: harlantwood/factory/.github/workflows/oracle-diff.yml@FACTORY_SHA
+    with:
+      factory_ref: FACTORY_SHA

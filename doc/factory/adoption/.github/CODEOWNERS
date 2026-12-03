@@ -1,0 +1,16 @@
+# Humans own the oracle, the signing code and the agent config.
+*                                         @harlantwood
+/.github/                                 @harlantwood
+/.claude/                                 @harlantwood
+/.factory/                                @harlantwood
+/CLAUDE.md                                @harlantwood
+/AGENTS.md                                @harlantwood
+/crates/*/tests/                          @harlantwood
+/tests/                                   @harlantwood
+/schema/                                  @harlantwood
+/crates/trustgraph-core/src/credential.rs @harlantwood
+/crates/trustgraph-core/src/keys.rs       @harlantwood
+/crates/trustgraph-core/src/canonical.rs  @harlantwood
+/crates/trustgraph-core/src/id.rs         @harlantwood
+/deny.toml                                @harlantwood
+/Cargo.lock                               @harlantwood
