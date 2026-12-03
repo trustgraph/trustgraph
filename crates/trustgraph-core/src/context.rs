@@ -72,8 +72,16 @@ mod tests {
         let context = doc["@context"].as_object().unwrap();
         assert_eq!(context["@version"], 1.1);
         assert_eq!(context["@protected"], true);
-        let terms =
-            ["TrustAtomCredential", "TrustFeedCredential", "content", "value", "extra", "replaces", "atomCount", "atomsDigest"];
+        let terms = [
+            "TrustAtomCredential",
+            "TrustFeedCredential",
+            "content",
+            "value",
+            "extra",
+            "replaces",
+            "atomCount",
+            "atomsDigest",
+        ];
         assert_eq!(context.len(), terms.len() + 2, "@version, @protected and the terms");
         for term in terms {
             let iri = context[term].as_str().or_else(|| context[term]["@id"].as_str()).unwrap();

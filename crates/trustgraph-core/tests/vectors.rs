@@ -73,8 +73,9 @@ fn vectors() -> BTreeMap<String, String> {
     let replaces_signed = add_vector(&mut files, "replaces", &replaces, &key, time("2026-10-09T08:30:00Z"));
 
     // 4. A feed of the three: `atoms.ndjson` and its signed index.
-    let built = feed::build(&[basic_signed.clone(), minimal_signed, replaces_signed], &key, time("2026-10-09T09:00:00Z"))
-        .unwrap();
+    let built =
+        feed::build(&[basic_signed.clone(), minimal_signed, replaces_signed], &key, time("2026-10-09T09:00:00Z"))
+            .unwrap();
     assert_eq!(feed::verify(&built.index, &built.atoms).unwrap().records.len(), 3);
     files.insert("feed/atoms.ndjson".into(), built.atoms.clone());
     files.insert("feed/index.json".into(), pretty(&built.index));

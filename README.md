@@ -44,21 +44,37 @@ curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph-rust-cli/refs
 ```
 
 This puts `trust` in `~/.local/bin` (set `TRUST_INSTALL_DIR` to change it). It
-uses a prebuilt binary when the release has one for your platform, and otherwise
+runs the installer from the latest [release](https://github.com/trustgraph/trustgraph-rust-cli/releases),
+which picks the prebuilt binary for your platform (Linux glibc or musl, macOS,
+on x86_64 or Arm), checks its SHA-256 and adds `~/.local/bin` to your PATH
+(`| sh -s -- --no-modify-path` skips that). With no release for your platform it
 builds from source, which needs [Rust](https://rustup.rs) 1.85 or newer.
 [Read the script](install.sh) before you run it if you like.
 
-Or install with cargo directly:
+On Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/trustgraph/trustgraph-rust-cli/releases/latest/download/trustgraph-cli-installer.ps1 | iex"
+```
+
+With Homebrew (macOS, Linux): `brew install trustgraph/tap/trustgraph`.
+
+Or install with cargo:
 
 ```sh
-cargo install --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli
+cargo install trustgraph-cli        # from crates.io
+cargo install --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli   # latest master
 ```
 
 Or from a checkout: `cargo install --path crates/trustgraph-cli`.
 
-The JavaScript packages, `@trustgraph/trustgraph-wasm` (WebAssembly) and
-`@trustgraph/trustgraph` (native), are not on npm yet. To build them locally, see
-[architecture](doc/architecture.md#building).
+The JavaScript packages are `@trustgraph/trustgraph-wasm` (WebAssembly) and
+`@trustgraph/trustgraph` (native, prebuilt for Linux, macOS and Windows) on
+npm: `pnpm add @trustgraph/trustgraph-wasm`. To build them locally, see
+[architecture](doc/architecture.md#building). Releases are cut as described in
+[doc/releasing.md](doc/releasing.md); until the first one, the prebuilt
+binaries, Homebrew, crates.io and npm routes are not live yet and the script
+builds from source.
 
 ## Quick start
 
@@ -116,7 +132,7 @@ at a time, for scripts that want the pieces.
 | `trust sign [FILE]` | Sign atoms as Verifiable Credentials |
 | `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid |
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
-| `trust convert --to atom\|credential\|canonical [FILE]` | Convert between formats |
+| `trust convert --to atom\|credential\|canonical\|reputon [--from reputon] [FILE]` | Convert between formats, including [IETF reputons](#reputons) |
 | `trust add [FILE]` | Add atoms or signed credentials to the local store |
 | `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store |
 | `trust lens [AGENT] [--topic] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens |
@@ -226,6 +242,25 @@ IDs are [CIDv1](https://dasl.ing/cid.html) (`bafkrei…`), the same as IPFS
 gives for the same bytes. The **atom ID** names the statement however it is
 signed; the **credential ID** names one exact signed credential. Older
 `Qm…` IDs are still accepted everywhere, including in an existing store.
+
+### Reputons
+
+`trust convert --to reputon` exports atoms (or credentials, or lens
+rollups) as one IETF reputation response, `application/reputon+json`
+([RFC 7071](https://www.rfc-editor.org/rfc/rfc7071)), so existing reputation
+systems can read them. `--from reputon` imports them again.
+
+```sh
+trust atom -t https://sushi.example -c sushi -v 0.9 | trust convert --to reputon
+# {"application":"trustgraph","reputons":[{"rater":"did:key:z6Mk…","assertion":"sushi","rated":"https://sushi.example","rating":0.95,"generated":1791201600}]}
+trust lens --topic sushi --rollup | trust convert --to reputon   # adds confidence and sample-size
+trust convert --from reputon ratings.json | trust add
+```
+
+The source is the `rater`, the target is `rated`, the content is the
+`assertion` (`trust` if there is none), and the value maps linearly onto the
+`0..1` rating: `rating = (value + 1) / 2`. Round trips are lossless apart from
+a few documented edge cases. See [doc/formats/reputon.md](doc/formats/reputon.md).
 
 ### How the lens works
 

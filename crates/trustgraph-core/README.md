@@ -11,8 +11,8 @@ The [Trust Graph](https://trustgraph.net) protocol in pure Rust, with **no I/O**
   per-hop explanations
 - `render`: a lens drawn as Graphviz DOT or Mermaid
 - `Record` / `Query`: verified atoms and filters
-- `feed`: build and verify signed static feeds ([format](../../doc/feeds.md))
+- `feed`: build and verify signed static feeds ([format](https://github.com/trustgraph/trustgraph-rust-cli/blob/master/doc/feeds.md))
 - `api`: the JSON-shaped API shared by the CLI, WebAssembly and Node wrappers
 
-The format is specified in [`doc/protocol.md`](../../doc/protocol.md). See also
-the [architecture](../../doc/architecture.md).
+The format is specified in [`doc/protocol.md`](https://github.com/trustgraph/trustgraph-rust-cli/blob/master/doc/protocol.md). See also
+the [architecture](https://github.com/trustgraph/trustgraph-rust-cli/blob/master/doc/architecture.md).
