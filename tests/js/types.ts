@@ -21,8 +21,11 @@ const reputons: TG.ReputonResponse = tg.toReputons(rollups);
 const rating: number = reputons.reputons[0]?.rating ?? 0;
 const sampleSize: number | undefined = reputons.reputons[0]?.["sample-size"];
 const back: TG.TrustAtom[] = tg.fromReputons(reputons);
+const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date().toISOString());
+const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
+const owner: string | undefined = fed.owner;
 
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
 
-export { atom, best, id, fromSeed, rating, sampleSize, back };
+export { atom, best, id, fromSeed, rating, sampleSize, back, owner };
