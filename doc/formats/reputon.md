@@ -50,8 +50,8 @@ or more responses and writes one atom per reputon; add `--to credential` or
 
 | Trust Atom | Reputon | Notes |
 |---|---|---|
-| `source` | `rater` | An absolute URI, as for every atom: usually a DID. RFC 7071 expects a domain name; write one as `dns:example.com` |
-| `target` | `rated` | |
+| `source` | `rater` | An absolute URI, as for every atom: usually a DID. RFC 7071 expects a domain name: `dns:rep.example.net` is written as `rep.example.net`, and back |
+| `target` | `rated` | Likewise |
 | `content` | `assertion` | `"trust"` when the atom has no content |
 | `value` (`-1..=1`) | `rating` (`0..=1`) | `rating = (value + 1) / 2`; `value = 2 × rating − 1` |
 | `timestamp` | `generated` | Whole seconds since 1970 |
@@ -104,8 +104,8 @@ uses the application name `trustgraph`, with the extension members
 specification document (this page is a start) and expert review. The
 application would define:
 
-- **Subject (`rated`)**: an absolute URI: a DID, a URL, a `urn:`, or a
-  domain as `dns:example.com`.
+- **Subject (`rated`)**: a domain name, or any other absolute URI: a DID, a
+  URL, a `urn:`.
 - **Assertions**: free-form topics (`sushi`, `rust, programming`), with
   `trust` for general trust. `1.0` means full trust about the topic, `0.5`
   neutral, `0.0` full distrust. The scale is linear.
@@ -129,20 +129,20 @@ Property tests check this for random atoms.
 ## Other applications
 
 Reputons from other applications import too, as long as `rater` and `rated`
-are valid atom identifiers: absolute URIs, as everywhere in v1. Bare domain
-names (as in RFC 7073's `email-id` examples) must be written as URIs first,
-for example `dns:example.com` (RFC 4501). The assertion becomes the
+are valid atom identifiers. Atom identifiers are absolute URIs, so a bare
+domain name as `rater` or `rated` (as in RFC 7073's `email-id` examples)
+becomes a `dns:` URI ([RFC 4501](https://www.rfc-editor.org/rfc/rfc4501)),
+and is written back as the bare name on export. The assertion becomes the
 content, and every other member is kept as an `extra` field (as a string),
 along with `reputon-application`, the application's name. The `email-id`
-example from RFC 7071 §6.3, with its domains written as `dns:` URIs,
-becomes:
+example from RFC 7071 §6.3 becomes:
 
 ```json
 {"source":"dns:rep.example.net","target":"dns:example.com","content":"spam","value":"-0.976","extra":{"confidence":"0.95","identity":"dkim","reputon-application":"email-id","sample-size":"16938213","updated":"1317795852"}}
 ```
 
-As printed in the RFC (bare domain names) it is rejected with a clear
-error, and so are the baseball examples, which rate `"Alex Rodriguez"`.
+The baseball examples rate `"Alex Rodriguez"`, which is neither a domain name
+nor a URI, so they are rejected with a clear error.
 
 Within the `trustgraph` application, `confidence` and `sample-size` are only
 derived from rollups, so they are ignored on import; everything else
