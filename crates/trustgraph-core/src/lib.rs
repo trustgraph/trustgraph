@@ -12,6 +12,7 @@
 //!   through the **Trust Cascade** of the agents they trust.
 //! - [`Record`] / [`Query`]: verified atoms and filters over them.
 //! - [`reputon`]: atoms as IETF reputons (RFC 7071), and back.
+//! - [`render`]: draw a lens as a Graphviz DOT or Mermaid graph.
 //! - [`feed`]: one agent's signed atoms as a static, signed feed.
 //! - [`api`]: the JSON-shaped API that the CLI, WebAssembly and Node
 //!   wrappers all expose.
@@ -47,12 +48,13 @@ pub mod keys;
 #[cfg(feature = "random")]
 pub mod random;
 pub mod record;
+pub mod render;
 pub mod reputon;
 pub mod value;
 
 pub use atom::TrustAtom;
 pub use error::{Error, Result};
-pub use graph::{LensEntry, LensOptions, TrustGraph};
+pub use graph::{Hop, LensEntry, LensOptions, TrustGraph, Via};
 pub use id::ContentId;
 pub use keys::{Did, Keypair, PublicKey};
 pub use record::{Query, Record};

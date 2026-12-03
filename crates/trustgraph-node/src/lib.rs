@@ -12,6 +12,8 @@
 // thrown JS exceptions (documented above), so these pedantic lints don't apply.
 #![allow(clippy::needless_pass_by_value, clippy::missing_errors_doc)]
 
+use std::collections::BTreeMap;
+
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use serde_json::Value;
@@ -125,4 +127,20 @@ pub fn to_reputons(items: Vec<Value>) -> Result<Value> {
 #[napi]
 pub fn from_reputons(response: Value) -> Result<Value> {
     json(&core(api::from_reputons(response))?)
+}
+
+/// Draws `root`'s lens as a graph: `format` is `"dot"` or `"mermaid"`.
+#[napi]
+pub fn render_lens(
+    items: Vec<Value>,
+    root: String,
+    format: String,
+    options: Option<Value>,
+    labels: Option<Value>,
+) -> Result<String> {
+    let labels: BTreeMap<String, String> = match labels {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(value) => serde_json::from_value(value).map_err(|e| napi::Error::from_reason(format!("labels: {e}")))?,
+    };
+    core(api::render_lens(items, &root, &format, &request(options)?, labels))
 }

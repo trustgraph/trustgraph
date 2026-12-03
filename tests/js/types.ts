@@ -21,11 +21,17 @@ const reputons: TG.ReputonResponse = tg.toReputons(rollups);
 const rating: number = reputons.reputons[0]?.rating ?? 0;
 const sampleSize: number | undefined = reputons.reputons[0]?.["sample-size"];
 const back: TG.TrustAtom[] = tg.fromReputons(reputons);
+const explained = tg.lens([credential], me.did, { explain: true, minValue: 0, maxValue: 1 });
+const firstHop: TG.Hop | undefined = explained[0]?.via?.[0]?.path[0];
+const dot: string = tg.renderLens([credential], me.did, "dot", { topic: "sushi" }, { [me.did]: "me" });
+const mermaid: string = tg.renderLens([credential], me.did, "mermaid");
 const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date().toISOString());
 const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
 const owner: string | undefined = fed.owner;
 
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
+// @ts-expect-error only dot and mermaid
+tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, rating, sampleSize, back, owner };
+export { atom, best, id, fromSeed, rating, sampleSize, back, firstHop, dot, mermaid, owner };

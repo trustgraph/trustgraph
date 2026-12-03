@@ -83,10 +83,11 @@ between them:
 | `toCredential(atom)` | Unsigned W3C Verifiable Credential |
 | `signAtom(atom, secret, created)` | Signed credential (`eddsa-jcs-2022`) |
 | `verify(credential)` | `{valid, id, issuer, atom}` or `{valid: false, error}` |
-| `lens(items, root, options)` | The Agent Lens / Trust Cascade |
+| `lens(items, root, options)` | The Agent Lens / Trust Cascade. `options.minValue` / `maxValue` filter by score; `explain: true` adds `via`, the ratings and hop-by-hop paths behind each score |
 | `rollup(items, root, options, at)` | Lens results as atoms, ready to sign and share |
 | `toReputons(items)` | Atoms as one IETF reputation response (RFC 7071), see [reputons](formats/reputon.md) |
 | `fromReputons(response)` | The atoms in an IETF reputation response |
+| `renderLens(items, root, format, options, labels)` | The lens drawn as Graphviz DOT (`"dot"`) or a Mermaid flowchart (`"mermaid"`) |
 | `buildFeed(credentials, secret, updated)` | A [feed](feeds.md) (`{index, atoms}`) of your own signed atoms |
 | `verifyFeed(index, atoms)` | `{valid, owner, updated, ids, atoms}` or `{valid: false, error}`, all or nothing |
 
