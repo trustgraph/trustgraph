@@ -1,0 +1,15 @@
+{
+  "description": "Earned-autonomy thresholds read by scripts/autonomy-score.py. A class earns the highest rung whose minScore AND minRatings it meets, from the maintainer's `trust lens` view. Classes in `never` stay human-only whatever their score. These numbers are our proposal; tune them with real data. Changing this file is a factory change: a human merges it.",
+  "topicPrefix": "factory:",
+  "lens": {
+    "depth": 3,
+    "decay": 0.5,
+    "signedOnly": true
+  },
+  "rungs": [
+    { "rung": 1, "name": "auto-plan", "minScore": 0.7, "minRatings": 10 },
+    { "rung": 2, "name": "auto-merge", "minScore": 0.85, "minRatings": 20 }
+  ],
+  "classes": ["docs", "tests", "format", "feature"],
+  "never": ["crypto", "signing", "vectors", "schema", "ci", "agent-config", "deny", "release", "factory"]
+}

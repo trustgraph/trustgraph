@@ -1,0 +1,101 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "https://github.com/trustgraph/trustgraph-rust-cli/commit/bc2fbb5f77709504a9eec37da63131352aeca87b",
+      "digest": {
+        "gitCommit": "bc2fbb5f77709504a9eec37da63131352aeca87b"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/harlantwood/factory/blob/main/docs/dogfood-trust-graph.md#agent-run-v01",
+  "predicate": {
+    "factory": {
+      "repository": "harlantwood/factory",
+      "ref": "c82c087ba3327be1851f085307c9434ae955401d",
+      "did": "did:key:z6MknYhUp4t7UMJfMTuM5zcBodM5pSoGpTuovz7CGRJbugW1"
+    },
+    "pullRequest": {
+      "url": "https://github.com/trustgraph/trustgraph-rust-cli/pull/19",
+      "number": 19,
+      "title": "Add a one-line installer",
+      "author": "harlantwood",
+      "headRef": "claude/trustcraft-cli-modernize-bsuvj4",
+      "headSha": "beab5b4a6a5b8a9ed639062272f32cc780454b1c",
+      "baseRef": "master",
+      "createdAt": "2026-10-07T16:19:41Z",
+      "mergedAt": "2026-10-08T14:27:35Z",
+      "labels": []
+    },
+    "issues": [],
+    "taskClass": null,
+    "checks": {
+      "passed": [
+        {
+          "name": "Format, Clippy, Docs & Purity",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561232",
+          "workflow": "CI"
+        },
+        {
+          "name": "MSRV (1.85)",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561420",
+          "workflow": "CI"
+        },
+        {
+          "name": "Native Node addon (macos-latest)",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561382",
+          "workflow": "CI"
+        },
+        {
+          "name": "Native Node addon (ubuntu-latest)",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561222",
+          "workflow": "CI"
+        },
+        {
+          "name": "Native Node addon (windows-latest)",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561193",
+          "workflow": "CI"
+        },
+        {
+          "name": "Test (macos-latest)",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561470",
+          "workflow": "CI"
+        },
+        {
+          "name": "Test (ubuntu-latest)",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561552",
+          "workflow": "CI"
+        },
+        {
+          "name": "Test (windows-latest)",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561510",
+          "workflow": "CI"
+        },
+        {
+          "name": "WebAssembly package",
+          "result": "SUCCESS",
+          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561035",
+          "workflow": "CI"
+        }
+      ],
+      "notPassed": []
+    },
+    "review": {
+      "mergedBy": "harlantwood",
+      "approvedBy": []
+    },
+    "agentClaims": {},
+    "signer": {
+      "workflowRunUrl": "local",
+      "trustCliRev": "6c824a07a7ea0ba827ab32686760c8d09c83eeb6"
+    }
+  }
+}
