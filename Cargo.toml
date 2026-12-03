@@ -18,6 +18,7 @@ anyhow = "1.0"
 bs58 = "0.5"
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6"
+dialoguer = { version = "0.12", default-features = false }
 directories = "6.0"
 ed25519-dalek = "3.0"
 getrandom = "0.4"
@@ -33,6 +34,7 @@ napi = { version = "3", default-features = false, features = ["napi6", "serde-js
 napi-derive = "3"
 napi-build = "2"
 thiserror = "2.0"
+# Blocking HTTPS for `trust follow` / `trust pull` (rustls, no async runtime).
 ureq = "3.4"
 
 assert_cmd = "2.2"

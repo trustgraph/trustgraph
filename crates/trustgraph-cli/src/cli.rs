@@ -37,16 +37,29 @@ pub struct Cli {
 const EXAMPLES: &str = "\
 Examples:
   trust key new
+  trust rate
   trust atom --target https://example.com/sushi-bar --content sushi --value 0.9 --sign | trust add
-  trust query --topic sushi
-  trust lens --topic sushi
-  trust lens --rollup | trust sign | trust add";
+  trust contact add bob did:key:z6Mk...
+  trust query --topic sushi --format table
+  trust lens --topic sushi --explain
+  trust lens --format dot | dot -Tsvg > lens.svg
+  trust lens --rollup | trust sign | trust add
+  trust publish --out site --well-known
+  trust follow alice.example && trust pull
+
+Anywhere an identifier is expected, @NAME means the contact NAME. A bare
+NAME is also replaced when a contact by that name exists (identifiers with
+`:` or `/`, such as DIDs and URLs, never are).";
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Manage your identities (Ed25519 keys, shown as did:key DIDs)
     #[command(subcommand)]
     Key(KeyCommand),
+
+    /// Rate something: create, sign and store a Trust Atom in one go.
+    /// Prompts for anything missing when run in a terminal
+    Rate(RateArgs),
 
     /// Create a Trust Atom: SOURCE trusts TARGET, about CONTENT, VALUE much
     Atom(AtomArgs),
@@ -78,6 +91,31 @@ pub enum Command {
     /// rotation, signing with your own domain)
     #[command(subcommand)]
     Did(DidCommand),
+
+    /// Name the people you rate, so you can write @bob instead of a DID
+    #[command(subcommand)]
+    Contact(ContactCommand),
+
+    /// Publish your signed atoms as a static feed that any web host can serve
+    Publish(PublishArgs),
+
+    /// Follow a feed: fetch it, verify every atom, and add them to the store
+    Follow(FollowArgs),
+
+    /// Stop following a feed (atoms already pulled stay in the store)
+    Unfollow {
+        /// The feed, as given to `trust follow`
+        feed: String,
+    },
+
+    /// List the feeds you follow
+    Following,
+
+    /// Fetch new atoms from the feeds you follow, or from one feed
+    Pull {
+        /// A URL, domain, or local path [default: every feed you follow]
+        feed: Option<String>,
+    },
 
     /// Show where keys and data are kept
     Info,
@@ -238,6 +276,92 @@ pub enum DidWebvhCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum ContactCommand {
+    /// Add a contact
+    Add {
+        /// Short name, e.g. `bob` (letters, digits, `-` and `_`)
+        #[arg(value_parser = parse_key_name)]
+        name: String,
+        /// Their identifier: usually a did:key DID, but any identifier works
+        #[arg(value_name = "DID")]
+        did: String,
+        /// Replace an existing contact with the same name
+        #[arg(long)]
+        force: bool,
+    },
+    /// List contacts
+    List {
+        #[command(flatten)]
+        format: ListFormatArg,
+    },
+    /// Remove a contact
+    #[command(alias = "remove")]
+    Rm {
+        /// Name of the contact
+        #[arg(value_parser = parse_key_name)]
+        name: String,
+    },
+}
+
+/// How to print a list of records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum ListFormat {
+    /// One JSON object per line
+    #[default]
+    Json,
+    /// An aligned table, for reading
+    Table,
+}
+
+#[derive(Debug, Args)]
+pub struct ListFormatArg {
+    /// Output format
+    #[arg(long, value_enum, default_value_t)]
+    pub format: ListFormat,
+}
+
+/// How to print a lens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum LensFormat {
+    /// One JSON object per line
+    #[default]
+    Json,
+    /// An aligned table, for reading
+    Table,
+    /// A Graphviz graph (`| dot -Tsvg > lens.svg`)
+    Dot,
+    /// A Mermaid flowchart (paste into Markdown)
+    Mermaid,
+}
+
+#[derive(Debug, Args)]
+pub struct RateArgs {
+    /// Who or what you are rating: a DID, URL, @contact, or other identifier
+    #[arg(short, long)]
+    pub target: Option<String>,
+
+    /// Trust value from -1 (distrust) through 0 (neutral) to 1 (full trust),
+    /// or RATING/BEST (e.g. 4/5)
+    #[arg(short, long, value_parser = parse_value, allow_hyphen_values = true)]
+    pub value: Option<Value>,
+
+    /// What the trust is about: a topic or comma-separated tags
+    #[arg(short, long)]
+    pub content: Option<String>,
+
+    /// Don't ask for confirmation
+    #[arg(short, long)]
+    pub yes: bool,
+
+    /// Print the signed credential instead of adding it to the store
+    #[arg(long)]
+    pub no_add: bool,
+
+    #[command(flatten)]
+    pub key: KeyArg,
+}
+
 #[derive(Debug, Args)]
 pub struct KeyArg {
     /// Name of the key to use
@@ -247,7 +371,7 @@ pub struct KeyArg {
 
 #[derive(Debug, Args)]
 pub struct AtomArgs {
-    /// Who or what is being rated: a DID, URL, or other identifier
+    /// Who or what is being rated: a DID, URL, @contact, or other identifier
     #[arg(short, long)]
     pub target: String,
 
@@ -282,6 +406,33 @@ pub struct AtomArgs {
 
     #[command(flatten)]
     pub key: KeyArg,
+}
+
+#[derive(Debug, Args)]
+pub struct PublishArgs {
+    /// Directory to write the feed to
+    #[arg(long, short, default_value = "feed", value_name = "DIR")]
+    pub out: PathBuf,
+
+    /// Write to DIR/.well-known/trust/, so `trust follow DOMAIN` finds it
+    /// when DIR is the root of the site
+    #[arg(long)]
+    pub well_known: bool,
+
+    /// Name of the key whose atoms to publish
+    #[arg(long, visible_alias = "as", env = "TRUST_KEY", default_value = "default", value_parser = parse_key_name)]
+    pub key: String,
+}
+
+#[derive(Debug, Args)]
+pub struct FollowArgs {
+    /// The feed: an https:// URL, a bare domain (looks in
+    /// /.well-known/trust/), or a local path or file:// URL
+    pub feed: String,
+
+    /// Only add the feed to the list; don't pull it now
+    #[arg(long)]
+    pub no_pull: bool,
 }
 
 #[derive(Debug, Args)]
@@ -349,11 +500,14 @@ pub struct QueryArgs {
     /// Print full records (ID, atom, and credential) instead of atoms
     #[arg(long)]
     pub full: bool,
+
+    #[command(flatten)]
+    pub format: ListFormatArg,
 }
 
 #[derive(Debug, Args)]
 pub struct LensArgs {
-    /// Whose lens to look through [default: the DID of --key]
+    /// Whose lens to look through: a DID or @contact [default: the DID of --key]
     pub agent: Option<String>,
 
     /// Maximum hops from the agent to a rating (1 = direct ratings only)
@@ -376,16 +530,37 @@ pub struct LensArgs {
     #[arg(long)]
     pub limit: Option<usize>,
 
+    /// Only show results scoring at least this much (-1..=1 or RATING/BEST)
+    #[arg(long, value_parser = parse_score, allow_hyphen_values = true, value_name = "VALUE")]
+    pub min_value: Option<f64>,
+
+    /// Only show results scoring at most this much (-1..=1 or RATING/BEST)
+    #[arg(long, value_parser = parse_score, allow_hyphen_values = true, value_name = "VALUE")]
+    pub max_value: Option<f64>,
+
+    /// Show how each score came about: every rating combined into it, and
+    /// the path of trust to each rater, with the trust left after each hop
+    #[arg(long)]
+    pub explain: bool,
+
+    /// Output format
+    #[arg(long, value_enum, default_value_t)]
+    pub format: LensFormat,
+
     /// Print rollup atoms (cached trust from the agent's view) instead of
     /// scores; pipe them to `trust sign` to publish them
-    #[arg(long)]
+    #[arg(long, conflicts_with = "explain")]
     pub rollup: bool,
 
     #[command(flatten)]
     pub key: KeyArg,
 }
 
-fn parse_value(s: &str) -> Result<Value, String> {
+fn parse_score(s: &str) -> Result<f64, String> {
+    parse_value(s).map(Value::as_f64)
+}
+
+pub fn parse_value(s: &str) -> Result<Value, String> {
     if let Some((rating, best)) = s.split_once('/') {
         let parse = |x: &str| x.trim().parse::<Decimal>().map_err(|_| format!("`{x}` is not a number"));
         let (rating, best) = (parse(rating)?, parse(best)?);

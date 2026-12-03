@@ -6,6 +6,8 @@
 //! Cloudflare Workers, Deno, Node, and inside Convex queries and mutations
 //! (where native addons cannot).
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -121,9 +123,34 @@ pub fn verify(credential: JsValue) -> JsResult<JsValue> {
     to_js(&api::verify(&from_js::<Json>(credential, "credential")?))
 }
 
+/// Builds a feed, `{index, atoms}`: the contents of `index.json` and
+/// `atoms.ndjson`. `credentials` must all be signed by the key's owner;
+/// `updated` is an RFC 3339 time.
+///
+/// # Errors
+///
+/// Throws if the key or time is invalid, or a credential does not verify or
+/// was issued by someone else.
+#[wasm_bindgen(js_name = buildFeed)]
+pub fn build_feed(credentials: JsValue, secret_key_multibase: &str, updated: &str) -> JsResult<JsValue> {
+    let credentials: Vec<Json> = from_js(credentials, "credentials")?;
+    to_js(&core(api::build_feed(&credentials, secret_key_multibase, updated))?)
+}
+
+/// Verifies a feed: `index` is the parsed `index.json`, `atoms` the exact
+/// text of `atoms.ndjson`. Returns `{valid, owner?, updated?, ids?, atoms?, error?}`.
+///
+/// # Errors
+///
+/// Throws only if `index` cannot be read as JSON.
+#[wasm_bindgen(js_name = verifyFeed)]
+pub fn verify_feed(index: JsValue, atoms: &str) -> JsResult<JsValue> {
+    to_js(&api::verify_feed(&from_js::<Json>(index, "index")?, atoms))
+}
+
 /// The Agent Lens: everything `root` can see in `items` (atoms and/or
 /// signed credentials), best first. `options` is optional:
-/// `{depth?, decay?, topic?, signedOnly?, limit?}`.
+/// `{depth?, decay?, topic?, signedOnly?, limit?, minValue?, maxValue?, explain?}`.
 ///
 /// # Errors
 ///
@@ -187,4 +214,17 @@ pub fn resolve_did_webvh(did: &str, did_log: &str, options: JsValue) -> JsResult
 #[wasm_bindgen(js_name = verifyWith)]
 pub fn verify_with(credential: JsValue, resolved: JsValue) -> JsResult<JsValue> {
     to_js(&api::verify_with(&from_js::<Json>(credential, "credential")?, &from_js::<Json>(resolved, "resolved")?))
+}
+
+/// Draws `root`'s lens as a graph: `format` is `"dot"` (Graphviz) or
+/// `"mermaid"`. `options` is as for [`lens`]; `labels` optionally maps
+/// identifiers to display names (`{[did]: "bob"}`).
+///
+/// # Errors
+///
+/// Throws like [`lens`], or if `format` is unknown.
+#[wasm_bindgen(js_name = renderLens)]
+pub fn render_lens(items: JsValue, root: &str, format: &str, options: JsValue, labels: JsValue) -> JsResult<String> {
+    let labels = from_js::<Option<BTreeMap<String, String>>>(labels, "labels")?.unwrap_or_default();
+    core(api::render_lens(from_js(items, "items")?, root, format, &request(options)?, labels))
 }

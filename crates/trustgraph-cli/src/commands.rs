@@ -1,19 +1,29 @@
 //! What each subcommand does.
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use jiff::{Timestamp, Unit};
 use serde_json::{Value as Json, json};
-use trustgraph_core::api;
-use trustgraph_core::{Keypair, LensOptions, Query, Record, TrustAtom, TrustGraph, credential};
+use trustgraph_core::render::{self, GraphFormat, RenderOptions};
+use trustgraph_core::{Keypair, LensEntry, Query, Record, TrustAtom, TrustGraph, api, credential, feed};
 
-use crate::cli::{AtomArgs, Cli, Command, ConvertArgs, Format, InputArgs, KeyCommand, LensArgs, QueryArgs, SignArgs};
+use crate::cli::{
+    AtomArgs, Cli, Command, ContactCommand, ConvertArgs, FollowArgs, Format, InputArgs, KeyCommand, LensArgs,
+    LensFormat, ListFormat, PublishArgs, QueryArgs, RateArgs, SignArgs,
+};
 use crate::did::Signer;
+use crate::feeds::{self, Fetch, Followed, Following, Location};
 use crate::home::Home;
 use crate::io::{Output, read_json};
 use crate::resolver::Resolver;
+use crate::store::Store;
+use crate::{prompt, table};
 
 /// Whether the command succeeded. `Failed` means the command ran, but its
 /// answer was "no" (e.g. a signature did not verify).
@@ -27,6 +37,7 @@ pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
     let home = Home::new(cli.home)?;
     match cli.command {
         Command::Key(cmd) => key(&home, cmd, out),
+        Command::Rate(args) => rate(&home, args, out),
         Command::Atom(args) => atom(&home, args, out),
         Command::Sign(args) => sign(&home, &args, out),
         Command::Verify(args) => verify(&Resolver::new(&home, cli.offline)?, &args, out),
@@ -36,12 +47,20 @@ pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
         Command::Query(args) => query(&home, args, out),
         Command::Lens(args) => lens(&home, args, out),
         Command::Did(cmd) => crate::did::run(&home, cli.offline, cmd, out),
+        Command::Contact(cmd) => contact(&home, cmd, out),
+        Command::Publish(args) => publish(&home, &args, out),
+        Command::Follow(args) => follow(&home, &args, out),
+        Command::Unfollow { feed } => unfollow(&home, &feed, out),
+        Command::Following => following(&home, out),
+        Command::Pull { feed } => pull(&home, feed.as_deref(), out),
         Command::Info => {
             out.json(&json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "home": home.dir(),
                 "keys": home.keys_dir(),
                 "store": home.store_path(),
+                "contacts": home.contacts_path(),
+                "following": home.following_path(),
             }))?;
             Ok(Outcome::Success)
         }
@@ -96,12 +115,13 @@ fn key<W: Write>(home: &Home, cmd: KeyCommand, out: &mut Output<W>) -> Result<Ou
 
 fn atom<W: Write>(home: &Home, args: AtomArgs, out: &mut Output<W>) -> Result<Outcome> {
     let signer = if args.sign || args.source.is_none() { Some(Signer::load(home, &args.key.key)?) } else { None };
+    let contacts = home.contacts()?;
     let source = match (&args.source, &signer) {
-        (Some(source), _) => source.clone(),
+        (Some(source), _) => contacts.resolve(source)?,
         (None, Some(signer)) => signer.did(),
         (None, None) => unreachable!("a key is loaded when there is no --source"),
     };
-    let mut atom = TrustAtom::new(source, args.target);
+    let mut atom = TrustAtom::new(source, contacts.resolve(&args.target)?);
     atom.content = args.content;
     atom.value = args.value;
     atom.extra = args.extra.into_iter().collect();
@@ -202,13 +222,44 @@ fn record(resolver: &Resolver, json: Json) -> Result<Record> {
 
 fn query<W: Write>(home: &Home, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {
     let store = home.open_store()?;
+    let contacts = home.contacts()?;
+    let resolve = |id: Option<String>| id.map(|id| contacts.resolve(&id)).transpose();
     let q = Query {
-        source: args.source,
-        target: args.target,
+        source: resolve(args.source)?,
+        target: resolve(args.target)?,
         topic: args.topic,
         content_prefix: args.content_prefix,
         signed_only: args.signed_only,
     };
+    if args.format.format == ListFormat::Table {
+        let labels = contacts.labels();
+        let mut headers = vec!["SOURCE", "TARGET", "CONTENT", "VALUE", "TIMESTAMP", "SIGNED"];
+        if args.full {
+            headers.insert(0, "ID");
+        }
+        let rows: Vec<Vec<String>> = store
+            .query(&q)
+            .map(|record| {
+                let atom = &record.atom;
+                let mut row = vec![
+                    table::name(&atom.source, &labels),
+                    table::name(&atom.target, &labels),
+                    atom.content.clone().unwrap_or_default(),
+                    atom.value.map(|v| v.to_string()).unwrap_or_default(),
+                    atom.timestamp.map(|t| t.to_string()).unwrap_or_default(),
+                    if record.is_signed() { "yes" } else { "no" }.to_owned(),
+                ];
+                if args.full {
+                    row.insert(0, record.id.to_string());
+                }
+                row
+            })
+            .collect();
+        for line in table::layout(&headers, &rows) {
+            out.line(&line)?;
+        }
+        return Ok(Outcome::Success);
+    }
     for record in store.query(&q) {
         if args.full {
             out.json(record)?;
@@ -220,14 +271,39 @@ fn query<W: Write>(home: &Home, args: QueryArgs, out: &mut Output<W>) -> Result<
 }
 
 fn lens<W: Write>(home: &Home, args: LensArgs, out: &mut Output<W>) -> Result<Outcome> {
-    let agent = match args.agent {
-        Some(agent) => agent,
-        None => Signer::load(home, &args.key.key)?.did(),
+    if args.rollup && args.format != LensFormat::Json {
+        bail!("--rollup prints atoms as JSON; it cannot be combined with --format other than json");
+    }
+    if let (Some(min), Some(max)) = (args.min_value, args.max_value) {
+        if min > max {
+            bail!("--min-value ({min}) is above --max-value ({max}), so nothing could match");
+        }
+    }
+    let contacts = home.contacts()?;
+    let mut labels = contacts.labels();
+    let agent = if let Some(agent) = &args.agent {
+        contacts.resolve(agent)?
+    } else {
+        let did = Signer::load(home, &args.key.key)?.did();
+        labels.insert(did.clone(), "you".to_owned());
+        did
     };
+    let graphical = matches!(args.format, LensFormat::Dot | LensFormat::Mermaid);
+    let request = api::LensRequest {
+        depth: usize::from(args.depth),
+        decay: args.decay,
+        topic: args.topic.clone(),
+        signed_only: args.signed_only,
+        limit: args.limit,
+        min_value: args.min_value,
+        max_value: args.max_value,
+        explain: args.explain || graphical,
+    };
+    let options = request.options()?;
+
     let store = home.open_store()?;
     let q = Query { signed_only: args.signed_only, ..Query::default() };
     let graph: TrustGraph = store.query(&q).map(|r| &r.atom).collect();
-    let options = LensOptions { depth: usize::from(args.depth), decay: args.decay, topic: args.topic };
     let mut entries = graph.lens(&agent, &options);
     if let Some(limit) = args.limit {
         entries.truncate(limit);
@@ -236,10 +312,313 @@ fn lens<W: Write>(home: &Home, args: LensArgs, out: &mut Output<W>) -> Result<Ou
         for atom in TrustGraph::rollup(&agent, &entries, &options, now())? {
             out.json(&atom)?;
         }
-    } else {
-        for entry in &entries {
-            out.json(entry)?;
+        return Ok(Outcome::Success);
+    }
+    match args.format {
+        LensFormat::Json => {
+            for entry in &entries {
+                out.json(entry)?;
+            }
+        }
+        LensFormat::Table => {
+            for line in lens_table(&agent, &entries, &labels) {
+                out.line(&line)?;
+            }
+        }
+        LensFormat::Dot | LensFormat::Mermaid => {
+            let format = if args.format == LensFormat::Dot { GraphFormat::Dot } else { GraphFormat::Mermaid };
+            let options = RenderOptions { topic: args.topic, labels };
+            out.line(render::graph(format, &agent, &entries, &options).trim_end())?;
         }
     }
     Ok(Outcome::Success)
+}
+
+/// The lens as a table. With explanations, each entry is followed by one
+/// line per rating behind it:
+///
+/// ```text
+///   <- @bob rated 0.8, counts 0.5: you =(1)=> @bob [1] =(0.8)=> https://sushi.example [0.5]
+/// ```
+///
+/// `=(v)=>` is a rating of `v`; `[w]` is the trust left after that hop.
+fn lens_table(agent: &str, entries: &[LensEntry], labels: &BTreeMap<String, String>) -> Vec<String> {
+    let rows: Vec<Vec<String>> = entries
+        .iter()
+        .map(|e| {
+            vec![
+                table::name(&e.target, labels),
+                e.score.to_string(),
+                e.confidence.to_string(),
+                e.hops.to_string(),
+                e.raters.to_string(),
+            ]
+        })
+        .collect();
+    let mut lines = table::layout(&["TARGET", "SCORE", "CONFIDENCE", "HOPS", "RATERS"], &rows).into_iter();
+    let mut out: Vec<String> = lines.next().into_iter().collect();
+    for (entry, line) in entries.iter().zip(lines) {
+        out.push(line);
+        for via in entry.via.iter().flatten() {
+            let mut path = table::name(agent, labels);
+            for hop in &via.path {
+                let _ = write!(path, " =({})=> {} [{}]", hop.value, table::name(&hop.to, labels), hop.weight);
+            }
+            let rater = table::name(&via.rater, labels);
+            out.push(format!("  <- {rater} rated {}, counts {}: {path}", via.value, via.weight));
+        }
+    }
+    out
+}
+
+fn rate<W: Write>(home: &Home, args: RateArgs, out: &mut Output<W>) -> Result<Outcome> {
+    let signer = Signer::load(home, &args.key.key)?;
+    let contacts = home.contacts()?;
+    let interactive = prompt::interactive();
+    let (target, content, value) = match (args.target, args.value) {
+        (Some(target), Some(value)) => (target, args.content, value),
+        (target, value) if interactive => {
+            let target = match target {
+                Some(target) => target,
+                None => prompt::target(&contacts)?,
+            };
+            let content = match args.content {
+                Some(content) => Some(content),
+                None => prompt::content()?,
+            };
+            let value = match value {
+                Some(value) => value,
+                None => prompt::value()?,
+            };
+            (target, content, value)
+        }
+        _ => bail!(
+            "trust rate needs --target and --value when not run in a terminal, \
+             e.g. `trust rate --target @bob --value 0.9 --content sushi`"
+        ),
+    };
+
+    let mut atom = TrustAtom::new(signer.did(), contacts.resolve(&target)?);
+    atom.content = content;
+    atom.value = Some(value);
+    atom.timestamp = Some(now());
+    atom.validate()?;
+
+    if interactive && !args.yes {
+        let about = atom.content.as_deref().map(|c| format!(" about {c}")).unwrap_or_default();
+        let question = format!(
+            "Sign with key `{}`: you trust {} {value}{about}{}?",
+            args.key.key,
+            table::name(&atom.target, &contacts.labels()),
+            if args.no_add { "" } else { ", and store it" },
+        );
+        if !prompt::confirm(&question)? {
+            bail!("cancelled; nothing was signed");
+        }
+    }
+
+    let vc = signer.sign(&atom, now())?;
+    if args.no_add {
+        out.json(&vc)?;
+    } else {
+        // Just signed with our own key, so there's no issuer to resolve (it
+        // may be a did:web or did:webvh that isn't published yet).
+        let atom = credential::from_credential(&vc)?;
+        let record = Record { id: atom.id()?, atom, credential: Some(vc) };
+        let id = record.id;
+        let added = home.open_store()?.add(record)?;
+        out.json(&json!({ "id": id, "added": added, "signed": true }))?;
+    }
+    Ok(Outcome::Success)
+}
+
+fn contact<W: Write>(home: &Home, cmd: ContactCommand, out: &mut Output<W>) -> Result<Outcome> {
+    let mut contacts = home.contacts()?;
+    match cmd {
+        ContactCommand::Add { name, did, force } => {
+            contacts.add(&name, &did, force)?;
+            out.json(&json!({ "name": name, "did": did }))?;
+        }
+        ContactCommand::List { format } => match format.format {
+            ListFormat::Json => {
+                for (name, did) in contacts.iter() {
+                    out.json(&json!({ "name": name, "did": did }))?;
+                }
+            }
+            ListFormat::Table => {
+                let rows: Vec<Vec<String>> =
+                    contacts.iter().map(|(name, did)| vec![format!("@{name}"), did.to_owned()]).collect();
+                for line in table::layout(&["NAME", "DID"], &rows) {
+                    out.line(&line)?;
+                }
+            }
+        },
+        ContactCommand::Rm { name } => {
+            let did = contacts.remove(&name)?;
+            out.json(&json!({ "name": name, "did": did, "removed": true }))?;
+        }
+    }
+    Ok(Outcome::Success)
+}
+
+fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Result<Outcome> {
+    let keypair = home.load_key(&args.key)?;
+    let did = keypair.did();
+    let store = home.open_store()?;
+    let mine = Query { source: Some(did.to_string()), ..Query::default() };
+    let (mut credentials, mut unsigned) = (Vec::new(), 0);
+    for record in store.query(&mine) {
+        match &record.credential {
+            Some(credential) => credentials.push(credential.clone()),
+            None => unsigned += 1,
+        }
+    }
+    if unsigned > 0 {
+        eprintln!("note: skipped {unsigned} unsigned atom(s); `trust sign` them and `trust add` them to publish");
+    }
+    let feed = feed::build(&credentials, &keypair, now())?;
+
+    let dir = if args.well_known { args.out.join(feed::WELL_KNOWN_DIR) } else { args.out.clone() };
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    if args.well_known {
+        // GitHub Pages (Jekyll) skips dot-directories such as .well-known unless the site has a .nojekyll file.
+        let nojekyll = args.out.join(".nojekyll");
+        if !nojekyll.exists() {
+            fs::write(&nojekyll, "").with_context(|| format!("writing {}", nojekyll.display()))?;
+        }
+    }
+    // Atoms first, then the index that vouches for them.
+    let (atoms_path, index_path) = (dir.join(feed::ATOMS_FILE), dir.join(feed::INDEX_FILE));
+    write_replacing(&atoms_path, feed.atoms.as_bytes())?;
+    let mut index = serde_json::to_string_pretty(&feed.index)?;
+    index.push('\n');
+    write_replacing(&index_path, index.as_bytes())?;
+
+    out.json(&json!({
+        "owner": did,
+        "count": feed.index["atoms"]["count"],
+        "digest": feed.index["atoms"]["digest"],
+        "index": index_path,
+        "atoms": atoms_path,
+    }))?;
+    Ok(Outcome::Success)
+}
+
+/// Writes a file via a temporary file and a rename, so readers never see
+/// half of it.
+fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+}
+
+fn follow<W: Write>(home: &Home, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {
+    let location = Location::parse(&args.feed)?;
+    let path = home.following_path();
+    let mut following = Following::load(&path)?;
+    let mut entry = Followed { feed: location.name(), ..Followed::default() };
+    if following.get(&entry.feed).is_some() {
+        bail!("already following {}; use `trust pull` to update it", entry.feed);
+    }
+    if args.no_pull {
+        out.json(&json!({ "feed": entry.feed, "following": true }))?;
+    } else {
+        // Only follow feeds that verify.
+        let report = pull_one(&location, &mut entry, &mut home.open_store()?)?;
+        out.json(&report)?;
+    }
+    following.feeds.push(entry);
+    following.save(&path)?;
+    Ok(Outcome::Success)
+}
+
+fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Outcome> {
+    let path = home.following_path();
+    let mut following = Following::load(&path)?;
+    // Match what was typed, or what it resolves to.
+    let resolved = Location::parse(feed).map(|l| l.name()).ok();
+    let before = following.feeds.len();
+    following.feeds.retain(|f| f.feed != feed && Some(&f.feed) != resolved.as_ref());
+    if following.feeds.len() == before {
+        bail!("not following {feed}; see `trust following`");
+    }
+    following.save(&path)?;
+    out.json(&json!({ "feed": resolved.as_deref().unwrap_or(feed), "following": false }))?;
+    Ok(Outcome::Success)
+}
+
+fn following<W: Write>(home: &Home, out: &mut Output<W>) -> Result<Outcome> {
+    for feed in Following::load(&home.following_path())?.feeds {
+        out.json(&feed)?;
+    }
+    Ok(Outcome::Success)
+}
+
+fn pull<W: Write>(home: &Home, feed: Option<&str>, out: &mut Output<W>) -> Result<Outcome> {
+    let path = home.following_path();
+    let mut following = Following::load(&path)?;
+    let mut store = home.open_store()?;
+    if let Some(feed) = feed {
+        let location = Location::parse(feed)?;
+        let report = if let Some(entry) = following.get_mut(&location.name()) {
+            let report = pull_one(&location, entry, &mut store);
+            following.save(&path)?;
+            report?
+        } else {
+            // A one-off pull of a feed you don't follow: nothing is remembered.
+            pull_one(&location, &mut Followed { feed: location.name(), ..Followed::default() }, &mut store)?
+        };
+        out.json(&report)?;
+        return Ok(Outcome::Success);
+    }
+
+    let mut outcome = Outcome::Success;
+    for entry in &mut following.feeds {
+        match Location::parse(&entry.feed).and_then(|location| pull_one(&location, entry, &mut store)) {
+            Ok(report) => out.json(&report)?,
+            Err(err) => {
+                outcome = Outcome::Failed;
+                eprintln!("error: {}: {err:#}", entry.feed);
+                out.json(&json!({ "feed": entry.feed, "error": format!("{err:#}") }))?;
+            }
+        }
+    }
+    following.save(&path)?;
+    Ok(outcome)
+}
+
+/// Fetches one feed, verifies all of it, and adds its atoms to the store.
+/// Updates `entry` only if everything verified.
+fn pull_one(location: &Location, entry: &mut Followed, store: &mut Store) -> Result<Json> {
+    let unchanged = |entry: &Followed| json!({ "feed": entry.feed, "owner": entry.owner, "status": "unchanged", "atoms": 0, "added": 0 });
+    let fetched = match feeds::fetch(location, Some(entry))? {
+        Fetch::NotModified => return Ok(unchanged(entry)),
+        Fetch::Fetched(fetched) => fetched,
+    };
+    let Some(atoms) = fetched.atoms else {
+        // Same digest as last time: nothing new to verify or store.
+        entry.etag = fetched.etag;
+        return Ok(unchanged(entry));
+    };
+    let verified = feed::verify(&fetched.index, &atoms)?;
+    let owner = verified.owner.to_string();
+    if let Some(pinned) = entry.owner.as_deref().filter(|pinned| *pinned != owner) {
+        bail!("feed is now signed by {owner}, but it belonged to {pinned}; unfollow and follow it again to accept");
+    }
+    if let Some(last) = entry.updated.filter(|last| verified.index.updated < *last) {
+        bail!("feed was updated {}, before the copy already pulled ({last})", verified.index.updated);
+    }
+    let count = verified.records.len();
+    let mut added = 0;
+    for record in verified.records {
+        if store.add(record)? {
+            added += 1;
+        }
+    }
+    entry.owner = Some(owner);
+    entry.updated = Some(verified.index.updated);
+    entry.digest = Some(verified.index.atoms.digest.to_string());
+    entry.etag = fetched.etag;
+    entry.pulled = Some(now());
+    Ok(json!({ "feed": entry.feed, "owner": entry.owner, "status": "updated", "atoms": count, "added": added }))
 }

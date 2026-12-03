@@ -17,6 +17,13 @@ const view: TG.LensEntry[] = tg.lens([credential, { source: "a", target: "b", va
 const best: number = view[0]?.score ?? 0;
 const rollups: TG.TrustAtom[] = tg.rollup([credential], me.did, null, new Date().toISOString());
 const id: string = tg.atomId(rollups[0]!);
+const explained = tg.lens([credential], me.did, { explain: true, minValue: 0, maxValue: 1 });
+const firstHop: TG.Hop | undefined = explained[0]?.via?.[0]?.path[0];
+const dot: string = tg.renderLens([credential], me.did, "dot", { topic: "sushi" }, { [me.did]: "me" });
+const mermaid: string = tg.renderLens([credential], me.did, "mermaid");
+const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date().toISOString());
+const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
+const owner: string | undefined = fed.owner;
 
 const url: string = tg.didDocumentUrl("did:web:example.com");
 const keyDoc: TG.DidDocument = tg.resolveDidKey(me.did);
@@ -26,5 +33,7 @@ const resolution: TG.DidResolution = tg.resolveDidWebvh("did:webvh:Qm:example.co
 
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
+// @ts-expect-error only dot and mermaid
+tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, url, withDoc, withLog, resolution };
+export { atom, best, id, fromSeed, url, withDoc, withLog, resolution, firstHop, dot, mermaid, owner };
