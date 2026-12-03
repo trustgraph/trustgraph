@@ -10,12 +10,13 @@ use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use jiff::{Timestamp, Unit};
 use serde_json::{Value as Json, json};
+use trustgraph_core::export::ijv::{CsvOptions, Negative};
 use trustgraph_core::render::{self, GraphFormat, RenderOptions};
 use trustgraph_core::{Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed};
 
 use crate::cli::{
     AtomArgs, Cli, Command, ContactCommand, ConvertArgs, FollowArgs, Format, IdArgs, InputArgs, InputFormat,
-    KeyCommand, LensArgs, LensFormat, ListFormat, PublishArgs, QueryArgs, RateArgs, SignArgs,
+    KeyCommand, LensArgs, LensFormat, ListFormat, NegativeArg, PublishArgs, QueryArgs, RateArgs, SignArgs,
 };
 use crate::did::Signer;
 use crate::feeds::{self, Fetch, Followed, Following, Location};
@@ -42,7 +43,7 @@ pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
         Command::Sign(args) => sign(&home, &args, out),
         Command::Verify(args) => verify(&Resolver::new(&home, cli.offline)?, &args, out),
         Command::Id(args) => id(&args, out),
-        Command::Convert(args) => convert(&args, out),
+        Command::Convert(args) => convert(&home, &Resolver::new(&home, cli.offline)?, args, out),
         Command::Add(args) => add(&home, &Resolver::new(&home, cli.offline)?, &args, out),
         Command::Query(args) => query(&home, args, out),
         Command::Lens(args) => lens(&home, args, out),
@@ -191,31 +192,86 @@ fn id<W: Write>(args: &IdArgs, out: &mut Output<W>) -> Result<Outcome> {
     Ok(Outcome::Success)
 }
 
-fn convert<W: Write>(args: &ConvertArgs, out: &mut Output<W>) -> Result<Outcome> {
+fn convert<W: Write>(home: &Home, resolver: &Resolver, args: ConvertArgs, out: &mut Output<W>) -> Result<Outcome> {
     let mut items = read_items(&args.input)?;
-    if args.from == Some(InputFormat::Reputon) {
-        let mut atoms = Vec::new();
-        for (n, json) in items {
-            for atom in api::from_reputons(json).with_context(|| format!("item {n}"))? {
-                atoms.push((n, serde_json::to_value(atom)?));
+    match args.from.unwrap_or(InputFormat::Atom) {
+        InputFormat::Atom => {
+            if let Some((n, _)) = items.iter().find(|(_, json)| json.is_string()) {
+                bail!("item {n}: a JWT; use --from vc-jwt to verify and convert it");
             }
         }
-        items = atoms;
+        InputFormat::Reputon => {
+            let mut atoms = Vec::new();
+            for (n, json) in items {
+                for atom in api::from_reputons(json).with_context(|| format!("item {n}"))? {
+                    atoms.push((n, serde_json::to_value(atom)?));
+                }
+            }
+            items = atoms;
+        }
+        InputFormat::VcJwt => {
+            for (n, json) in &mut items {
+                let jwt = json.as_str().with_context(|| format!("item {n}: not a vc+jwt"))?;
+                let verified = resolver.verify_vc_jwt(jwt);
+                if !verified.valid {
+                    bail!("item {n}: {}", verified.error.unwrap_or_default());
+                }
+                let atom = verified.atom.with_context(|| format!("item {n}: no atom"))?;
+                *json = serde_json::to_value(credential::to_credential(&atom)?)?;
+            }
+        }
+        InputFormat::Caip261 => {
+            let mut atoms = Vec::new();
+            for (n, json) in items {
+                for atom in api::from_peer_trust(&json).with_context(|| format!("item {n}"))? {
+                    atoms.push((n, serde_json::to_value(atom)?));
+                }
+            }
+            items = atoms;
+        }
     }
+
     let to = args.to.unwrap_or(Format::Atom);
-    if to == Format::Reputon {
-        let response = api::to_reputons(items.into_iter().map(|(_, json)| json).collect())?;
-        out.json(&response)?;
-        return Ok(Outcome::Success);
+    let all = || items.iter().map(|(_, json)| json.clone()).collect::<Vec<_>>();
+    match to {
+        Format::Atom | Format::Credential | Format::Canonical | Format::VcJwt => {}
+        Format::Reputon => {
+            out.json(&api::to_reputons(all())?)?;
+            return Ok(Outcome::Success);
+        }
+        Format::Caip261 => return lines(out, &api::to_peer_trust(all())?),
+        Format::IjvCsv => {
+            let negative = match args.negative {
+                NegativeArg::Drop => Negative::Drop,
+                NegativeArg::Keep => Negative::Keep,
+            };
+            out.text(&api::to_ijv_csv(all(), &CsvOptions { topic: args.topic, negative })?)?;
+            return Ok(Outcome::Success);
+        }
+        Format::AtprotoLabel => return lines(out, &api::to_atproto_labels(all())?),
+        Format::NostrLabel => return lines(out, &api::to_nostr_labels(all())?),
+        Format::SchemaOrg => return lines(out, &[api::to_schema_org(all())?]),
     }
+    let signer = if to == Format::VcJwt { Some(Signer::load(home, &args.key.key)?) } else { None };
+    let created = now();
     for (n, json) in items {
         let context = || format!("item {n}");
-        match to {
-            Format::Atom => out.json(&api::parse_atom(json).with_context(context)?)?,
-            Format::Credential => out.json(&api::to_credential(json).with_context(context)?)?,
-            Format::Canonical => out.line(&api::canonical_atom(json).with_context(context)?)?,
-            Format::Reputon => unreachable!("handled above"),
+        match (&signer, to) {
+            (Some(signer), _) => {
+                let atom = api::parse_atom(json).with_context(context)?;
+                out.line(&signer.sign_vc_jwt(&atom, created).with_context(context)?)?;
+            }
+            (None, Format::Credential) => out.json(&api::to_credential(json).with_context(context)?)?,
+            (None, Format::Canonical) => out.line(&api::canonical_atom(json).with_context(context)?)?,
+            (None, _) => out.json(&api::parse_atom(json).with_context(context)?)?,
         }
+    }
+    Ok(Outcome::Success)
+}
+
+fn lines<W: Write, T: serde::Serialize>(out: &mut Output<W>, values: &[T]) -> Result<Outcome> {
+    for value in values {
+        out.json(value)?;
     }
     Ok(Outcome::Success)
 }

@@ -216,6 +216,18 @@ fn did_webvh_key_rotation_with_pre_rotation() {
     let results = env.verify(&[], &format!("{before}{after}{latest}"));
     assert!(results.iter().all(|r| r["valid"] == true), "credentials from every key stay valid: {results:?}");
 
+    // vc+jwt: checked against the key in force at its validFrom, so after a
+    // rotation, an atom signed with the current key verifies.
+    let jwt = env.run(&["convert", "--to", "vc-jwt"], &latest);
+    assert!(jwt.contains("eyJ"), "{jwt}");
+    let result = &env.verify(&[], &jwt)[0];
+    assert_eq!(result["valid"], true, "{result}");
+    assert_eq!(result["issuer"], did.as_str());
+    // Re-signing an atom dated before the rotations with today's key does not:
+    // that key was not yet in force at its validFrom.
+    let old = env.run(&["convert", "--to", "vc-jwt"], &before);
+    assert_eq!(env.verify(&[], &old)[0]["valid"], false);
+
     let first = &env.json(&["did", "resolve", &did, "--version-number", "1"], "")[0];
     assert_eq!(first["didDocumentMetadata"]["versionId"].as_str().unwrap().split('-').next(), Some("1"));
     let at = &env.json(&["did", "resolve", &did, "--version-time", "2026-02-15T00:00:00Z"], "")[0];
@@ -290,6 +302,16 @@ fn did_web_identity() {
     assert!(atom.contains("did:web:example.com:org#key-1"));
     env.server.publish("/org/did.json", env.read("did.json"));
     assert_eq!(env.verify(&[], &atom)[0]["valid"], true);
+
+    // A vc+jwt signed as the did:web verifies through the same resolved document.
+    let jwt = env.run(&["convert", "--to", "vc-jwt", "--key", "org"], &atom);
+    assert!(jwt.starts_with("eyJ"), "{jwt}");
+    let result = &env.verify(&[], &jwt)[0];
+    assert_eq!(result["valid"], true, "{result}");
+    assert_eq!(result["issuer"], "did:web:example.com:org");
+    assert_eq!(result["id"], env.verify(&[], &atom)[0]["id"], "the same atom");
+    let back = &env.json(&["convert", "--from", "vc-jwt"], &jwt)[0];
+    assert_eq!(back["source"], "did:web:example.com:org");
 
     // A did.json for another DID is refused.
     let other = Env::new();

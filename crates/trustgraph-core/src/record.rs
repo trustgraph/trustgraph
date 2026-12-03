@@ -79,6 +79,16 @@ impl Supersession {
         Self(signed.into_iter().filter_map(|a| a.replaces.map(|id| (a.source.clone(), id))).collect())
     }
 
+    /// The implicit rule, the same for the lens
+    /// ([`TrustGraph::insert`](crate::TrustGraph::insert)) and every export:
+    /// of two rated atoms with the same source, target and content, the one
+    /// seen `later` wins over the one seen `earlier` unless its timestamp is
+    /// older. (A missing timestamp is older than any.)
+    #[must_use]
+    pub fn later_wins(later: Option<jiff::Timestamp>, earlier: Option<jiff::Timestamp>) -> bool {
+        later >= earlier
+    }
+
     /// True if nothing is replaced, so credential IDs need not be computed.
     #[must_use]
     pub fn is_empty(&self) -> bool {

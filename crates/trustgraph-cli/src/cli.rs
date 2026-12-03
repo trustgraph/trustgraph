@@ -67,14 +67,17 @@ pub enum Command {
     /// Sign Trust Atoms (from a file or stdin) as Verifiable Credentials
     Sign(SignArgs),
 
-    /// Verify signed Trust Atom credentials; exits 1 if any are invalid.
-    /// did:web and did:webvh issuers are resolved over HTTPS (and cached)
+    /// Verify signed Trust Atom credentials (Data Integrity or vc+jwt);
+    /// exits 1 if any are invalid. did:web and did:webvh issuers are
+    /// resolved over HTTPS (and cached)
     Verify(InputArgs),
 
     /// Print the ID (a bafkrei… CIDv1) of atoms or credentials
     Id(IdArgs),
 
-    /// Convert atoms and credentials between formats, including IETF reputons
+    /// Convert atoms and credentials to and from other formats: IETF
+    /// reputons, vc+jwt, CAIP-261, i,j,v CSV, AT Protocol and Nostr labels,
+    /// schema.org
     Convert(ConvertArgs),
 
     /// Add atoms or signed credentials to the local store
@@ -442,7 +445,8 @@ pub struct FollowArgs {
 
 #[derive(Debug, Args)]
 pub struct InputArgs {
-    /// JSON or NDJSON input file; `-` or nothing reads stdin
+    /// JSON or NDJSON input file (or vc+jwt tokens, one per line); `-` or
+    /// nothing reads stdin
     #[arg(value_name = "FILE")]
     pub input: Option<PathBuf>,
 }
@@ -482,6 +486,20 @@ pub enum Format {
     /// One IETF reputation response (RFC 7071, application/reputon+json)
     /// holding a reputon per atom
     Reputon,
+    /// A signed application/vc+jwt (VC-JOSE-COSE, alg Ed25519), signed
+    /// with --key
+    VcJwt,
+    /// Unsigned CAIP-261 peer trust credentials, one per source and target
+    #[value(name = "caip-261")]
+    Caip261,
+    /// An OpenRank / EigenTrust local-trust CSV (i,j,v)
+    IjvCsv,
+    /// Unsigned AT Protocol labels (trusted / distrusted, with neg)
+    AtprotoLabel,
+    /// Unsigned Nostr NIP-32 label events (kind 1985)
+    NostrLabel,
+    /// One schema.org JSON-LD document of Reviews
+    SchemaOrg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -490,6 +508,20 @@ pub enum InputFormat {
     Atom,
     /// IETF reputation responses (RFC 7071, application/reputon+json)
     Reputon,
+    /// application/vc+jwt tokens, which must verify
+    VcJwt,
+    /// CAIP-261 peer trust credentials (proofs are not checked)
+    #[value(name = "caip-261")]
+    Caip261,
+}
+
+/// What `i,j,v` CSV export does with zero and negative values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum NegativeArg {
+    /// Leave them out (EigenTrust needs non-negative trust)
+    Drop,
+    /// Write them as they are
+    Keep,
 }
 
 #[derive(Debug, Args)]
@@ -501,6 +533,18 @@ pub struct ConvertArgs {
     /// Input format [default: atom]
     #[arg(long, value_enum)]
     pub from: Option<InputFormat>,
+
+    /// For ijv-csv: only atoms about this topic
+    #[arg(long)]
+    pub topic: Option<String>,
+
+    /// For ijv-csv: zero and negative values
+    #[arg(long, value_enum, default_value = "drop")]
+    pub negative: NegativeArg,
+
+    /// For vc-jwt: the key to sign with
+    #[command(flatten)]
+    pub key: KeyArg,
 
     #[command(flatten)]
     pub input: InputArgs,

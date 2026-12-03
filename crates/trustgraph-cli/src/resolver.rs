@@ -17,7 +17,7 @@ use trustgraph_core::api::Verification;
 use trustgraph_core::did::web::WebDid;
 use trustgraph_core::did::webvh::{self, DidLog};
 use trustgraph_core::did::{self, DidDocument, Method};
-use trustgraph_core::{ContentId, Did, TrustAtom, api, credential};
+use trustgraph_core::{ContentId, Did, TrustAtom, api, credential, jose};
 
 use crate::home::Home;
 
@@ -38,12 +38,12 @@ pub enum Resolved {
 }
 
 impl Resolved {
-    /// The document to check a credential's signature against: for
-    /// `did:webvh`, the version in force when it was signed.
-    pub fn document_for(&self, credential: &Json) -> trustgraph_core::Result<DidDocument> {
+    /// The document to check a signature made at `signed` against: for
+    /// `did:webvh`, the version in force then (the latest if `None`).
+    pub fn document_at(&self, signed: Option<Timestamp>) -> trustgraph_core::Result<DidDocument> {
         match self {
             Self::Document(doc) => Ok((**doc).clone()),
-            Self::Log(log) => log.document_at(did::proof_created(credential)),
+            Self::Log(log) => log.document_at(signed),
         }
     }
 }
@@ -216,8 +216,12 @@ impl Resolver {
     }
 
     /// Verifies a signed credential from any supported issuer, resolving
-    /// the issuer's DID if it is not a `did:key`.
+    /// the issuer's DID if it is not a `did:key`. A JSON string is a
+    /// `vc+jwt` ([`Self::verify_vc_jwt`]).
     pub fn verify(&self, credential: &Json) -> Verification {
+        if let Json::String(jwt) = credential {
+            return self.verify_vc_jwt(jwt);
+        }
         let issuer = match credential::from_credential(credential) {
             Ok(atom) => atom.source,
             Err(_) => return api::verify(credential),
@@ -246,8 +250,42 @@ impl Resolver {
     }
 
     fn verify_resolved(&self, credential: &Json, issuer: &str) -> Result<(ContentId, TrustAtom)> {
-        let document = self.resolve(issuer)?.document_for(credential)?;
+        let document = self.resolve(issuer)?.document_at(did::proof_created(credential))?;
         let atom = did::verify_atom_with(credential, &document)?;
         Ok((atom.id()?, atom))
+    }
+
+    /// Verifies an `application/vc+jwt` from any supported issuer, with the
+    /// same key lookup as Data Integrity credentials: `did:key` offline,
+    /// `did:web` and `did:webvh` through their resolved DID documents (for
+    /// `did:webvh`, the version in force at the credential's `validFrom`).
+    pub fn verify_vc_jwt(&self, jwt: &str) -> Verification {
+        let issuer = match jose::claimed_issuer(jwt) {
+            Some(issuer) if !Method::of(&issuer).is_ok_and(|m| m == Method::Key) => issuer,
+            _ => return api::verify_vc_jwt(jwt),
+        };
+        let checked = self
+            .resolve(&issuer)
+            .and_then(|resolved| Ok(resolved.document_at(jose::signed_at(jwt))?))
+            .and_then(|document| Ok(jose::verify_with(jwt, &document)?))
+            .and_then(|verified| Ok((verified.atom.id()?, verified.atom)));
+        match checked {
+            Ok((id, atom)) => Verification {
+                valid: true,
+                id: Some(id.to_string()),
+                credential_id: Some(jose::credential_id(jwt).to_string()),
+                issuer: Some(atom.source.clone()),
+                atom: Some(atom),
+                error: None,
+            },
+            Err(err) => Verification {
+                valid: false,
+                id: None,
+                credential_id: None,
+                issuer: None,
+                atom: None,
+                error: Some(format!("{err:#}")),
+            },
+        }
     }
 }

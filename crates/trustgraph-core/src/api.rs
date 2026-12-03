@@ -17,11 +17,14 @@ use serde_json::Value as Json;
 
 use crate::did::webvh::{self, VersionQuery};
 use crate::did::{self as dids, DidDocument};
+use crate::export::ijv::CsvOptions;
+use crate::export::labels::AtprotoLabel;
 use crate::feed::{self, Feed};
 use crate::render::{self, GraphFormat, RenderOptions};
 use crate::reputon::Response;
 use crate::{
     ContentId, Did, Error, Keypair, LensEntry, LensOptions, Result, Supersession, TrustAtom, TrustGraph, credential,
+    export, jose,
 };
 
 /// The core's version.
@@ -179,26 +182,10 @@ pub struct Verification {
 /// credential is reported in the result.
 #[must_use]
 pub fn verify(credential: &Json) -> Verification {
-    let checked = credential::verify_atom(credential)
-        .and_then(|atom| Ok((atom.id()?, credential::credential_id(credential)?, atom)));
-    match checked {
-        Ok((id, credential_id, atom)) => Verification {
-            valid: true,
-            id: Some(id.to_string()),
-            credential_id: Some(credential_id.to_string()),
-            issuer: Some(atom.source.clone()),
-            atom: Some(atom),
-            error: None,
-        },
-        Err(err) => Verification {
-            valid: false,
-            id: None,
-            credential_id: None,
-            issuer: None,
-            atom: None,
-            error: Some(err.to_string()),
-        },
-    }
+    Verification::from_result(
+        credential::verify_atom(credential)
+            .and_then(|atom| Ok((atom.id()?, credential::credential_id(credential)?, atom))),
+    )
 }
 
 /// Builds a feed (`{index, atoms}`: the contents of `index.json` and
@@ -472,37 +459,153 @@ pub fn resolve_did_webvh(did: &str, did_log: &str, options: &WebvhOptions) -> Re
 /// Never fails: an invalid credential is reported in the result.
 #[must_use]
 pub fn verify_with(credential: &Json, resolved: &Json) -> Verification {
-    let document = || -> Result<DidDocument> {
-        let Some(log) = resolved.get("didLog") else { return DidDocument::from_json(resolved) };
-        let log = log.as_str().ok_or_else(|| Error::InvalidInput("`didLog` must be a string".into()))?;
-        let witness = match resolved.get("didWitness") {
-            None | Some(Json::Null) => None,
-            Some(w) => Some(w.as_str().ok_or_else(|| Error::InvalidInput("`didWitness` must be a string".into()))?),
-        };
-        let issuer = credential::from_credential(credential)?.source;
-        webvh::verify_log(&issuer, log, witness, None)?.document_at(dids::proof_created(credential))
-    };
-    let result = document()
+    let result = credential::from_credential(credential)
+        .and_then(|atom| resolved_document(resolved, &atom.source, dids::proof_created(credential)))
         .and_then(|doc| dids::verify_atom_with(credential, &doc))
         .and_then(|atom| Ok((atom.id()?, credential::credential_id(credential)?, atom)));
-    match result {
-        Ok((id, credential_id, atom)) => Verification {
-            valid: true,
-            id: Some(id.to_string()),
-            credential_id: Some(credential_id.to_string()),
-            issuer: Some(atom.source.clone()),
-            atom: Some(atom),
-            error: None,
-        },
-        Err(err) => Verification {
-            valid: false,
-            id: None,
-            credential_id: None,
-            issuer: None,
-            atom: None,
-            error: Some(err.to_string()),
-        },
+    Verification::from_result(result)
+}
+
+/// The issuer's document from `resolved` (a DID document, or
+/// `{didLog, didWitness?}`), for a `did:webvh` the version in force at `at`.
+fn resolved_document(resolved: &Json, issuer: &str, at: Option<jiff::Timestamp>) -> Result<DidDocument> {
+    let Some(log) = resolved.get("didLog") else { return DidDocument::from_json(resolved) };
+    let log = log.as_str().ok_or_else(|| Error::InvalidInput("`didLog` must be a string".into()))?;
+    let witness = match resolved.get("didWitness") {
+        None | Some(Json::Null) => None,
+        Some(w) => Some(w.as_str().ok_or_else(|| Error::InvalidInput("`didWitness` must be a string".into()))?),
+    };
+    webvh::verify_log(issuer, log, witness, None)?.document_at(at)
+}
+
+impl Verification {
+    /// The report for a verification that gave the atom ID, credential ID
+    /// and atom, or failed.
+    fn from_result(result: Result<(ContentId, ContentId, TrustAtom)>) -> Self {
+        match result {
+            Ok((id, credential_id, atom)) => Self {
+                valid: true,
+                id: Some(id.to_string()),
+                credential_id: Some(credential_id.to_string()),
+                issuer: Some(atom.source.clone()),
+                atom: Some(atom),
+                error: None,
+            },
+            Err(err) => Self {
+                valid: false,
+                id: None,
+                credential_id: None,
+                issuer: None,
+                atom: None,
+                error: Some(err.to_string()),
+            },
+        }
     }
+}
+
+/// Signs an atom as an `application/vc+jwt` compact JWS (VC-JOSE-COSE,
+/// `alg: Ed25519`), the JOSE alternative to [`sign_atom`], as the key's
+/// `did:key`. `created` (RFC 3339) stamps an atom that has no timestamp. A
+/// credential is accepted as input; its proof, if any, is dropped and not
+/// checked.
+///
+/// # Errors
+///
+/// Fails like [`sign_atom`].
+pub fn sign_vc_jwt(atom: Json, secret_key_multibase: &str, created: &str) -> Result<String> {
+    let atom = parse_atom(atom)?;
+    let keypair = Keypair::from_secret_multibase(secret_key_multibase)?;
+    jose::sign_atom(&atom, &keypair, timestamp(created)?)
+}
+
+/// Verifies an `application/vc+jwt` Trust Atom credential from a `did:key`
+/// issuer as strictly as [`verify`] checks Data Integrity proofs, and
+/// reports the same way. The credential ID is the CID of the JWT's bytes.
+/// For other issuers, use [`verify_vc_jwt_with`]. Never fails.
+#[must_use]
+pub fn verify_vc_jwt(jwt: &str) -> Verification {
+    Verification::from_result(jose::verify(jwt).and_then(|v| Ok((v.atom.id()?, jose::credential_id(jwt), v.atom))))
+}
+
+/// Verifies an `application/vc+jwt` against its issuer's DID, resolved by
+/// the caller, exactly as [`verify_with`] does for Data Integrity
+/// credentials: `resolved` is the issuer's DID document, or
+/// `{didLog, didWitness?}` for a `did:webvh`, checked against the version
+/// in force at the credential's `validFrom` (a JWT has no proof `created`).
+/// Never fails.
+#[must_use]
+pub fn verify_vc_jwt_with(jwt: &str, resolved: &Json) -> Verification {
+    let result = jose::claimed_issuer(jwt)
+        .ok_or_else(|| Error::InvalidCredential("vc+jwt: the payload has no string `issuer`".into()))
+        .and_then(|issuer| resolved_document(resolved, &issuer, jose::signed_at(jwt)))
+        .and_then(|doc| jose::verify_with(jwt, &doc))
+        .and_then(|v| Ok((v.atom.id()?, jose::credential_id(jwt), v.atom)));
+    Verification::from_result(result)
+}
+
+/// Current atoms in `items` (atoms and/or credentials, signed ones
+/// verified) as unsigned CAIP-261 `PeerTrustCredential`s, one per source and
+/// target. See [`export::caip261`].
+///
+/// # Errors
+///
+/// Fails if an item is invalid, or an atom has no value; errors name the
+/// item (from 1).
+pub fn to_peer_trust(items: Vec<Json>) -> Result<Vec<Json>> {
+    export::caip261::to_credentials(&export::current(items)?.current)
+}
+
+/// The atoms in a CAIP-261 `PeerTrustCredential` (its proof is not
+/// checked). See [`export::caip261`].
+///
+/// # Errors
+///
+/// Fails if the input is not a `PeerTrustCredential`, is a revocation, or
+/// an entry does not make a valid atom.
+pub fn from_peer_trust(credential: &Json) -> Result<Vec<TrustAtom>> {
+    export::caip261::from_credential(credential)
+}
+
+/// Current atoms in `items` as an OpenRank / EigenTrust `i,j,v` local-trust
+/// CSV. See [`export::ijv`].
+///
+/// # Errors
+///
+/// Fails if an item is invalid.
+pub fn to_ijv_csv(items: Vec<Json>, options: &CsvOptions) -> Result<String> {
+    export::ijv::to_csv(&export::current(items)?.current, options)
+}
+
+/// Current atoms in `items` as unsigned AT Protocol labels, with negations
+/// for superseded ones. See [`export::labels`].
+///
+/// # Errors
+///
+/// Fails if an item is invalid, or a labelled atom has no timestamp, a
+/// source that is not a DID, or content with no ASCII letters.
+pub fn to_atproto_labels(items: Vec<Json>) -> Result<Vec<AtprotoLabel>> {
+    export::labels::to_atproto(&export::current(items)?)
+}
+
+/// Current atoms in `items` as unsigned Nostr NIP-32 label events
+/// (`kind: 1985`). See [`export::labels`].
+///
+/// # Errors
+///
+/// Fails if an item is invalid, or a labelled atom has no timestamp or
+/// content with no ASCII letters.
+pub fn to_nostr_labels(items: Vec<Json>) -> Result<Vec<Json>> {
+    export::labels::to_nostr(&export::current(items)?.current)
+}
+
+/// Current atoms in `items` as one schema.org JSON-LD document of
+/// `Review`s. See [`export::schema_org`].
+///
+/// # Errors
+///
+/// Fails if an item is invalid, or an atom has no value.
+pub fn to_schema_org(items: Vec<Json>) -> Result<Json> {
+    export::schema_org::to_json_ld(&export::current(items)?.current)
 }
 
 /// Converts atoms, credentials (proofs are not checked, and are dropped) or
@@ -729,6 +832,52 @@ mod tests {
     }
 
     #[test]
+    fn vc_jwt_sign_and_verify() {
+        let atom =
+            json!({ "source": alice().did, "target": "https://sushi.example", "content": "sushi", "value": "0.9" });
+        let jwt = sign_vc_jwt(atom.clone(), &alice().secret_key_multibase, "2024-01-01T00:00:00Z").unwrap();
+        let result = verify_vc_jwt(&jwt);
+        assert!(result.valid, "{result:?}");
+        assert_eq!(result.issuer.as_deref(), Some(alice().did.as_str()));
+        assert_eq!(result.id, verify(&signed("https://sushi.example", "0.9")).id, "same atom, same atom ID");
+        assert_ne!(result.credential_id, result.id);
+        // A Data Integrity credential converts: its proof is dropped.
+        let resigned =
+            sign_vc_jwt(signed("https://sushi.example", "0.9"), &alice().secret_key_multibase, "2030-01-01T00:00:00Z");
+        assert_eq!(resigned.unwrap(), jwt);
+        assert!(sign_vc_jwt(atom, "zNotAKey", "2024-01-01T00:00:00Z").is_err());
+        // With the issuer's resolved document: the same result; another DID's document fails.
+        assert_eq!(verify_vc_jwt_with(&jwt, &resolve_did_key(&alice().did).unwrap()), result);
+        let bob = resolve_did_key(&keypair_from_seed(&[2; 32]).unwrap().did).unwrap();
+        assert!(verify_vc_jwt_with(&jwt, &bob).error.unwrap().contains("issuer"));
+        let bad = verify_vc_jwt("eyJ.x.y");
+        assert!(!bad.valid);
+        assert!(bad.error.unwrap().contains("vc+jwt"));
+    }
+
+    #[test]
+    fn exports_use_current_atoms() {
+        let old = signed("https://sushi.example", "0.9");
+        let new = sign_atom(
+            json!({ "source": alice().did, "target": "https://sushi.example", "content": "sushi", "value": "-0.5" }),
+            &alice().secret_key_multibase,
+            "2024-02-01T00:00:00Z",
+        )
+        .unwrap();
+        let items = vec![old, new];
+        let peer = to_peer_trust(items.clone()).unwrap();
+        assert_eq!(peer.len(), 1);
+        assert_eq!(peer[0]["credentialSubject"]["trustworthiness"], json!([{ "scope": "sushi", "level": -0.5 }]));
+        assert_eq!(from_peer_trust(&peer[0]).unwrap()[0].value.unwrap().to_string(), "-0.5");
+        assert_eq!(to_ijv_csv(items.clone(), &CsvOptions::default()).unwrap(), "i,j,v\n");
+        let labels = to_atproto_labels(items.clone()).unwrap();
+        let vals: Vec<_> = labels.iter().map(|l| (l.val.as_str(), l.neg)).collect();
+        assert_eq!(vals, [("distrusted-sushi", false), ("trusted-sushi", true)]);
+        assert_eq!(to_nostr_labels(items.clone()).unwrap().len(), 1);
+        assert_eq!(to_schema_org(items).unwrap()["@graph"][0]["reviewRating"]["ratingValue"], json!(-0.5));
+    }
+
+    #[test]
     fn reputons_round_trip_and_carry_rollups() {
         let items =
             vec![signed("https://a.example", "0.5"), json!({ "source": "urn:a", "target": "urn:b", "value": -1 })];
@@ -842,6 +991,17 @@ mod tests {
         assert!(!verify_with(&late, &resolved).valid);
         // `verify` alone can't resolve did:webvh.
         assert!(!verify(&new).valid);
+
+        // vc+jwt uses the same key lookup, checked at the credential's validFrom.
+        let at = |s: &str| atom.clone().with_timestamp(t(s));
+        let old_jwt = jose::sign_atom_as(&at("2026-01-02T00:00:00Z"), &k1, &first, t("2026-01-02T00:00:00Z")).unwrap();
+        let new_jwt = jose::sign_atom_as(&at("2026-02-02T00:00:00Z"), &k2, &second, t("2026-02-02T00:00:00Z")).unwrap();
+        let late_jwt = jose::sign_atom_as(&at("2026-03-01T00:00:00Z"), &k1, &first, t("2026-03-01T00:00:00Z")).unwrap();
+        assert!(verify_vc_jwt_with(&old_jwt, &resolved).valid, "signed before the rotation");
+        assert_eq!(verify_vc_jwt_with(&new_jwt, &resolved).issuer.as_deref(), Some(did.as_str()));
+        assert!(!verify_vc_jwt_with(&late_jwt, &resolved).valid);
+        assert!(!verify_vc_jwt(&new_jwt).valid, "not a did:key");
+        assert!(!verify_vc_jwt_with(&new_jwt, &json!({ "didLog": 5 })).valid);
 
         let options = WebvhOptions { version_number: Some(1), ..WebvhOptions::default() };
         let resolution = resolve_did_webvh(&did, &log, &options).unwrap();

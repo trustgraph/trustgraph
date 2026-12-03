@@ -45,9 +45,26 @@ const withDoc: TG.Verification = tg.verifyWith(credential, keyDoc);
 const withLog: TG.Verification = tg.verifyWith(credential, { didLog: "" });
 const resolution: TG.DidResolution = tg.resolveDidWebvh("did:webvh:Qm:example.com", "", { versionNumber: 1 });
 
+const jwt: TG.VcJwt = tg.signVcJwt(rollups[0]!, me.secretKeyMultibase, new Date().toISOString());
+const jwtValid: boolean = tg.verifyVcJwt(jwt).valid;
+const jwtWith: TG.Verification = tg.verifyVcJwtWith(jwt, keyDoc);
+const peer: TG.PeerTrustCredential[] = tg.toPeerTrust([credential]);
+const level: number = peer[0]?.credentialSubject.trustworthiness[0]?.level ?? 0;
+const fromPeer: TG.TrustAtom[] = tg.fromPeerTrust(peer[0]!);
+const csv: string = tg.toIjvCsv([credential], { negative: "keep" });
+const labels: TG.AtprotoLabel[] = tg.toAtprotoLabels([credential]);
+const events: TG.NostrLabelEvent[] = tg.toNostrLabels([credential]);
+const reviews: TG.SchemaOrgDocument = tg.toSchemaOrg([credential]);
+
+// @ts-expect-error negative is "drop" or "keep"
+tg.toIjvCsv([], { negative: "clip" });
+
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
 // @ts-expect-error only dot and mermaid
 tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid, feedOwner, feedDigest, rating, sampleSize, back };
+export {
+  atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid,
+  feedOwner, feedDigest, rating, sampleSize, back, jwtValid, jwtWith, level, fromPeer, csv, labels, events, reviews,
+};

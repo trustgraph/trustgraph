@@ -40,7 +40,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::atom::content_matches_topic;
-use crate::{Result, TrustAtom, Value};
+use crate::{Result, Supersession, TrustAtom, Value};
 
 /// Options for [`TrustGraph::lens`].
 #[derive(Debug, Clone, PartialEq)]
@@ -150,7 +150,7 @@ impl TrustGraph {
                 e.insert((atom.timestamp, value));
             }
             std::collections::btree_map::Entry::Occupied(mut e) => {
-                if atom.timestamp >= e.get().0 {
+                if Supersession::later_wins(atom.timestamp, e.get().0) {
                     e.insert((atom.timestamp, value));
                 }
             }

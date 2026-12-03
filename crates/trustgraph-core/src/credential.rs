@@ -327,7 +327,7 @@ pub fn verify(secured: &Json) -> Result<Did> {
 
 /// The key of a `did:key` verification method, which must be written
 /// `did:key:z…#z…`.
-fn did_key_lookup(method: &str) -> Result<PublicKey> {
+pub(crate) fn did_key_lookup(method: &str) -> Result<PublicKey> {
     let did: Did = method.parse()?;
     if method != did.verification_method() {
         return Err(bad("`verificationMethod` must be a did:key Multikey, `did:key:z…#z…`"));
@@ -417,7 +417,7 @@ fn hash_data(proof_config: &Map<String, Json>, document: &Map<String, Json>) -> 
     Ok(data)
 }
 
-fn whole_seconds(t: Timestamp) -> Result<Timestamp> {
+pub(crate) fn whole_seconds(t: Timestamp) -> Result<Timestamp> {
     t.round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
         .map_err(|e| Error::InvalidCredential(e.to_string()))
 }

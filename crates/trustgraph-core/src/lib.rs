@@ -8,6 +8,8 @@
 //! - [`Keypair`] / [`Did`]: Ed25519 identities as `did:key` DIDs.
 //! - [`credential`]: signed atoms as W3C Verifiable Credentials 2.0, using
 //!   the `eddsa-jcs-2022` cryptosuite, in the strict v1 profile.
+//! - [`jose`]: the same credentials secured as `application/vc+jwt`
+//!   (VC-JOSE-COSE), an alternative to the Data Integrity proof.
 //! - [`ContentId`]: atom and credential IDs, CIDv1 (`bafkrei…`).
 //! - [`context`]: the bundled Trust Graph v1 JSON-LD context.
 //! - [`did`]: DID documents, `did:web` and `did:webvh` (verifiable history,
@@ -18,6 +20,8 @@
 //! - [`reputon`]: atoms as IETF reputons (RFC 7071), and back.
 //! - [`render`]: draw a lens as a Graphviz DOT or Mermaid graph.
 //! - [`feed`]: one agent's signed atoms as a static, signed feed.
+//! - [`export`]: other formats: CAIP-261 `PeerTrustCredential`s, `i,j,v`
+//!   CSV (EigenTrust), AT Protocol and Nostr labels, schema.org reviews.
 //! - [`api`]: the JSON-shaped API that the CLI, WebAssembly and Node
 //!   wrappers all expose.
 //!
@@ -48,9 +52,11 @@ pub mod context;
 pub mod credential;
 pub mod did;
 pub mod error;
+pub mod export;
 pub mod feed;
 pub mod graph;
 pub mod id;
+pub mod jose;
 pub mod keys;
 #[cfg(feature = "random")]
 pub mod random;

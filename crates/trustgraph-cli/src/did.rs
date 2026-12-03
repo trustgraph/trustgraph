@@ -14,7 +14,7 @@ use serde_json::{Value as Json, json};
 use trustgraph_core::did::web::WebDid;
 use trustgraph_core::did::webvh::{self, VersionQuery};
 use trustgraph_core::did::{self, DidDocument};
-use trustgraph_core::{Keypair, TrustAtom, credential};
+use trustgraph_core::{Keypair, TrustAtom, credential, jose};
 
 use crate::cli::{DidCommand, DidWebCommand, DidWebvhCommand, LocationArgs, ResolveArgs};
 use crate::commands::{Outcome, now};
@@ -60,6 +60,14 @@ impl Signer {
         match &self.document {
             Some(doc) => did::sign_atom_as(atom, &self.keypair, doc, created),
             None => credential::sign_atom(atom, &self.keypair, created),
+        }
+    }
+
+    /// Signs as an `application/vc+jwt`, as this key's DID.
+    pub fn sign_vc_jwt(&self, atom: &TrustAtom, created: Timestamp) -> trustgraph_core::Result<String> {
+        match &self.document {
+            Some(doc) => jose::sign_atom_as(atom, &self.keypair, doc, created),
+            None => jose::sign_atom(atom, &self.keypair, created),
         }
     }
 }

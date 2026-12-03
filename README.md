@@ -135,7 +135,7 @@ at a time, for scripts that want the pieces.
 | `trust sign [FILE]` | Sign atoms as Verifiable Credentials |
 | `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid. `did:web`/`did:webvh` issuers are fetched over HTTPS and cached (`--offline` to never fetch) |
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
-| `trust convert --to atom\|credential\|canonical\|reputon [--from reputon] [FILE]` | Convert between formats, including [IETF reputons](#reputons) |
+| `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
 | `trust add [FILE]` | Add atoms or signed credentials to the local store |
 | `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store |
 | `trust lens [AGENT] [--topic] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens |
@@ -150,7 +150,7 @@ at a time, for scripts that want the pieces.
 | `trust completions SHELL` | Shell completions |
 
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
-or concatenated JSON. Add `--pretty` to any command for readable output. Keys,
+or concatenated JSON (or `vc+jwt` tokens, one per line). Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key.
 
@@ -207,6 +207,22 @@ of a URL, which is handy for testing or for sharing over a synced folder.
 
 Feeds are signed by `did:key` identities today. Signing with a domain
 (`did:web`) is planned.
+
+### Other formats
+
+`trust convert` reads and writes formats other systems understand. Exports
+start from the current atoms (signed ones verified, superseded ones left
+out); each format's mapping and its sources are in [`doc/formats/`](doc/formats).
+
+| `--to` | `--from` | Format |
+|---|---|---|
+| `atom`, `credential`, `canonical` | `atom` | Trust Graph itself |
+| `reputon` | `reputon` | [IETF reputons (RFC 7071)](#reputons) |
+| `vc-jwt` | `vc-jwt` | [`application/vc+jwt`](doc/formats/vc-jwt.md) (W3C VC-JOSE-COSE, `alg: Ed25519`): signed with `--key` (as its `did:web` or `did:webvh` identity, if it has one), verified strictly; `trust verify` checks them too, resolving `did:web` and `did:webvh` issuers |
+| `caip-261` | `caip-261` | [CAIP-261 `PeerTrustCredential`](doc/formats/caip-261.md), one per source and target |
+| `ijv-csv` | | [OpenRank / EigenTrust `i,j,v` CSV](doc/formats/ijv-csv.md) (`--topic`, `--negative drop\|keep`) |
+| `atproto-label`, `nostr-label` | | [AT Protocol labels and Nostr NIP-32 events](doc/formats/labels.md), unsigned |
+| `schema-org` | | [schema.org `Review` JSON-LD](doc/formats/schema-org.md), for web pages |
 
 ## Data model
 

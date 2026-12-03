@@ -96,6 +96,12 @@ between them:
 | `renderLens(items, root, format, options, labels)` | The lens drawn as Graphviz DOT (`"dot"`) or a Mermaid flowchart (`"mermaid"`) |
 | `buildFeed(credentials, secret, updated)` | A [feed](feeds.md) (`{index, atoms}`) of your own signed atoms |
 | `verifyFeed(index, atoms)` | `{valid, owner, updated, ids, atoms}` or `{valid: false, error}`, all or nothing |
+| `signVcJwt(atom, secret, created)` / `verifyVcJwt(jwt)` | `application/vc+jwt` (VC-JOSE-COSE), the JOSE alternative to `signAtom` / `verify` |
+| `verifyVcJwtWith(jwt, resolved)` | A `vc+jwt` against its issuer's resolved DID, as `verifyWith` |
+| `toPeerTrust(items)` / `fromPeerTrust(credential)` | CAIP-261 `PeerTrustCredential`s |
+| `toIjvCsv(items, options)` | OpenRank / EigenTrust `i,j,v` CSV |
+| `toAtprotoLabels(items)` / `toNostrLabels(items)` | Unsigned AT Protocol labels / Nostr NIP-32 events |
+| `toSchemaOrg(items)` | schema.org `Review` JSON-LD |
 
 The CLI calls the same functions for `verify` and `convert`. TypeScript types
 for both npm packages are in [`bindings/trustgraph.d.ts`](../bindings/trustgraph.d.ts).
