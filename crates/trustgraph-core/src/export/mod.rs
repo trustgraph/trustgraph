@@ -160,6 +160,29 @@ mod tests {
     }
 
     #[test]
+    fn current_atoms_match_the_lens() {
+        let rated =
+            json!({ "source": "urn:x:a", "target": "urn:x:b", "value": "0.5", "timestamp": "2024-01-01T00:00:00Z" });
+        let unrated = json!({ "source": "urn:x:a", "target": "urn:x:b", "timestamp": "2024-02-01T00:00:00Z" });
+        let same_time =
+            json!({ "source": "urn:x:a", "target": "urn:x:b", "value": "1", "timestamp": "2024-01-01T00:00:00Z" });
+        // The lens ignores atoms without a value, so they supersede nothing; of equal timestamps, the later input wins.
+        let result = current(vec![rated.clone(), unrated, same_time]).unwrap();
+        assert_eq!(result.current.iter().map(|a| a.n).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(result.superseded.iter().map(|a| a.n).collect::<Vec<_>>(), [1]);
+        let lens = api::lens(
+            vec![
+                rated,
+                json!({ "source": "urn:x:a", "target": "urn:x:b", "value": "1", "timestamp": "2024-01-01T00:00:00Z" }),
+            ],
+            "urn:x:a",
+            &api::LensRequest::default(),
+        )
+        .unwrap();
+        assert_eq!(lens[0].score, 1.0);
+    }
+
+    #[test]
     fn unsigned_credentials_are_unsigned_atoms_and_errors_name_the_item() {
         let unsigned = api::to_credential(json!({ "source": "urn:x:a", "target": "urn:x:b" })).unwrap();
         assert_eq!(current(vec![unsigned]).unwrap().current.len(), 1);
