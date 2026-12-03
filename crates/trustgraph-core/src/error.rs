@@ -26,6 +26,10 @@ pub enum Error {
     #[error("invalid credential: {0}")]
     InvalidCredential(String),
 
+    /// A DID, DID document or DID log is malformed or fails verification.
+    #[error("invalid DID: {0}")]
+    InvalidDid(String),
+
     /// A feed's index or atoms file is malformed.
     #[error("invalid feed: {0}")]
     InvalidFeed(String),

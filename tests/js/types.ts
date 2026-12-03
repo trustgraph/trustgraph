@@ -29,9 +29,15 @@ const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date
 const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
 const owner: string | undefined = fed.owner;
 
+const url: string = tg.didDocumentUrl("did:web:example.com");
+const keyDoc: TG.DidDocument = tg.resolveDidKey(me.did);
+const withDoc: TG.Verification = tg.verifyWith(credential, keyDoc);
+const withLog: TG.Verification = tg.verifyWith(credential, { didLog: "" });
+const resolution: TG.DidResolution = tg.resolveDidWebvh("did:webvh:Qm:example.com", "", { versionNumber: 1 });
+
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
 // @ts-expect-error only dot and mermaid
 tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, rating, sampleSize, back, firstHop, dot, mermaid, owner };
+export { atom, best, id, fromSeed, url, withDoc, withLog, resolution, firstHop, dot, mermaid, owner, rating, sampleSize, back };
