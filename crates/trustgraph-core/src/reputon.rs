@@ -7,8 +7,8 @@
 //!
 //! | Trust Atom | Reputon | Notes |
 //! |---|---|---|
-//! | `source` | `rater` | |
-//! | `target` | `rated` | |
+//! | `source` | `rater` | A `dns:` URI is written as the bare domain name |
+//! | `target` | `rated` | Likewise |
 //! | `content` | `assertion` | [`DEFAULT_ASSERTION`] (`"trust"`) when there is no content |
 //! | `value` (`-1..=1`) | `rating` (`0..=1`) | `rating = (value + 1) / 2`, `value = 2 × rating − 1` |
 //! | `timestamp` | `generated` | Whole seconds since 1970; see `trustgraph-timestamp` |
@@ -39,10 +39,10 @@
 //! Reputons from other applications (such as RFC 7073's `email-id`) convert
 //! too: the assertion becomes the content, and every other member becomes an
 //! `extra` field (as a string), plus `extra["reputon-application"]` naming
-//! the application. Raters and rated entities must still be valid atom
-//! identifiers, that is absolute URIs: `"Alex Rodriguez"` and the bare domain
-//! names of RFC 7073's `email-id` (`"example.com"`) are rejected; write
-//! domains as URIs such as `dns:example.com` (RFC 4501) to import them.
+//! the application. A bare domain name as rater or rated entity (as in RFC
+//! 7073's `email-id`) becomes a `dns:` URI ([`DNS_SCHEME`]); anything else
+//! must already be a valid atom identifier, an absolute URI, so
+//! `"Alex Rodriguez"` is rejected.
 //!
 //! [RFC 7070]: https://www.rfc-editor.org/rfc/rfc7070
 //! [RFC 7071]: https://www.rfc-editor.org/rfc/rfc7071
@@ -91,6 +91,44 @@ pub const TIMESTAMP_MEMBER: &str = "trustgraph-timestamp";
 
 /// The `extra` key that records a foreign reputon's application name.
 pub const APPLICATION_EXTRA: &str = "reputon-application";
+
+/// The URI scheme for domain names ([RFC 4501]). RFC 7071 raters are domain
+/// names, and atom identifiers must be absolute URIs, so a bare domain name
+/// in a reputon is the atom identifier `dns:<name>`, and back.
+///
+/// [RFC 4501]: https://www.rfc-editor.org/rfc/rfc4501
+pub const DNS_SCHEME: &str = "dns:";
+
+/// True for a domain name such as `rep.example.net`: two or more labels of
+/// letters, digits and inner hyphens (RFC 1123), the last not all digits (so
+/// numbers and IPv4 addresses don't count).
+fn is_domain_name(s: &str) -> bool {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    s.len() <= 253
+        && s.contains('.')
+        && s.split('.').all(label)
+        && s.rsplit('.').next().is_some_and(|tld| !tld.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// An atom identifier as a reputon `rater` or `rated`: `dns:<name>` becomes
+/// the bare domain name RFC 7071 expects; anything else is unchanged.
+fn reputon_id(id: &str) -> String {
+    match id.strip_prefix(DNS_SCHEME) {
+        Some(name) if is_domain_name(name) => name.to_owned(),
+        _ => id.to_owned(),
+    }
+}
+
+/// A reputon `rater` or `rated` as an atom identifier: a bare domain name
+/// becomes a `dns:` URI; anything else is unchanged (and still validated).
+fn atom_id(id: &str) -> String {
+    if is_domain_name(id) { format!("{DNS_SCHEME}{id}") } else { id.to_owned() }
+}
 
 /// A reputation response: the body of an `application/reputon+json`
 /// document ([RFC 7071 §6.2.2](https://www.rfc-editor.org/rfc/rfc7071#section-6.2.2)).
@@ -302,9 +340,9 @@ impl Reputon {
             .filter(|c| (0.0..=1.0).contains(c));
         let sample_size = atom.extra.get("raters").filter(|_| rollup).and_then(|n| n.parse::<u64>().ok());
         Ok(Self {
-            rater: atom.source.clone(),
+            rater: reputon_id(&atom.source),
             assertion: atom.content.clone().unwrap_or_else(|| DEFAULT_ASSERTION.to_owned()),
-            rated: atom.target.clone(),
+            rated: reputon_id(&atom.target),
             rating: value_to_rating(value),
             confidence,
             normal_rating: None,
@@ -385,8 +423,8 @@ impl Reputon {
         };
         let content = if ours && self.assertion == DEFAULT_ASSERTION { None } else { Some(self.assertion.clone()) };
         let atom = TrustAtom {
-            source: self.rater.clone(),
-            target: self.rated.clone(),
+            source: atom_id(&self.rater),
+            target: atom_id(&self.rated),
             content,
             value: Some(rating_to_value(self.rating)?),
             timestamp,
@@ -566,7 +604,7 @@ mod tests {
     #[test]
     fn foreign_reputons_keep_their_members_as_extras() {
         let reputon: Reputon = serde_json::from_value(json!({
-        "rater": "dns:rep.example.net", "assertion": "spam", "rated": "dns:example.com", "rating": 0.012,
+        "rater": "rep.example.net", "assertion": "spam", "rated": "example.com", "rating": 0.012,
             "confidence": 0.95, "normal-rating": 0.1, "sample-size": 16_938_213, "generated": 1_317_795_852,
             "expires": 1_317_799_452, "identity": "dkim", "email-id-score": [1, 2],
         }))
@@ -583,10 +621,35 @@ mod tests {
                 },
             })
         );
-        // RFC 7073 writes bare domain names, which are not absolute URIs.
-        let mut bare = reputon;
-        bare.rated = "example.com".into();
-        assert!(bare.to_atom("email-id").unwrap_err().to_string().contains("absolute URI"));
+        // Written as `dns:` URIs to begin with, they import the same.
+        let mut uris = reputon;
+        (uris.rater, uris.rated) = ("dns:rep.example.net".into(), "dns:example.com".into());
+        assert_eq!(uris.to_atom("email-id").unwrap(), atom);
+        // Names that are neither domains nor URIs are still rejected.
+        uris.rated = "Alex Rodriguez".into();
+        assert!(uris.to_atom("email-id").is_err());
+    }
+
+    #[test]
+    fn domain_names_are_dns_uris() {
+        for name in ["rep.example.net", "example.com", "RatingsRUs.example.com", "xn--bcher-kva.example"] {
+            assert!(is_domain_name(name), "{name}");
+            assert_eq!(atom_id(name), format!("dns:{name}"));
+            assert_eq!(reputon_id(&atom_id(name)), name);
+        }
+        for other in ["localhost", "192.0.2.1", "0.95", "-a.example", "a..example", "a b.example", "Alex Rodriguez"] {
+            assert!(!is_domain_name(other), "{other}");
+            assert_eq!(atom_id(other), other);
+        }
+        // Only plain `dns:<name>` URIs are shortened.
+        for id in ["dns://192.0.2.1/example.com", "did:web:example.com", "https://example.com", "dns:localhost"] {
+            assert_eq!(reputon_id(id), id);
+        }
+
+        let atom = TrustAtom::new("dns:rep.example.net", "dns:example.com").with_value(value("-0.5"));
+        let reputon = Reputon::from_atom(&atom).unwrap();
+        assert_eq!((reputon.rater.as_str(), reputon.rated.as_str()), ("rep.example.net", "example.com"));
+        assert_eq!(reputon.to_atom(APPLICATION).unwrap(), atom);
     }
 
     #[test]
