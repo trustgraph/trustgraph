@@ -50,7 +50,7 @@ async function documentLoader(url) {
   if (url.startsWith("did:key:")) {
     // Resolved offline by our own core: a Controlled Identifiers 1.0 Multikey.
     const [did, fragment] = url.split("#");
-    const doc = tg.didDocument(did);
+    const doc = tg.resolveDidKey(did);
     const document = fragment
       ? { "@context": "https://w3id.org/security/multikey/v1", ...doc.verificationMethod.find((vm) => vm.id === url) }
       : doc;

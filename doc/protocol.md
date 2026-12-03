@@ -140,7 +140,8 @@ anything else, even when the signature is valid.
 - `type` MUST be `["VerifiableCredential", "TrustAtomCredential"]`
   (verifiers accept either order; issuers write this one).
 - `issuer` MUST be a string: the source URI. In a signed credential it is a
-  `did:key`.
+  DID: a `did:key`, or a `did:web` or `did:webvh` (see
+  [identity](identity.md)).
 - `validFrom` MUST be present in a signed credential. It is an XML Schema
   `dateTimeStamp` (RFC 3339 with a time zone). Issuers write UTC with `Z`.
 - `credentialSubject` MUST be a single object with an `id` (the target,
@@ -168,10 +169,14 @@ safe mode finds no undefined terms (§8).
   [`eddsa-jcs-2022`](https://www.w3.org/TR/vc-di-eddsa/#eddsa-jcs-2022)
   specification defines:
   `proofValue = Ed25519(SHA-256(JCS(proof options)) || SHA-256(JCS(credential)))`.
-- `verificationMethod` MUST be the `did:key` form of a
+- `verificationMethod` MUST be an absolute DID URL whose DID equals
+  `issuer`, naming a
   [Controlled Identifiers 1.0](https://www.w3.org/TR/cid-1.0/#Multikey)
-  `Multikey`: `did:key:z6Mk…#z6Mk…`, the same key twice. Its DID MUST equal
-  `issuer`.
+  `Multikey`. For a `did:key` issuer it is `did:key:z6Mk…#z6Mk…`, the same
+  key twice. For a `did:web` or `did:webvh` issuer it MUST be listed under
+  `assertionMethod` in the issuer's DID document (for `did:webvh`, the
+  version in force at the proof's `created` time). Everything else in this
+  section and §4.2 applies unchanged whatever the DID method.
 - `proof` MAY instead be a proof set (an array). Exactly one member MUST be
   an `eddsa-jcs-2022` proof as above; verifiers MUST ignore, and preserve,
   proofs from other suites.
@@ -181,9 +186,10 @@ safe mode finds no undefined terms (§8).
   atom with no timestamp MUST set `validFrom` (the reference implementation
   uses `created`).
 
-Verification needs no network: the `did:key` DID is the public key, and the
-DID document is derived from it (`didDocument()` in the API returns it for
-JSON-LD document loaders).
+Verifying a `did:key` credential needs no network: the DID is the public
+key, and the DID document is derived from it (`resolveDidKey()` in the API
+returns it for JSON-LD document loaders). `did:web` and `did:webvh` issuers
+need their DID document or log, fetched by the caller (`verifyWith()`).
 
 ### 4.4 Example
 

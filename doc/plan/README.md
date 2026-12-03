@@ -112,6 +112,7 @@ Everything below this line is supporting detail.
 | `lens` on 100k atoms (Node 24 LTS): 0.54 s WebAssembly, 0.43 s native ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
 | `trust convert --to reputon` / `--from reputon`: IETF Reputons (RFC 7071), including lens rollups; `toReputons` / `fromReputons` in JS ([doc](../formats/reputon.md)) | ✅ |
 | CI: purity check, WebAssembly size budget, native addon on 3 OSes, latest Node LTS plus Node 22 ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
+| `did:webvh` (DIF v1.0): pure log verification (passes the DIF test suite), create, key rotation with pre-rotation, historical resolution; `did:web`; HTTPS resolver with cache and `--offline` ([identity](../identity.md)) | ✅ |
 | Release pipeline: dist binaries and installers, Homebrew tap, release-plz, npm publishing (native + WebAssembly), cargo-deny, coverage ([PR #24](https://github.com/trustgraph/trustgraph-rust-cli/pull/24)) | ✅ ready; first release waits on secrets ([releasing](../releasing.md)) |
 | Signed static feeds: `trust publish` (incl. `.well-known/trust/`), `follow` / `unfollow` / `following` / `pull` over HTTPS with ETags, owner pinning and rollback protection; `buildFeed` / `verifyFeed` in JS ([doc/feeds.md](../feeds.md)) | ✅ (`did:web` and IPFS still to do) |
 | Old repos imported with full history: protocol README → `doc/protocol/`, 2017 JSON-LD → `schema/legacy-2017/` | ✅ |

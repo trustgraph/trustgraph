@@ -23,9 +23,17 @@
 //! - No other properties: every term is defined by the two contexts, so
 //!   JSON-LD processors never meet an undefined term.
 //! - `proof` is one `DataIntegrityProof` with `cryptosuite: eddsa-jcs-2022`,
-//!   `proofPurpose: assertionMethod` and a `did:key:z…#z…` verification
-//!   method (a Controlled Identifiers 1.0 `Multikey`) whose DID is the
-//!   issuer. Proofs from other suites in a proof set are ignored.
+//!   `proofPurpose: assertionMethod` and a verification method (a
+//!   Controlled Identifiers 1.0 `Multikey`) that is an absolute DID URL of
+//!   the issuer: `did:key:z…#z…` for a `did:key` issuer, or an
+//!   `assertionMethod` of the issuer's resolved DID document for `did:web`
+//!   and `did:webvh` (see [`crate::did`]). Proofs from other suites in a
+//!   proof set are ignored.
+//!
+//! [`verify_atom`] (for `did:key`) and
+//! [`did::verify_atom_with`](crate::did::verify_atom_with) (for any resolved
+//! DID) share one implementation of these checks; they differ only in where
+//! the public key comes from.
 //!
 //! There is no credential `id`: a credential is named by its
 //! [`credential_id`], the CID of its canonical JSON.
@@ -35,7 +43,8 @@ use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use crate::context::TRUST_ATOM_CREDENTIAL_CONTEXT;
-use crate::{ContentId, Did, Error, Keypair, Result, TrustAtom, Value, canonical};
+use crate::did::split_did_url;
+use crate::{ContentId, Did, Error, Keypair, PublicKey, Result, TrustAtom, Value, canonical};
 
 pub use crate::context::{CREDENTIALS_V2 as CREDENTIALS_V2_CONTEXT, TRUSTGRAPH_V1 as TRUSTGRAPH_CONTEXT};
 
@@ -194,10 +203,23 @@ pub fn sign_atom(atom: &TrustAtom, keypair: &Keypair, created: Timestamp) -> Res
     if atom.source != did.as_str() {
         return Err(Error::InvalidAtom(format!("atom source `{}` does not match signing key `{did}`", atom.source)));
     }
+    sign_atom_with_method(atom, keypair, &did.verification_method(), created)
+}
+
+/// Signs a Trust Atom with `keypair`, naming `method` (a DID URL of the
+/// atom's source) as the proof's `verificationMethod`. The caller checks
+/// that `method` is `keypair`'s key; [`sign_atom`] and
+/// [`did::sign_atom_as`](crate::did::sign_atom_as) do.
+pub(crate) fn sign_atom_with_method(
+    atom: &TrustAtom,
+    keypair: &Keypair,
+    method: &str,
+    created: Timestamp,
+) -> Result<Json> {
     let created = whole_seconds(created)?;
     let mut atom = atom.clone();
     atom.timestamp.get_or_insert(created);
-    sign(&to_credential(&atom)?, keypair, created)
+    sign_with_method(&to_credential(&atom)?, keypair, method, created)
 }
 
 /// Verifies a signed Trust Atom credential and returns the atom.
@@ -212,12 +234,24 @@ pub fn sign_atom(atom: &TrustAtom, keypair: &Keypair, created: Timestamp) -> Res
 /// someone other than the issuer, or [`Error::InvalidCredential`] if the
 /// document is malformed.
 pub fn verify_atom(credential: &Json) -> Result<TrustAtom> {
-    let signer = verify(credential)?;
+    verify_atom_with_key(credential, &did_key_lookup)
+}
+
+/// Verifies a signed Trust Atom credential, taking the public key for the
+/// proof's `verificationMethod` from `key`: the one implementation of the
+/// v1 checks behind [`verify_atom`] and
+/// [`did::verify_atom_with`](crate::did::verify_atom_with).
+///
+/// Checks the proof, the v1 profile, `validFrom`, and that the
+/// verification method is a DID URL of the issuer.
+pub(crate) fn verify_atom_with_key(credential: &Json, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result<TrustAtom> {
+    let method = verify_with_key(credential, key)?;
     let atom = from_credential(credential)?;
     if atom.timestamp.is_none() {
         return Err(bad("a signed credential must have a `validFrom`"));
     }
-    if atom.source != signer.as_str() {
+    let signer = split_did_url(&method).0;
+    if atom.source != signer {
         return Err(Error::Verification(format!(
             "issuer `{}` did not sign this credential (signed by `{signer}`)",
             atom.source
@@ -247,6 +281,11 @@ pub fn credential_id(credential: &Json) -> Result<ContentId> {
 /// Returns [`Error::InvalidCredential`] if `document` is not a JSON object
 /// or already has a proof.
 pub fn sign(document: &Json, keypair: &Keypair, created: Timestamp) -> Result<Json> {
+    sign_with_method(document, keypair, &keypair.did().verification_method(), created)
+}
+
+/// [`sign`], naming `method` as the proof's `verificationMethod`.
+pub(crate) fn sign_with_method(document: &Json, keypair: &Keypair, method: &str, created: Timestamp) -> Result<Json> {
     let doc = document.as_object().ok_or_else(|| bad("document must be a JSON object"))?;
     if doc.contains_key("proof") {
         return Err(bad("document is already signed"));
@@ -257,7 +296,7 @@ pub fn sign(document: &Json, keypair: &Keypair, created: Timestamp) -> Result<Js
     proof.insert("type".into(), json!(PROOF_TYPE));
     proof.insert("cryptosuite".into(), json!(CRYPTOSUITE));
     proof.insert("created".into(), json!(created.to_string()));
-    proof.insert("verificationMethod".into(), json!(keypair.did().verification_method()));
+    proof.insert("verificationMethod".into(), json!(method));
     proof.insert("proofPurpose".into(), json!(PROOF_PURPOSE));
     if let Some(context) = doc.get("@context") {
         proof.insert("@context".into(), context.clone());
@@ -283,6 +322,22 @@ pub fn sign(document: &Json, keypair: &Keypair, created: Timestamp) -> Result<Js
 /// Returns [`Error::InvalidCredential`] if the proof is missing or
 /// malformed, or [`Error::Verification`] if the signature does not match.
 pub fn verify(secured: &Json) -> Result<Did> {
+    verify_with_key(secured, &did_key_lookup)?.parse()
+}
+
+/// The key of a `did:key` verification method, which must be written
+/// `did:key:z…#z…`.
+fn did_key_lookup(method: &str) -> Result<PublicKey> {
+    let did: Did = method.parse()?;
+    if method != did.verification_method() {
+        return Err(bad("`verificationMethod` must be a did:key Multikey, `did:key:z…#z…`"));
+    }
+    Ok(did.public_key())
+}
+
+/// Verifies the `eddsa-jcs-2022` proof on any JSON object, taking the key
+/// from `key`, and returns the proof's `verificationMethod`.
+fn verify_with_key(secured: &Json, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result<String> {
     let mut doc = secured.as_object().ok_or_else(|| bad("document must be a JSON object"))?.clone();
     let proofs = match doc.remove("proof") {
         Some(Json::Object(proof)) => vec![proof],
@@ -302,10 +357,14 @@ pub fn verify(secured: &Json) -> Result<Did> {
     let (Some(proof), None) = (ours.next(), ours.next()) else {
         return Err(bad("the document must have exactly one DataIntegrityProof using eddsa-jcs-2022"));
     };
-    verify_proof(proof, &doc)
+    verify_proof(proof, &doc, key)
 }
 
-fn verify_proof(mut proof: Map<String, Json>, doc: &Map<String, Json>) -> Result<Did> {
+fn verify_proof(
+    mut proof: Map<String, Json>,
+    doc: &Map<String, Json>,
+    key: &dyn Fn(&str) -> Result<PublicKey>,
+) -> Result<String> {
     check_properties(&proof, &PROOF_PROPERTIES, &[], "the proof")?;
     let Some(Json::String(proof_value)) = proof.remove("proofValue") else {
         return Err(bad("proof has no string `proofValue`"));
@@ -336,21 +395,19 @@ fn verify_proof(mut proof: Map<String, Json>, doc: &Map<String, Json>) -> Result
     let method = proof
         .get("verificationMethod")
         .and_then(Json::as_str)
-        .ok_or_else(|| bad("proof has no `verificationMethod`"))?;
-    let did: Did = method.parse()?;
-    if method != did.verification_method() {
-        return Err(bad("`verificationMethod` must be a did:key Multikey, `did:key:z…#z…`"));
-    }
+        .ok_or_else(|| bad("proof has no `verificationMethod`"))?
+        .to_owned();
+    let public_key = key(&method)?;
     let signature: [u8; 64] = proof_value
         .strip_prefix('z')
         .and_then(|s| bs58::decode(s).into_vec().ok())
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| bad("`proofValue` is not a base58btc multibase Ed25519 signature"))?;
 
-    did.public_key()
+    public_key
         .verify(&hash_data(&proof, doc)?, &signature)
         .map_err(|_| Error::Verification("signature does not match the document".into()))?;
-    Ok(did)
+    Ok(method)
 }
 
 /// `SHA-256(JCS(proof config)) || SHA-256(JCS(document))`.

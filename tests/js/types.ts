@@ -23,8 +23,8 @@ const replacing: TG.Credential = tg.signAtom(
   me.secretKeyMultibase,
   new Date().toISOString(),
 );
-const doc: TG.DidDocument = tg.didDocument(me.did);
-const method: "Multikey" = doc.verificationMethod[0]!.type;
+const doc: TG.DidDocument = tg.resolveDidKey(me.did);
+const method: string | undefined = doc.verificationMethod?.[0]?.type;
 const normalized: string = tg.normalizeId(id);
 const reputons: TG.ReputonResponse = tg.toReputons(rollups);
 const rating: number = reputons.reputons[0]?.rating ?? 0;
@@ -39,9 +39,15 @@ const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
 const feedOwner: string | undefined = fed.owner;
 const feedDigest: string = feed.index.credentialSubject.atomsDigest;
 
+const url: string = tg.didDocumentUrl("did:web:example.com");
+const keyDoc: TG.DidDocument = tg.resolveDidKey(me.did);
+const withDoc: TG.Verification = tg.verifyWith(credential, keyDoc);
+const withLog: TG.Verification = tg.verifyWith(credential, { didLog: "" });
+const resolution: TG.DidResolution = tg.resolveDidWebvh("did:webvh:Qm:example.com", "", { versionNumber: 1 });
+
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
 // @ts-expect-error only dot and mermaid
 tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, replacing, method, normalized, rating, sampleSize, back, firstHop, dot, mermaid, feedOwner, feedDigest };
+export { atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid, feedOwner, feedDigest, rating, sampleSize, back };

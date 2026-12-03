@@ -3,10 +3,12 @@
 mod cli;
 mod commands;
 mod contacts;
+mod did;
 mod feeds;
 mod home;
 mod io;
 mod prompt;
+mod resolver;
 mod store;
 mod table;
 

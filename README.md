@@ -17,7 +17,9 @@ Everything rests on one pure Rust core, shipped as a command line tool
 
 - **Trust Atoms.** Every rating, vouch or review is one small statement:
   *source* trusts *target*, about *content*, this much (`-1` to `1`).
-- **Self-sovereign.** You sign with your own key (a `did:key` identity). Signed
+- **Self-sovereign.** You sign with your own key: a `did:key`, or a
+  [`did:webvh`](doc/identity.md) on your own domain if you want to rotate keys
+  or sign as an organization. Signed
   atoms are standard [W3C Verifiable Credentials 2.0](https://www.w3.org/TR/vc-data-model-2.0/)
   using the [`eddsa-jcs-2022`](https://www.w3.org/TR/vc-di-eddsa/) cryptosuite,
   so any VC library can verify them.
@@ -26,8 +28,9 @@ Everything rests on one pure Rust core, shipped as a command line tool
   outward with decreasing weight (the **Trust Cascade**).
 - **Unix-friendly.** JSON in, JSON out, one item per line. Commands pipe into
   each other and into `jq`.
-- **Offline.** Nothing needs a server or a network connection. To share,
-  publish your atoms as static files on any web host and follow other
+- **Offline.** Nothing needs a server or a network connection (only verifying
+  `did:web`/`did:webvh` signers fetches their DID once, and caches it). To
+  share, publish your atoms as static files on any web host and follow other
   people's (see [Sharing](#sharing)).
 - **Runs everywhere.** The same core runs on the command line, in browsers,
   Cloudflare Workers, Deno, Node, and inside reactive database queries such as
@@ -130,7 +133,7 @@ at a time, for scripts that want the pieces.
 | `trust contact add NAME DID\|list\|rm NAME` | Name the people you rate, then write `@NAME` instead of their DID |
 | `trust atom -t TARGET [-v VALUE] [-c CONTENT] [--replaces ID] [--sign]` | Create a Trust Atom. `VALUE` is `-1..=1` or `RATING/BEST` such as `4/5` |
 | `trust sign [FILE]` | Sign atoms as Verifiable Credentials |
-| `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid |
+| `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid. `did:web`/`did:webvh` issuers are fetched over HTTPS and cached (`--offline` to never fetch) |
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
 | `trust convert --to atom\|credential\|canonical\|reputon [--from reputon] [FILE]` | Convert between formats, including [IETF reputons](#reputons) |
 | `trust add [FILE]` | Add atoms or signed credentials to the local store |
@@ -140,6 +143,9 @@ at a time, for scripts that want the pieces.
 | `trust follow URL\|DOMAIN\|PATH` | Follow a feed: fetch it, verify every atom, store them |
 | `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
 | `trust following` / `trust unfollow FEED` | List or stop following feeds |
+| `trust did resolve DID` | Resolve a `did:key`, `did:web` or `did:webvh` to its DID document |
+| `trust did webvh create --domain D [--path P]` / `rotate` | Sign as a `did:webvh` on your domain, and rotate its key ([identity](doc/identity.md)) |
+| `trust did web create --domain D` / `trust did show` | Sign as a `did:web`; show which DID a key signs as |
 | `trust info` | Show where keys and data live |
 | `trust completions SHELL` | Shell completions |
 
@@ -338,7 +344,7 @@ tg.renderLens([credential], me.did, "mermaid", { topic: "sushi" }); // or "dot"
 | [`schema/`](schema) | JSON-LD, JSON Schema | The published [v1](schema/v1) context, vocabulary and schemas; [`legacy-2017/`](schema/legacy-2017), the 2017 `TrustClaim` context (historical) |
 | [`test-vectors/`](test-vectors) | JSON | Golden atoms, credentials and IDs |
 | [`scripts/`](scripts) | Shell | Core purity check, WebAssembly packaging |
-| [`doc/`](doc) | | [Protocol](doc/protocol.md), [architecture](doc/architecture.md), [feeds](doc/feeds.md), [roadmap](doc/plan/README.md), [research](doc/research), and the [original protocol text](doc/protocol/README.md) (historical) |
+| [`doc/`](doc) | | [Protocol](doc/protocol.md), [architecture](doc/architecture.md), [identity (DIDs)](doc/identity.md), [feeds](doc/feeds.md), [roadmap](doc/plan/README.md), [research](doc/research), and the [original protocol text](doc/protocol/README.md) (historical) |
 
 New projects go in this repo:
 
