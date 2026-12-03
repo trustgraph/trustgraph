@@ -35,6 +35,11 @@ Each of `v1/basic/`, `v1/minimal/` and `v1/replaces/` has:
 | `minimal` | Only what a signed atom needs: source, target, timestamp |
 | `replaces` | A negative value, a URI as content, and `replaces` pointing at `basic`'s credential ID |
 
+[`v1/feed/`](v1/feed) is a [feed](../doc/feeds.md) of the three signed
+credentials: `atoms.ndjson` (exact bytes, one credential per line) and
+`index.json`, its signed `TrustFeedCredential`, whose `atomsDigest` is the
+CIDv1 of `atoms.ndjson`.
+
 [`v1/invalid/`](v1/invalid) holds credentials that verifiers must reject,
 each with the reason in [`reasons.json`](v1/invalid/reasons.json). All but
 `tampered.json` have valid signatures: they break the v1 profile, not the

@@ -17,7 +17,9 @@ Everything rests on one pure Rust core, shipped as a command line tool
 
 - **Trust Atoms.** Every rating, vouch or review is one small statement:
   *source* trusts *target*, about *content*, this much (`-1` to `1`).
-- **Self-sovereign.** You sign with your own key (a `did:key` identity). Signed
+- **Self-sovereign.** You sign with your own key: a `did:key`, or a
+  [`did:webvh`](doc/identity.md) on your own domain if you want to rotate keys
+  or sign as an organization. Signed
   atoms are standard [W3C Verifiable Credentials 2.0](https://www.w3.org/TR/vc-data-model-2.0/)
   using the [`eddsa-jcs-2022`](https://www.w3.org/TR/vc-di-eddsa/) cryptosuite,
   so any VC library can verify them.
@@ -26,7 +28,10 @@ Everything rests on one pure Rust core, shipped as a command line tool
   outward with decreasing weight (the **Trust Cascade**).
 - **Unix-friendly.** JSON in, JSON out, one item per line. Commands pipe into
   each other and into `jq`.
-- **Offline.** Nothing needs a server or a network connection.
+- **Offline.** Nothing needs a server or a network connection (only verifying
+  `did:web`/`did:webvh` signers fetches their DID once, and caches it). To
+  share, publish your atoms as static files on any web host and follow other
+  people's (see [Sharing](#sharing)).
 - **Runs everywhere.** The same core runs on the command line, in browsers,
   Cloudflare Workers, Deno, Node, and inside reactive database queries such as
   Convex's. See [architecture](doc/architecture.md).
@@ -42,21 +47,37 @@ curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph-rust-cli/refs
 ```
 
 This puts `trust` in `~/.local/bin` (set `TRUST_INSTALL_DIR` to change it). It
-uses a prebuilt binary when the release has one for your platform, and otherwise
+runs the installer from the latest [release](https://github.com/trustgraph/trustgraph-rust-cli/releases),
+which picks the prebuilt binary for your platform (Linux glibc or musl, macOS,
+on x86_64 or Arm), checks its SHA-256 and adds `~/.local/bin` to your PATH
+(`| sh -s -- --no-modify-path` skips that). With no release for your platform it
 builds from source, which needs [Rust](https://rustup.rs) 1.85 or newer.
 [Read the script](install.sh) before you run it if you like.
 
-Or install with cargo directly:
+On Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/trustgraph/trustgraph-rust-cli/releases/latest/download/trustgraph-cli-installer.ps1 | iex"
+```
+
+With Homebrew (macOS, Linux): `brew install trustgraph/tap/trustgraph`.
+
+Or install with cargo:
 
 ```sh
-cargo install --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli
+cargo install trustgraph-cli        # from crates.io
+cargo install --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli   # latest master
 ```
 
 Or from a checkout: `cargo install --path crates/trustgraph-cli`.
 
-The JavaScript packages, `@trustgraph/trustgraph-wasm` (WebAssembly) and
-`@trustgraph/trustgraph` (native), are not on npm yet. To build them locally, see
-[architecture](doc/architecture.md#building).
+The JavaScript packages are `@trustgraph/trustgraph-wasm` (WebAssembly) and
+`@trustgraph/trustgraph` (native, prebuilt for Linux, macOS and Windows) on
+npm: `pnpm add @trustgraph/trustgraph-wasm`. To build them locally, see
+[architecture](doc/architecture.md#building). Releases are cut as described in
+[doc/releasing.md](doc/releasing.md); until the first one, the prebuilt
+binaries, Homebrew, crates.io and npm routes are not live yet and the script
+builds from source.
 
 ## Quick start
 
@@ -65,11 +86,13 @@ The JavaScript packages, `@trustgraph/trustgraph-wasm` (WebAssembly) and
 trust key new
 # {"name":"default","did":"did:key:z6Mk…"}
 
-# Rate something, sign it, and store it.
-trust atom --target https://sushi.example --content sushi --value 0.9 --sign | trust add
+# Rate something: sign it and store it. In a terminal, plain `trust rate`
+# asks for each answer instead.
+trust rate --target https://sushi.example --content sushi --value 0.9
 
-# Vouch for a friend's taste in sushi (4 out of 5).
-trust atom --target did:key:z6MkFriend… --content sushi --value 4/5 --sign | trust add
+# Name a friend, then vouch for their taste in sushi (4 out of 5).
+trust contact add bob did:key:z6MkFriend…
+trust rate --target @bob --content sushi --value 4/5
 
 # Bring in signed atoms from others (they are verified on the way in).
 trust add friends-atoms.ndjson
@@ -79,30 +102,111 @@ trust lens --topic sushi
 # {"target":"https://sushi.example","score":0.9,"confidence":1.0,"hops":1,"raters":1}
 # {"target":"https://other-sushi.example","score":0.75,"confidence":0.4,"hops":2,"raters":1}
 
+# Why? Show who rated what, and how much trust each hop passed along.
+trust lens --topic sushi --explain --format table
+# TARGET                       SCORE  CONFIDENCE  HOPS  RATERS
+# https://sushi.example        0.9    1           1     1
+#   <- you rated 0.9, counts 1: you =(0.9)=> https://sushi.example [1]
+# @bob                         0.8    1           1     1
+#   <- you rated 0.8, counts 1: you =(0.8)=> @bob [1]
+# https://other-sushi.example  0.75   0.4         2     1
+#   <- @bob rated 0.75, counts 0.4: you =(0.8)=> @bob [0.8] =(0.75)=> https://other-sushi.example [0.4]
+#
+# `=(v)=>` is a rating of v; `[w]` is how much trust is left after that hop.
+
+# Only the places you'd recommend, drawn as a graph.
+trust lens --topic sushi --min-value 0.5 --format dot | dot -Tsvg > sushi.svg
+
 # Cache your lens as signed "rollup" atoms that others can build on.
 trust lens --topic sushi --rollup | trust sign | trust add
 ```
+
+`trust atom … --sign | trust add` does the same as `trust rate`, one step
+at a time, for scripts that want the pieces.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `trust key new\|list\|show\|export\|import` | Manage identities (Ed25519, `did:key`) |
+| `trust rate [-t TARGET] [-v VALUE] [-c CONTENT] [--yes] [--no-add]` | Rate something: create, sign and store an atom. Asks for anything missing when run in a terminal; otherwise `-t` and `-v` are required |
+| `trust contact add NAME DID\|list\|rm NAME` | Name the people you rate, then write `@NAME` instead of their DID |
 | `trust atom -t TARGET [-v VALUE] [-c CONTENT] [--replaces ID] [--sign]` | Create a Trust Atom. `VALUE` is `-1..=1` or `RATING/BEST` such as `4/5` |
 | `trust sign [FILE]` | Sign atoms as Verifiable Credentials |
-| `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid |
+| `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid. `did:web`/`did:webvh` issuers are fetched over HTTPS and cached (`--offline` to never fetch) |
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
-| `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats (below) |
+| `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
 | `trust add [FILE]` | Add atoms or signed credentials to the local store |
-| `trust query [--source] [--target] [--topic] [--signed-only]` | Search the local store |
-| `trust lens [AGENT] [--topic] [--depth] [--decay] [--rollup]` | View the graph through an agent's lens |
+| `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store |
+| `trust lens [AGENT] [--topic] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens |
+| `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed |
+| `trust follow URL\|DOMAIN\|PATH` | Follow a feed: fetch it, verify every atom, store them |
+| `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
+| `trust following` / `trust unfollow FEED` | List or stop following feeds |
+| `trust did resolve DID` | Resolve a `did:key`, `did:web` or `did:webvh` to its DID document |
+| `trust did webvh create --domain D [--path P]` / `rotate` | Sign as a `did:webvh` on your domain, and rotate its key ([identity](doc/identity.md)) |
+| `trust did web create --domain D` / `trust did show` | Sign as a `did:web`; show which DID a key signs as |
 | `trust info` | Show where keys and data live |
 | `trust completions SHELL` | Shell completions |
 
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
-or concatenated JSON (or `vc+jwt` tokens, one per line). Add `--pretty` to any command for readable output. Keys
-and the store live in the platform data directory, or in `$TRUST_HOME`.
-`$TRUST_KEY` selects the key.
+or concatenated JSON (or `vc+jwt` tokens, one per line). Add `--pretty` to any command for readable output. Keys,
+contacts and the store live in the platform data directory, or in
+`$TRUST_HOME`. `$TRUST_KEY` selects the key.
+
+**Output formats.** Output is JSON (one object per line) unless you ask for
+something else, whether or not it goes to a terminal, so pipes and scripts
+never change behaviour. `trust lens`, `trust query` and `trust contact list`
+take `--format table` for an aligned table. `trust lens` also takes
+`--format dot` (Graphviz) and `--format mermaid` to draw your lens: you, the
+agents along each path of trust, and every rated target, with each edge
+labelled with its rating (and the topic). Distrust is drawn dashed.
+
+**Contacts.** Wherever `trust` expects an identifier (`--target`,
+`--source`, the lens `AGENT`, query filters), `@NAME` means the contact
+`NAME`, and is an error if there is no such contact. A bare `NAME` is also
+replaced when a contact by that name exists, and is used as is otherwise.
+Contact names may only contain letters, digits, `-` and `_`, so DIDs, URLs
+and anything else with a `:` or `/` are never replaced. Contacts are kept in
+`contacts.json` in the `trust` home; atoms always hold the full identifier.
+
+## Sharing
+
+Share your ratings by publishing them as a **feed**: two static files
+(`index.json`, signed by you, and `atoms.ndjson`, your signed atoms) that any
+web host can serve. Followers verify every signature before storing
+anything, so the host doesn't need to be trusted. Details in
+[doc/feeds.md](doc/feeds.md).
+
+With GitHub Pages, in a repository called `trust`:
+
+```sh
+# Alice: publish, then push. The feed is at https://alice.github.io/trust/
+trust publish --out docs
+git add docs && git commit -m "Update my trust feed" && git push
+# (once: Settings → Pages → Deploy from a branch → main, /docs)
+
+# Bob: follow Alice, and check for updates whenever you like.
+trust follow https://alice.github.io/trust/
+trust pull
+trust lens --topic sushi     # Alice's ratings now count, as far as Bob trusts her
+```
+
+With your own domain, publish to the site root with `--well-known`, and
+people can follow the bare domain:
+
+```sh
+trust publish --out site --well-known    # site/.well-known/trust/{index.json,atoms.ndjson}
+trust follow alice.example               # → https://alice.example/.well-known/trust/index.json
+```
+
+Pulls are cheap: `trust` remembers each feed's `ETag`, so an unchanged feed
+costs one `304 Not Modified`. It also pins each feed's owner and refuses to
+go back to an older copy. A local directory or `file://` URL works in place
+of a URL, which is handy for testing or for sharing over a synced folder.
+
+Feeds are signed by `did:key` identities today. Signing with a domain
+(`did:web`) is planned.
 
 ### Other formats
 
@@ -113,7 +217,8 @@ out); each format's mapping and its sources are in [`doc/formats/`](doc/formats)
 | `--to` | `--from` | Format |
 |---|---|---|
 | `atom`, `credential`, `canonical` | `atom` | Trust Graph itself |
-| `vc-jwt` | `vc-jwt` | [`application/vc+jwt`](doc/formats/vc-jwt.md) (W3C VC-JOSE-COSE, `alg: Ed25519`): signed with `--key`, verified strictly; `trust verify` checks them too |
+| `reputon` | `reputon` | [IETF reputons (RFC 7071)](#reputons) |
+| `vc-jwt` | `vc-jwt` | [`application/vc+jwt`](doc/formats/vc-jwt.md) (W3C VC-JOSE-COSE, `alg: Ed25519`): signed with `--key` (as its `did:web` or `did:webvh` identity, if it has one), verified strictly; `trust verify` checks them too, resolving `did:web` and `did:webvh` issuers |
 | `caip-261` | `caip-261` | [CAIP-261 `PeerTrustCredential`](doc/formats/caip-261.md), one per source and target |
 | `ijv-csv` | | [OpenRank / EigenTrust `i,j,v` CSV](doc/formats/ijv-csv.md) (`--topic`, `--negative drop\|keep`) |
 | `atproto-label`, `nostr-label` | | [AT Protocol labels and Nostr NIP-32 events](doc/formats/labels.md), unsigned |
@@ -160,6 +265,25 @@ gives for the same bytes. The **atom ID** names the statement however it is
 signed; the **credential ID** names one exact signed credential. Older
 `Qm…` IDs are still accepted everywhere, including in an existing store.
 
+### Reputons
+
+`trust convert --to reputon` exports atoms (or credentials, or lens
+rollups) as one IETF reputation response, `application/reputon+json`
+([RFC 7071](https://www.rfc-editor.org/rfc/rfc7071)), so existing reputation
+systems can read them. `--from reputon` imports them again.
+
+```sh
+trust atom -t https://sushi.example -c sushi -v 0.9 | trust convert --to reputon
+# {"application":"trustgraph","reputons":[{"rater":"did:key:z6Mk…","assertion":"sushi","rated":"https://sushi.example","rating":0.95,"generated":1791201600}]}
+trust lens --topic sushi --rollup | trust convert --to reputon   # adds confidence and sample-size
+trust convert --from reputon ratings.json | trust add
+```
+
+The source is the `rater`, the target is `rated`, the content is the
+`assertion` (`trust` if there is none), and the value maps linearly onto the
+`0..1` rating: `rating = (value + 1) / 2`. Round trips are lossless apart from
+a few documented edge cases. See [doc/formats/reputon.md](doc/formats/reputon.md).
+
 ### How the lens works
 
 From the agent's point of view (weight 1), trust flows along *positive*
@@ -169,6 +293,13 @@ rating if there is one. Otherwise it is the average of the ratings by agents
 the agent can reach, weighted by how much the agent trusts each of them.
 Distrust is shown but never passed along. With `--topic`, only trust about
 that topic is followed. Details are in [`graph.rs`](crates/trustgraph-core/src/graph.rs).
+
+`--min-value` and `--max-value` keep only results whose score is in range;
+they never change how trust flows. `--explain` adds a `via` list to each
+result: every rating that went into its score (`rater`, `value`, and
+`weight`, how much it counted), with the strongest `path` of trust to that
+rater. Each hop in the path gives the rating (`value`) and the trust left
+after it (`weight`), so you can see trust fall off hop by hop.
 
 ## Library
 
@@ -212,6 +343,8 @@ const credential = tg.signAtom(
 );
 tg.verify(credential); // { valid: true, id: "bafkrei…", credentialId: "bafkrei…", issuer: "did:key:…", atom: {…} }
 tg.lens([credential /* , …everyone else's atoms */], me.did, { topic: "sushi" });
+tg.lens([credential], me.did, { minValue: 0.5, explain: true }); // entries gain `via`
+tg.renderLens([credential], me.did, "mermaid", { topic: "sushi" }); // or "dot"
 ```
 
 ## What's in this repo
@@ -227,7 +360,7 @@ tg.lens([credential /* , …everyone else's atoms */], me.did, { topic: "sushi" 
 | [`schema/`](schema) | JSON-LD, JSON Schema | The published [v1](schema/v1) context, vocabulary and schemas; [`legacy-2017/`](schema/legacy-2017), the 2017 `TrustClaim` context (historical) |
 | [`test-vectors/`](test-vectors) | JSON | Golden atoms, credentials and IDs |
 | [`scripts/`](scripts) | Shell | Core purity check, WebAssembly packaging |
-| [`doc/`](doc) | | [Protocol](doc/protocol.md), [architecture](doc/architecture.md), [roadmap](doc/plan/README.md), [research](doc/research), and the [original protocol text](doc/protocol/README.md) (historical) |
+| [`doc/`](doc) | | [Protocol](doc/protocol.md), [architecture](doc/architecture.md), [identity (DIDs)](doc/identity.md), [feeds](doc/feeds.md), [roadmap](doc/plan/README.md), [research](doc/research), and the [original protocol text](doc/protocol/README.md) (historical) |
 
 New projects go in this repo:
 

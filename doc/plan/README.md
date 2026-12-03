@@ -101,6 +101,8 @@ Everything below this line is supporting detail.
 | W3C VC 2.0 + `eddsa-jcs-2022` sign/verify (passes the spec's test vectors) | ✅ |
 | Local append-only store, verified on the way in | ✅ |
 | Agent Lens / Trust Cascade, topic filters, rollups | ✅ |
+| Lens `--min-value` / `--max-value`, `--explain` (per-hop falloff), `--format table\|dot\|mermaid`; `renderLens` in JS ([PR #22](https://github.com/trustgraph/trustgraph-rust-cli/pull/22)) | ✅ |
+| Interactive `trust rate` (dialoguer), named contacts (`trust contact`, `@name`), `--format table` for `query` ([PR #22](https://github.com/trustgraph/trustgraph-rust-cli/pull/22)) | ✅ |
 | CI (3 OSes, MSRV, clippy pedantic, rustdoc), Dependabot, Apache-2.0 ([PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11)) | ✅ |
 | Pure `trustgraph-core` (no I/O, enforced in CI) + shared JSON `api` ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
 | Monorepo: Cargo workspace (`crates/*`), pnpm workspace (`packages/*`), Rust-first language policy ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
@@ -109,7 +111,11 @@ Everything below this line is supporting detail.
 | `@trustgraph/trustgraph`: napi-rs, tested on Linux, macOS, Windows ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ built and tested, not published |
 | Shared TypeScript types; one smoke test across all JS builds ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
 | `lens` on 100k atoms (Node 24 LTS): 0.54 s WebAssembly, 0.43 s native ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
+| `trust convert --to reputon` / `--from reputon`: IETF Reputons (RFC 7071), including lens rollups; `toReputons` / `fromReputons` in JS ([doc](../formats/reputon.md)) | ✅ |
 | CI: purity check, WebAssembly size budget, native addon on 3 OSes, latest Node LTS plus Node 22 ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
+| `did:webvh` (DIF v1.0): pure log verification (passes the DIF test suite), create, key rotation with pre-rotation, historical resolution; `did:web`; HTTPS resolver with cache and `--offline` ([identity](../identity.md)) | ✅ |
+| Release pipeline: dist binaries and installers, Homebrew tap, release-plz, npm publishing (native + WebAssembly), cargo-deny, coverage ([PR #24](https://github.com/trustgraph/trustgraph-rust-cli/pull/24)) | ✅ ready; first release waits on secrets ([releasing](../releasing.md)) |
+| Signed static feeds: `trust publish` (incl. `.well-known/trust/`), `follow` / `unfollow` / `following` / `pull` over HTTPS with ETags, owner pinning and rollback protection; `buildFeed` / `verifyFeed` in JS ([doc/feeds.md](../feeds.md)) | ✅ (`did:web` and IPFS still to do) |
 | Old repos imported with full history: protocol README → `doc/protocol/`, 2017 JSON-LD → `schema/legacy-2017/` | ✅ |
 
 ## Design principles

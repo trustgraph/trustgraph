@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde_json::{Value as Json, json};
 use trustgraph_core::context::{TRUSTGRAPH_V1, TRUSTGRAPH_V1_DOCUMENT};
-use trustgraph_core::{ContentId, Keypair, TrustAtom, credential};
+use trustgraph_core::{ContentId, Keypair, TrustAtom, credential, feed};
 
 /// The W3C vc-di-eddsa specification's test key, so anyone can reproduce
 /// these vectors with the spec's own tooling.
@@ -62,7 +62,7 @@ fn vectors() -> BTreeMap<String, String> {
 
     // 2. Only what is required: source, target, and (once signed) a timestamp.
     let minimal = TrustAtom::new(&did, "https://sushi.example").with_timestamp(time("2026-10-08T12:00:00Z"));
-    add_vector(&mut files, "minimal", &minimal, &key, time("2026-10-08T12:00:00Z"));
+    let minimal_signed = add_vector(&mut files, "minimal", &minimal, &key, time("2026-10-08T12:00:00Z"));
 
     // 3. Distrust, a URI topic, and supersession of vector 1.
     let replaces = TrustAtom::new(&did, "did:web:alice.example")
@@ -70,7 +70,15 @@ fn vectors() -> BTreeMap<String, String> {
         .with_value("-0.25".parse().unwrap())
         .with_timestamp(time("2026-10-09T08:30:00Z"))
         .with_replaces(credential::credential_id(&basic_signed).unwrap());
-    add_vector(&mut files, "replaces", &replaces, &key, time("2026-10-09T08:30:00Z"));
+    let replaces_signed = add_vector(&mut files, "replaces", &replaces, &key, time("2026-10-09T08:30:00Z"));
+
+    // 4. A feed of the three: `atoms.ndjson` and its signed index.
+    let built =
+        feed::build(&[basic_signed.clone(), minimal_signed, replaces_signed], &key, time("2026-10-09T09:00:00Z"))
+            .unwrap();
+    assert_eq!(feed::verify(&built.index, &built.atoms).unwrap().records.len(), 3);
+    files.insert("feed/atoms.ndjson".into(), built.atoms.clone());
+    files.insert("feed/index.json".into(), pretty(&built.index));
 
     // Invalid credentials: each has a valid signature, but breaks the v1
     // profile, so verifiers must reject it.
@@ -207,6 +215,12 @@ fn every_vector_verifies_or_is_rejected_as_documented() {
         assert_eq!(ids["atomId"], atom.id().unwrap().to_string());
         assert_eq!(ids["atomIdLegacy"].as_str().unwrap().parse::<ContentId>().unwrap(), atom.id().unwrap());
     }
+    let index: Json = serde_json::from_str(&std::fs::read_to_string(dir.join("feed/index.json")).unwrap()).unwrap();
+    let atoms = std::fs::read_to_string(dir.join("feed/atoms.ndjson")).unwrap();
+    let verified = feed::verify(&index, &atoms).unwrap();
+    assert_eq!(verified.index.atom_count, 3);
+    assert_eq!(index["credentialSubject"]["atomsDigest"], ContentId::of_bytes(atoms.as_bytes()).to_string());
+
     let reasons: BTreeMap<String, String> =
         serde_json::from_str(&std::fs::read_to_string(dir.join("invalid/reasons.json")).unwrap()).unwrap();
     for name in reasons.keys() {

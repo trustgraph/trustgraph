@@ -6,10 +6,12 @@
 //! Cloudflare Workers, Deno, Node, and inside Convex queries and mutations
 //! (where native addons cannot).
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
-use trustgraph_core::api::{self, LensRequest};
+use trustgraph_core::api::{self, LensRequest, WebvhOptions};
 use trustgraph_core::export::ijv::CsvOptions;
 use wasm_bindgen::prelude::*;
 
@@ -102,16 +104,6 @@ pub fn normalize_id(id: &str) -> JsResult<String> {
     core(api::normalize_id(id))
 }
 
-/// The DID document of a `did:key`, resolved offline (one `Multikey`).
-///
-/// # Errors
-///
-/// Throws if `did` is not an Ed25519 `did:key`.
-#[wasm_bindgen(js_name = didDocument)]
-pub fn did_document(did: &str) -> JsResult<JsValue> {
-    to_js(&core(api::did_document(did))?)
-}
-
 /// The canonical JSON (RFC 8785) of an atom, exactly as hashed.
 ///
 /// # Errors
@@ -154,9 +146,34 @@ pub fn verify(credential: JsValue) -> JsResult<JsValue> {
     to_js(&api::verify(&from_js::<Json>(credential, "credential")?))
 }
 
+/// Builds a feed, `{index, atoms}`: the contents of `index.json` and
+/// `atoms.ndjson`. `credentials` must all be signed by the key's owner;
+/// `updated` is an RFC 3339 time.
+///
+/// # Errors
+///
+/// Throws if the key or time is invalid, or a credential does not verify or
+/// was issued by someone else.
+#[wasm_bindgen(js_name = buildFeed)]
+pub fn build_feed(credentials: JsValue, secret_key_multibase: &str, updated: &str) -> JsResult<JsValue> {
+    let credentials: Vec<Json> = from_js(credentials, "credentials")?;
+    to_js(&core(api::build_feed(&credentials, secret_key_multibase, updated))?)
+}
+
+/// Verifies a feed: `index` is the parsed `index.json`, `atoms` the exact
+/// text of `atoms.ndjson`. Returns `{valid, owner?, updated?, ids?, atoms?, error?}`.
+///
+/// # Errors
+///
+/// Throws only if `index` cannot be read as JSON.
+#[wasm_bindgen(js_name = verifyFeed)]
+pub fn verify_feed(index: JsValue, atoms: &str) -> JsResult<JsValue> {
+    to_js(&api::verify_feed(&from_js::<Json>(index, "index")?, atoms))
+}
+
 /// The Agent Lens: everything `root` can see in `items` (atoms and/or
 /// signed credentials), best first. `options` is optional:
-/// `{depth?, decay?, topic?, signedOnly?, limit?}`.
+/// `{depth?, decay?, topic?, signedOnly?, limit?, minValue?, maxValue?, explain?}`.
 ///
 /// # Errors
 ///
@@ -174,6 +191,87 @@ pub fn lens(items: JsValue, root: &str, options: JsValue) -> JsResult<JsValue> {
 #[wasm_bindgen]
 pub fn rollup(items: JsValue, root: &str, options: JsValue, at: &str) -> JsResult<JsValue> {
     to_js(&core(api::rollup(from_js(items, "items")?, root, &request(options)?, at))?)
+}
+
+/// Where a `did:web` document (`did.json`) or `did:webvh` log (`did.jsonl`)
+/// is published. Fetch it yourself, then call [`verify_with`] or
+/// [`resolve_did_webvh`].
+///
+/// # Errors
+///
+/// Throws if `did` is not a valid `did:web` or `did:webvh`.
+#[wasm_bindgen(js_name = didDocumentUrl)]
+pub fn did_document_url(did: &str) -> JsResult<String> {
+    core(api::did_document_url(did))
+}
+
+/// The DID document of a `did:key`.
+///
+/// # Errors
+///
+/// Throws if `did` is not an Ed25519 `did:key`.
+#[wasm_bindgen(js_name = resolveDidKey)]
+pub fn resolve_did_key(did: &str) -> JsResult<JsValue> {
+    to_js(&core(api::resolve_did_key(did))?)
+}
+
+/// Verifies a `did:webvh` log (the text of `did.jsonl`) and resolves the
+/// DID: `{didDocument, didDocumentMetadata}`. `options` is optional:
+/// `{didWitness?, versionId?, versionNumber?, versionTime?, now?}`.
+///
+/// # Errors
+///
+/// Throws if the log does not verify or the version does not exist.
+#[wasm_bindgen(js_name = resolveDidWebvh)]
+pub fn resolve_did_webvh(did: &str, did_log: &str, options: JsValue) -> JsResult<JsValue> {
+    let options = from_js::<Option<WebvhOptions>>(options, "options")?.unwrap_or_default();
+    to_js(&core(api::resolve_did_webvh(did, did_log, &options))?)
+}
+
+/// Verifies a credential against its issuer's resolved DID: a DID document,
+/// or `{didLog, didWitness?}` for a `did:webvh`.
+///
+/// # Errors
+///
+/// Throws only if the inputs cannot be read as JSON.
+#[wasm_bindgen(js_name = verifyWith)]
+pub fn verify_with(credential: JsValue, resolved: JsValue) -> JsResult<JsValue> {
+    to_js(&api::verify_with(&from_js::<Json>(credential, "credential")?, &from_js::<Json>(resolved, "resolved")?))
+}
+
+/// Converts atoms, credentials or rollups to one IETF reputation response
+/// (RFC 7071, `application/reputon+json`): `{application, reputons}`.
+///
+/// # Errors
+///
+/// Throws if an item is not a valid atom or has no value.
+#[wasm_bindgen(js_name = toReputons)]
+pub fn to_reputons(items: JsValue) -> JsResult<JsValue> {
+    to_js(&core(api::to_reputons(from_js(items, "items")?))?)
+}
+
+/// Converts an IETF reputation response (RFC 7071) to atoms.
+///
+/// # Errors
+///
+/// Throws if the input is not a valid response, or a reputon doesn't make a
+/// valid atom.
+#[wasm_bindgen(js_name = fromReputons)]
+pub fn from_reputons(response: JsValue) -> JsResult<JsValue> {
+    to_js(&core(api::from_reputons(from_js(response, "response")?))?)
+}
+
+/// Draws `root`'s lens as a graph: `format` is `"dot"` (Graphviz) or
+/// `"mermaid"`. `options` is as for [`lens`]; `labels` optionally maps
+/// identifiers to display names (`{[did]: "bob"}`).
+///
+/// # Errors
+///
+/// Throws like [`lens`], or if `format` is unknown.
+#[wasm_bindgen(js_name = renderLens)]
+pub fn render_lens(items: JsValue, root: &str, format: &str, options: JsValue, labels: JsValue) -> JsResult<String> {
+    let labels = from_js::<Option<BTreeMap<String, String>>>(labels, "labels")?.unwrap_or_default();
+    core(api::render_lens(from_js(items, "items")?, root, format, &request(options)?, labels))
 }
 
 /// Signs an atom as an `application/vc+jwt` compact JWS (VC-JOSE-COSE,
@@ -195,6 +293,18 @@ pub fn sign_vc_jwt(atom: JsValue, secret_key_multibase: &str, created: &str) -> 
 #[wasm_bindgen(js_name = verifyVcJwt)]
 pub fn verify_vc_jwt(jwt: &str) -> JsResult<JsValue> {
     to_js(&api::verify_vc_jwt(jwt))
+}
+
+/// Verifies an `application/vc+jwt` against its issuer's resolved DID: a
+/// DID document, or `{didLog, didWitness?}` for a `did:webvh` (as for
+/// [`verify_with`]).
+///
+/// # Errors
+///
+/// Throws only if `resolved` cannot be read as JSON.
+#[wasm_bindgen(js_name = verifyVcJwtWith)]
+pub fn verify_vc_jwt_with(jwt: &str, resolved: JsValue) -> JsResult<JsValue> {
+    to_js(&api::verify_vc_jwt_with(jwt, &from_js::<Json>(resolved, "resolved")?))
 }
 
 /// Current atoms in `items` as unsigned CAIP-261 `PeerTrustCredential`s.

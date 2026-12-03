@@ -15,7 +15,8 @@
 //! Every export starts from the same set of [`current`] atoms:
 //! signed credentials are verified, credentials their issuer has replaced
 //! are left out, and of several atoms with the same source, target and
-//! content only the latest counts, exactly as in the Agent Lens.
+//! content only the latest counts. Both rules are the Agent Lens's own
+//! ([`Supersession`]), run by the same code.
 
 pub mod caip261;
 pub mod ijv;
@@ -49,7 +50,13 @@ pub struct Current {
 }
 
 /// Reads `items` (atoms, unsigned credentials, or signed credentials, which
-/// are verified) and works out which atoms are current.
+/// are verified) and works out which atoms are current, by the lens's own
+/// rules: [`Supersession::current`] drops credentials their issuer has
+/// replaced (`replaces`), then, as in
+/// [`TrustGraph::insert`](crate::TrustGraph::insert), of the rated atoms
+/// with the same source, target and content only the latest counts
+/// ([`Supersession::later_wins`]; later input wins ties). Atoms without a
+/// value, which the lens ignores, never supersede anything.
 ///
 /// # Errors
 ///
@@ -74,29 +81,29 @@ pub fn current(items: Vec<Json>) -> Result<Current> {
         records.push(record);
     }
 
-    let supersession = Supersession::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom));
-    let mut live = Vec::with_capacity(records.len());
-    for record in &records {
-        let replaced = !supersession.is_empty()
-            && record.credential_id()?.is_some_and(|id| supersession.is_replaced(&record.atom, id));
-        live.push(!replaced);
-    }
-    // The latest live atom for each (source, target, content); later input wins ties, as in the lens.
+    let refs: Vec<&Record> = records.iter().collect();
+    // The records that have not been replaced, in input order.
+    let mut live = Supersession::current(&refs)?.into_iter().peekable();
     let mut latest: HashMap<(&str, &str, Option<&str>), usize> = HashMap::new();
+    let mut winners = HashSet::new();
     for (i, record) in records.iter().enumerate() {
-        if !live[i] {
+        if live.next_if(|r| std::ptr::eq(*r, record)).is_none() {
             continue;
         }
         let atom = &record.atom;
+        if atom.value.is_none() {
+            winners.insert(i);
+            continue;
+        }
         let key = (atom.source.as_str(), atom.target.as_str(), atom.content.as_deref());
         match latest.get(&key) {
-            Some(&j) if records[j].atom.timestamp > atom.timestamp => {}
+            Some(&j) if !Supersession::later_wins(atom.timestamp, records[j].atom.timestamp) => {}
             _ => {
                 latest.insert(key, i);
             }
         }
     }
-    let winners: HashSet<usize> = latest.into_values().collect();
+    winners.extend(latest.into_values());
     let mut out = Current::default();
     for (i, record) in records.into_iter().enumerate() {
         let numbered = Numbered { n: i + 1, atom: record.atom };

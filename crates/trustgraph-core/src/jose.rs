@@ -20,16 +20,22 @@
 //!   `alg` is the fully specified `Ed25519` of
 //!   [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864) (October 2025),
 //!   which deprecates the polymorphic `EdDSA`. `kid` is required by
-//!   VC-JOSE-COSE §4.1.1 because the key is a DID URL.
+//!   VC-JOSE-COSE §4.1.1 because the key is a DID URL. Signing as a
+//!   `did:web` or `did:webvh` ([`sign_atom_as`]), it is the key's ID in the
+//!   issuer's DID document, such as `did:web:alice.example#key-1`.
 //!
 //! # What we accept
 //!
 //! A compact JWS (three unpadded base64url segments) whose
-//! - header has `alg` `Ed25519` (or the deprecated `EdDSA`, which with a
-//!   `did:key` Ed25519 key means the same thing), `typ` `vc+jwt`, `cty`
-//!   absent or `vc`, a `kid` that is the issuer's `did:key:z…#z…`
-//!   verification method, and no `crit` or `b64` (no extensions are
-//!   understood, RFC 7515 §4.1.11 and RFC 7797);
+//! - header has `alg` `Ed25519` (or the deprecated `EdDSA`, which with an
+//!   Ed25519 key means the same thing), `typ` `vc+jwt`, `cty` absent or
+//!   `vc`, a `kid` that is a verification method of the issuer, and no
+//!   `crit` or `b64` (no extensions are understood, RFC 7515 §4.1.11 and
+//!   RFC 7797). For [`verify`], the `kid` is the issuer's `did:key:z…#z…`;
+//!   for [`verify_with`], an `assertionMethod` in the issuer's resolved DID
+//!   document, the same key lookup as
+//!   [`did::verify_atom_with`](crate::did::verify_atom_with) uses for Data
+//!   Integrity proofs;
 //! - payload is a Trust Atom credential in the v1 profile with a
 //!   `validFrom` and no `proof` (so also no JWT claims, which are not part
 //!   of the profile);
@@ -41,7 +47,8 @@
 use jiff::Timestamp;
 use serde_json::{Map, Value as Json, json};
 
-use crate::{ContentId, Did, Error, Keypair, Result, TrustAtom, canonical, credential};
+use crate::did::{DidDocument, split_did_url};
+use crate::{ContentId, Error, Keypair, PublicKey, Result, TrustAtom, canonical, credential};
 
 /// The media type of a credential secured with JOSE.
 pub const MEDIA_TYPE: &str = "application/vc+jwt";
@@ -54,7 +61,8 @@ pub const ALG: &str = "Ed25519";
 /// The polymorphic algorithm name RFC 9864 deprecates. Accepted on input.
 pub const LEGACY_ALG: &str = "EdDSA";
 
-/// Signs a Trust Atom as an `application/vc+jwt` compact JWS.
+/// Signs a Trust Atom as an `application/vc+jwt` compact JWS, as the
+/// `did:key` of `keypair`.
 ///
 /// An atom without a timestamp is stamped with `created` (truncated to whole
 /// seconds), because signed credentials always have a `validFrom`.
@@ -68,12 +76,44 @@ pub fn sign_atom(atom: &TrustAtom, keypair: &Keypair, created: Timestamp) -> Res
     if atom.source != did.as_str() {
         return Err(Error::InvalidAtom(format!("atom source `{}` does not match signing key `{did}`", atom.source)));
     }
+    sign_with_kid(atom, keypair, &did.verification_method(), created)
+}
+
+/// Signs a Trust Atom as an `application/vc+jwt` as the DID that `document`
+/// describes (a `did:web` or `did:webvh`, or a `did:key`), with `keypair`,
+/// which must be one of the document's `assertionMethod` keys. The `kid` is
+/// that key's ID in the document. Otherwise like [`sign_atom`], which gives
+/// the same result for a `did:key` document.
+///
+/// For a `did:webvh`, verifiers use the key in force at the credential's
+/// `validFrom` ([`signed_at`]), because a JWT has no proof `created`.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidAtom`] if the atom is invalid or its `source` is
+/// not the document's DID, or [`Error::InvalidKey`] if `keypair` is not an
+/// assertion key of the document.
+pub fn sign_atom_as(atom: &TrustAtom, keypair: &Keypair, document: &DidDocument, created: Timestamp) -> Result<String> {
+    if atom.source != document.id {
+        return Err(Error::InvalidAtom(format!("atom source `{}` is not `{}`", atom.source, document.id)));
+    }
+    let kid = document.assertion_method_for(&keypair.public()).ok_or_else(|| {
+        Error::InvalidKey(format!(
+            "{} is not an assertionMethod key of `{}`",
+            keypair.public().to_multibase(),
+            document.id
+        ))
+    })?;
+    sign_with_kid(atom, keypair, &kid, created)
+}
+
+fn sign_with_kid(atom: &TrustAtom, keypair: &Keypair, kid: &str, created: Timestamp) -> Result<String> {
     let mut atom = atom.clone();
     if atom.timestamp.is_none() {
         atom.timestamp = Some(credential::whole_seconds(created)?);
     }
     let payload = credential::to_credential(&atom)?;
-    let header = json!({ "alg": ALG, "cty": CTY, "kid": did.verification_method(), "typ": TYP });
+    let header = json!({ "alg": ALG, "cty": CTY, "kid": kid, "typ": TYP });
     let signing_input = format!(
         "{}.{}",
         base64url::encode(canonical::to_string(&header)?.as_bytes()),
@@ -90,12 +130,14 @@ pub struct Verified {
     pub atom: TrustAtom,
     /// The unsecured credential (the JWT payload).
     pub credential: Json,
-    /// The DID of the key that signed it (the issuer).
-    pub signer: Did,
+    /// The `kid`: the verification method (a DID URL of the issuer) whose
+    /// key signed it.
+    pub kid: String,
 }
 
 /// Verifies an `application/vc+jwt` compact JWS holding a Trust Atom
-/// credential (see the [module docs](self) for every check).
+/// credential from a `did:key` issuer (see the [module docs](self) for
+/// every check). For other issuers, use [`verify_with`].
 ///
 /// # Errors
 ///
@@ -103,6 +145,40 @@ pub struct Verified {
 /// the profile, or [`Error::Verification`] if the signature does not match
 /// or the key is not the issuer's.
 pub fn verify(jwt: &str) -> Result<Verified> {
+    verify_with_key(jwt, &|kid| {
+        credential::did_key_lookup(kid)
+            .map_err(|_| bad("`kid` must be a did:key Multikey verification method, `did:key:z…#z…`"))
+    })
+}
+
+/// Verifies an `application/vc+jwt` against its issuer's resolved DID
+/// document: the checks of [`verify`], run by the same code, except that
+/// the key comes from `document`, which must be the issuer's and list the
+/// `kid` under `assertionMethod`. Works for every method, `did:key`
+/// included (with [`DidDocument::for_did_key`]).
+///
+/// For `did:webvh`, pass the document in force at [`signed_at`] (see
+/// [`DidLog::document_at`](crate::did::webvh::DidLog::document_at)).
+///
+/// # Errors
+///
+/// As for [`verify`], and [`Error::Verification`] if the document is not the
+/// issuer's or the `kid` is not one of its assertion keys.
+pub fn verify_with(jwt: &str, document: &DidDocument) -> Result<Verified> {
+    if let Some(issuer) = claimed_issuer(jwt) {
+        if issuer != document.id {
+            return Err(Error::Verification(format!(
+                "the DID document is for `{}`, but the issuer is `{issuer}`",
+                document.id
+            )));
+        }
+    }
+    verify_with_key(jwt, &|kid| document.assertion_key(kid))
+}
+
+/// Verifies a `vc+jwt`, taking the public key for its `kid` from `key`: the
+/// one implementation of the checks behind [`verify`] and [`verify_with`].
+fn verify_with_key(jwt: &str, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result<Verified> {
     let mut parts = jwt.split('.');
     let (Some(header_b64), Some(payload_b64), Some(signature_b64), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -112,17 +188,13 @@ pub fn verify(jwt: &str) -> Result<Verified> {
     let header = decode_object(header_b64, "header")?;
     check_header(&header)?;
     let kid = header.get("kid").and_then(Json::as_str).ok_or_else(|| bad("the header has no string `kid`"))?;
-    let signer: Did = kid.parse().map_err(|_| bad("`kid` must be a did:key verification method"))?;
-    if kid != signer.verification_method() {
-        return Err(bad("`kid` must be a did:key Multikey verification method, `did:key:z…#z…`"));
-    }
+    let public_key = key(kid)?;
 
     let signature: [u8; 64] = base64url::decode(signature_b64)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| bad("the signature is not a base64url Ed25519 signature"))?;
     let signing_input = &jwt[..header_b64.len() + 1 + payload_b64.len()];
-    signer
-        .public_key()
+    public_key
         .verify(signing_input.as_bytes(), &signature)
         .map_err(|_| Error::Verification("signature does not match the JWT".into()))?;
 
@@ -134,13 +206,34 @@ pub fn verify(jwt: &str) -> Result<Verified> {
     if atom.timestamp.is_none() {
         return Err(bad("a signed credential must have a `validFrom`"));
     }
-    if atom.source != signer.as_str() {
+    let signer = split_did_url(kid).0;
+    if atom.source != signer {
         return Err(Error::Verification(format!(
             "issuer `{}` did not sign this credential (signed by `{signer}`)",
             atom.source
         )));
     }
-    Ok(Verified { atom, credential: payload, signer })
+    Ok(Verified { atom, credential: payload, kid: kid.to_owned() })
+}
+
+/// The issuer a `vc+jwt` claims, read without verifying anything: the DID
+/// to resolve before calling [`verify_with`]. `None` if the JWT is
+/// malformed.
+#[must_use]
+pub fn claimed_issuer(jwt: &str) -> Option<String> {
+    unverified_payload(jwt)?.get("issuer")?.as_str().map(str::to_owned)
+}
+
+/// When a `vc+jwt` says it was signed, read without verifying anything: its
+/// `validFrom`. A JWT has no proof `created`, so this picks the version of
+/// a `did:webvh` issuer's document to verify it against.
+#[must_use]
+pub fn signed_at(jwt: &str) -> Option<Timestamp> {
+    unverified_payload(jwt)?.get("validFrom")?.as_str()?.parse().ok()
+}
+
+fn unverified_payload(jwt: &str) -> Option<Map<String, Json>> {
+    decode_object(jwt.split('.').nth(1)?, "payload").ok()
 }
 
 /// The credential ID of a `vc+jwt`: the CIDv1 (`bafkrei…`) of the compact
@@ -312,7 +405,7 @@ mod tests {
         assert_eq!(payload, credential::to_credential(&atom()).unwrap(), "the payload is the unsecured credential");
         let verified = verify(&jwt).unwrap();
         assert_eq!(verified.atom, atom());
-        assert_eq!(verified.signer, alice().did());
+        assert_eq!(verified.kid, alice().did().verification_method());
         assert_eq!(jwt, self::jwt(), "deterministic");
         assert_ne!(credential_id(&jwt), atom().id().unwrap());
     }
@@ -406,6 +499,59 @@ mod tests {
             let err = with(edit).unwrap_err().to_string();
             assert!(err.contains(message), "{message}: {err}");
         }
+    }
+
+    fn web_doc(key: &Keypair) -> DidDocument {
+        let id = "did:web:alice.example";
+        DidDocument {
+            context: None,
+            id: id.into(),
+            also_known_as: vec![],
+            verification_method: vec![crate::did::VerificationMethod::multikey(
+                format!("{id}#key-1"),
+                id,
+                &key.public(),
+            )],
+            authentication: vec![],
+            assertion_method: vec![crate::did::Relationship::Reference("#key-1".into())],
+            service: vec![],
+            extra: Map::new(),
+        }
+    }
+
+    #[test]
+    fn signs_and_verifies_against_a_did_document() {
+        let doc = web_doc(&alice());
+        let mut web_atom = atom();
+        web_atom.source = doc.id.clone();
+        let jwt = sign_atom_as(&web_atom, &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(segments(&jwt).0["kid"], "did:web:alice.example#key-1");
+        assert_eq!(claimed_issuer(&jwt).as_deref(), Some("did:web:alice.example"));
+        assert_eq!(signed_at(&jwt), web_atom.timestamp);
+        let verified = verify_with(&jwt, &doc).unwrap();
+        assert_eq!((verified.atom, verified.kid.as_str()), (web_atom.clone(), "did:web:alice.example#key-1"));
+        // Not a did:key, so the did:key path refuses it.
+        assert!(verify(&jwt).unwrap_err().to_string().contains("`kid`"));
+        // A rotated document (new key) no longer verifies it, nor does someone else's.
+        assert!(matches!(verify_with(&jwt, &web_doc(&Keypair::from_seed(&[2; 32]))), Err(Error::Verification(_))));
+        let mut other = doc.clone();
+        other.id = "did:web:mallory.example".into();
+        assert!(verify_with(&jwt, &other).is_err());
+        // A method of the DID that isn't an assertion key is refused.
+        let mut auth_only = doc.clone();
+        auth_only.authentication = std::mem::take(&mut auth_only.assertion_method);
+        assert!(verify_with(&jwt, &auth_only).is_err());
+        // Signing needs the document's DID and one of its assertion keys.
+        assert!(sign_atom_as(&atom(), &alice(), &doc, Timestamp::UNIX_EPOCH).is_err());
+        assert!(sign_atom_as(&web_atom, &Keypair::from_seed(&[9; 32]), &doc, Timestamp::UNIX_EPOCH).is_err());
+
+        // did:key credentials verify against their own document, and sign the same.
+        let key_doc = DidDocument::for_did_key(&alice().did());
+        assert_eq!(verify_with(&self::jwt(), &key_doc).unwrap(), verify(&self::jwt()).unwrap());
+        assert_eq!(
+            sign_atom_as(&atom(), &alice(), &key_doc, "2024-05-01T12:00:01Z".parse().unwrap()).unwrap(),
+            self::jwt()
+        );
     }
 
     #[test]

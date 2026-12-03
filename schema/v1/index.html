@@ -21,7 +21,11 @@
     { "@id": "tg:content", "@type": "rdf:Property", "rdfs:range": { "@id": "xsd:string" }, "rdfs:label": "content" },
     { "@id": "tg:value", "@type": "rdf:Property", "rdfs:range": { "@id": "xsd:decimal" }, "rdfs:label": "value" },
     { "@id": "tg:extra", "@type": "rdf:Property", "rdfs:range": { "@id": "rdf:JSON" }, "rdfs:label": "extra" },
-    { "@id": "tg:replaces", "@type": "rdf:Property", "rdfs:range": { "@id": "rdfs:Resource" }, "rdfs:label": "replaces" }
+    { "@id": "tg:replaces", "@type": "rdf:Property", "rdfs:range": { "@id": "rdfs:Resource" }, "rdfs:label": "replaces" },
+    { "@id": "tg:TrustFeedCredential", "@type": "rdfs:Class", "rdfs:subClassOf": { "@id": "cred:VerifiableCredential" },
+      "rdfs:label": "Trust feed credential" },
+    { "@id": "tg:atomCount", "@type": "rdf:Property", "rdfs:range": { "@id": "xsd:nonNegativeInteger" }, "rdfs:label": "atom count" },
+    { "@id": "tg:atomsDigest", "@type": "rdf:Property", "rdfs:range": { "@id": "xsd:string" }, "rdfs:label": "atoms digest" }
   ]
 }
 </script>
@@ -76,8 +80,8 @@
   <dl class="facts">
     <dt>Namespace</dt><dd><code>https://trustgraph.net/ns#</code></dd>
     <dt>JSON-LD context</dt><dd><a href="https://trustgraph.net/ns/v1"><code>https://trustgraph.net/ns/v1</code></a> (immutable)</dd>
-    <dt>Context SHA-256</dt><dd><code>7bced52382109d0e6743e26766a23a7761ab8a387d248f4ee054d2d949794641</code></dd>
-    <dt>digestMultibase</dt><dd><code>uEiB7ztUjghCdDmdD4mdmojp3YauKOH0kj07gVNLZSXlGQQ</code></dd>
+    <dt>Context SHA-256</dt><dd><code>13c3ebf70e696e450e04f0e2ee1b467141489346229862c770c1b4fd0ff4531e</code></dd>
+    <dt>digestMultibase</dt><dd><code>uEiATw-v3DmluRQ4E8OLuG0ZxQUiTRiKYYsdwwbT9D_RTHg</code></dd>
     <dt>Machine-readable</dt><dd><a href="vocab.jsonld">vocab.jsonld</a> (RDFS, JSON-LD)</dd>
     <dt>Specification</dt><dd><a href="https://github.com/trustgraph/trustgraph-rust-cli/blob/master/doc/protocol.md">Trust Graph protocol, v1</a></dd>
   </dl>
@@ -125,6 +129,28 @@
     issuer. Comparable to CAIP-261 <code>previousVersion</code>.</p>
   </section>
 
+  <section class="term" id="TrustFeedCredential">
+    <h3>TrustFeedCredential</h3>
+    <div class="iri"><code>https://trustgraph.net/ns#TrustFeedCredential</code> · class, subclass of <code>cred:VerifiableCredential</code></div>
+    <p>The signed index of a feed: a static <code>index.json</code> next to an
+    <code>atoms.ndjson</code> of the issuer's own Trust Atom credentials. The credential
+    subject is the issuer, with <a href="#atomCount">atomCount</a> and
+    <a href="#atomsDigest">atomsDigest</a>; <code>validFrom</code> is when the feed was published.</p>
+  </section>
+
+  <section class="term" id="atomCount">
+    <h3>atomCount</h3>
+    <div class="iri"><code>https://trustgraph.net/ns#atomCount</code> · property, range <code>xsd:nonNegativeInteger</code></div>
+    <p>The number of atoms (non-blank lines) in a feed's <code>atoms.ndjson</code>, as a JSON number.</p>
+  </section>
+
+  <section class="term" id="atomsDigest">
+    <h3>atomsDigest</h3>
+    <div class="iri"><code>https://trustgraph.net/ns#atomsDigest</code> · property, range <code>xsd:string</code></div>
+    <p>The CIDv1 (<code>bafkrei…</code>: raw codec, SHA2-256, base32) of the exact bytes of a
+    feed's <code>atoms.ndjson</code>.</p>
+  </section>
+
   <h2>The context</h2>
   <p>Served at <code>https://trustgraph.net/ns/v1</code> as <code>application/ld+json</code>.
   Verifiers bundle it and never fetch it.</p>
@@ -133,6 +159,7 @@
     "@version": 1.1,
     "@protected": true,
     "TrustAtomCredential": "https://trustgraph.net/ns#TrustAtomCredential",
+    "TrustFeedCredential": "https://trustgraph.net/ns#TrustFeedCredential",
     "content": "https://trustgraph.net/ns#content",
     "value": {
       "@id": "https://trustgraph.net/ns#value",
@@ -145,7 +172,12 @@
     "replaces": {
       "@id": "https://trustgraph.net/ns#replaces",
       "@type": "@id"
-    }
+    },
+    "atomCount": {
+      "@id": "https://trustgraph.net/ns#atomCount",
+      "@type": "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"
+    },
+    "atomsDigest": "https://trustgraph.net/ns#atomsDigest"
   }
 }</code></pre>
 

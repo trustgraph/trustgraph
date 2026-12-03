@@ -1,10 +1,11 @@
-//! The JSON-LD contexts a Trust Atom credential uses, and the Trust Graph v1
+//! The JSON-LD contexts Trust Graph credentials use, and the Trust Graph v1
 //! context itself, bundled so that it is never fetched.
 //!
-//! Every Trust Atom credential starts with exactly
+//! Every Trust Graph credential (a Trust Atom credential, or a feed's
+//! [`TrustFeedCredential`](crate::feed) index) starts with exactly
 //! `["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"]`.
-//! The Trust Graph context ([`TRUSTGRAPH_V1_DOCUMENT`]) defines every term a
-//! Trust Atom credential uses beyond VC 2.0, with full IRIs in the
+//! The Trust Graph context ([`TRUSTGRAPH_V1_DOCUMENT`]) defines every term
+//! they use beyond VC 2.0, with full IRIs in the
 //! [`VOCABULARY`] namespace and `@protected` definitions, so JSON-LD
 //! processors in safe mode find no undefined terms.
 //!
@@ -29,17 +30,17 @@ pub const VOCABULARY: &str = "https://trustgraph.net/ns#";
 pub const TRUSTGRAPH_V1_DOCUMENT: &str = include_str!("../contexts/trustgraph-v1.jsonld");
 
 /// SHA-256 of [`TRUSTGRAPH_V1_DOCUMENT`], in hex.
-pub const TRUSTGRAPH_V1_SHA256: &str = "7bced52382109d0e6743e26766a23a7761ab8a387d248f4ee054d2d949794641";
+pub const TRUSTGRAPH_V1_SHA256: &str = "13c3ebf70e696e450e04f0e2ee1b467141489346229862c770c1b4fd0ff4531e";
 
 /// SHA-256 of [`TRUSTGRAPH_V1_DOCUMENT`] as a Data Integrity
 /// `digestMultibase` (base64url multibase of the SHA2-256 multihash).
-pub const TRUSTGRAPH_V1_DIGEST_MULTIBASE: &str = "uEiB7ztUjghCdDmdD4mdmojp3YauKOH0kj07gVNLZSXlGQQ";
+pub const TRUSTGRAPH_V1_DIGEST_MULTIBASE: &str = "uEiATw-v3DmluRQ4E8OLuG0ZxQUiTRiKYYsdwwbT9D_RTHg";
 
 /// SHA-256 of [`TRUSTGRAPH_V1_DOCUMENT`] as a Subresource Integrity
 /// `digestSRI`.
-pub const TRUSTGRAPH_V1_DIGEST_SRI: &str = "sha256-e87VI4IQnQ5nQ+JnZqI6d2Grijh9JI9O4FTS2Ul5RkE=";
+pub const TRUSTGRAPH_V1_DIGEST_SRI: &str = "sha256-E8Pr9w5pbkUOBPDi7htGcUFIk0YimGLHcMG0/Q/0Ux4=";
 
-/// The `@context` of every Trust Atom credential, in order.
+/// The `@context` of every Trust Graph credential (atoms and feed indexes), in order.
 pub const TRUST_ATOM_CREDENTIAL_CONTEXT: [&str; 2] = [CREDENTIALS_V2, TRUSTGRAPH_V1];
 
 /// The bundled document for a Trust Graph context URL, if this is one. Use
@@ -71,12 +72,24 @@ mod tests {
         let context = doc["@context"].as_object().unwrap();
         assert_eq!(context["@version"], 1.1);
         assert_eq!(context["@protected"], true);
-        for term in ["TrustAtomCredential", "content", "value", "extra", "replaces"] {
+        let terms = [
+            "TrustAtomCredential",
+            "TrustFeedCredential",
+            "content",
+            "value",
+            "extra",
+            "replaces",
+            "atomCount",
+            "atomsDigest",
+        ];
+        assert_eq!(context.len(), terms.len() + 2, "@version, @protected and the terms");
+        for term in terms {
             let iri = context[term].as_str().or_else(|| context[term]["@id"].as_str()).unwrap();
             assert_eq!(iri, format!("{VOCABULARY}{term}"));
         }
         assert_eq!(context["extra"]["@type"], "@json");
         assert_eq!(context["replaces"]["@type"], "@id");
+        assert_eq!(context["atomCount"]["@type"], "http://www.w3.org/2001/XMLSchema#nonNegativeInteger");
         assert_eq!(document(TRUSTGRAPH_V1), Some(TRUSTGRAPH_V1_DOCUMENT));
         assert_eq!(document(CREDENTIALS_V2), None);
     }

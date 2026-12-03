@@ -12,9 +12,14 @@
 //!   (VC-JOSE-COSE), an alternative to the Data Integrity proof.
 //! - [`ContentId`]: atom and credential IDs, CIDv1 (`bafkrei…`).
 //! - [`context`]: the bundled Trust Graph v1 JSON-LD context.
+//! - [`did`]: DID documents, `did:web` and `did:webvh` (verifiable history,
+//!   key rotation), and verifying credentials against a resolved document.
 //! - [`TrustGraph`]: the **Agent Lens**, everything one agent can see
 //!   through the **Trust Cascade** of the agents they trust.
 //! - [`Record`] / [`Query`]: verified atoms and filters over them.
+//! - [`reputon`]: atoms as IETF reputons (RFC 7071), and back.
+//! - [`render`]: draw a lens as a Graphviz DOT or Mermaid graph.
+//! - [`feed`]: one agent's signed atoms as a static, signed feed.
 //! - [`export`]: other formats: CAIP-261 `PeerTrustCredential`s, `i,j,v`
 //!   CSV (EigenTrust), AT Protocol and Nostr labels, schema.org reviews.
 //! - [`api`]: the JSON-shaped API that the CLI, WebAssembly and Node
@@ -45,8 +50,10 @@ pub mod atom;
 pub mod canonical;
 pub mod context;
 pub mod credential;
+pub mod did;
 pub mod error;
 pub mod export;
+pub mod feed;
 pub mod graph;
 pub mod id;
 pub mod jose;
@@ -54,11 +61,13 @@ pub mod keys;
 #[cfg(feature = "random")]
 pub mod random;
 pub mod record;
+pub mod render;
+pub mod reputon;
 pub mod value;
 
 pub use atom::TrustAtom;
 pub use error::{Error, Result};
-pub use graph::{LensEntry, LensOptions, TrustGraph};
+pub use graph::{Hop, LensEntry, LensOptions, TrustGraph, Via};
 pub use id::ContentId;
 pub use keys::{Did, Keypair, PublicKey};
 pub use record::{Query, Record, Supersession};

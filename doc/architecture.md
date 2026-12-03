@@ -45,6 +45,7 @@ pass everything in:
 | Randomness (key seeds) | 32 random bytes, **or** the opt-in `random` feature (see below) |
 | The current time (signing, rollups) | An RFC 3339 string or `jiff::Timestamp` |
 | Data to score | Atoms and credentials as values: from files (CLI), database rows (servers), IndexedDB (browsers) |
+| Feeds to verify | The text of `index.json` and `atoms.ndjson`, fetched however the host likes (the CLI uses a small blocking HTTPS client) |
 
 Two things follow from this:
 
@@ -80,14 +81,23 @@ between them:
 | `atomId(item)` | Atom ID (CIDv1, `bafkrei…`) |
 | `credentialId(credential)` | Credential ID: the CID of the exact signed credential |
 | `normalizeId(id)` | Any accepted ID form (`bafkrei…`, legacy `Qm…`, `ipfs://…`) to `bafkrei…` |
-| `didDocument(did)` | A `did:key` DID document (one `Multikey`), resolved offline |
 | `canonicalAtom(item)` | Canonical JSON (RFC 8785), exactly as hashed |
 | `toCredential(atom)` | Unsigned W3C Verifiable Credential |
 | `signAtom(atom, secret, created)` | Signed credential (`eddsa-jcs-2022`) |
-| `verify(credential)` | `{valid, id, credentialId, issuer, atom}` or `{valid: false, error}` |
-| `lens(items, root, options)` | The Agent Lens / Trust Cascade |
+| `verify(credential)` | `{valid, id, credentialId, issuer, atom}` or `{valid: false, error}` (`did:key` issuers) |
+| `didDocumentUrl(did)` | Where a `did:web` document or `did:webvh` log is published (callers fetch it) |
+| `resolveDidKey(did)` | The DID document of a `did:key` (one `Multikey`), resolved offline |
+| `resolveDidWebvh(did, didLog, options)` | Verify a `did:webvh` log and resolve the DID (any version) |
+| `verifyWith(credential, resolved)` | Verify against the issuer's fetched DID document or `{didLog}` ([identity](identity.md)) |
+| `lens(items, root, options)` | The Agent Lens / Trust Cascade. `options.minValue` / `maxValue` filter by score; `explain: true` adds `via`, the ratings and hop-by-hop paths behind each score |
 | `rollup(items, root, options, at)` | Lens results as atoms, ready to sign and share |
+| `toReputons(items)` | Atoms as one IETF reputation response (RFC 7071), see [reputons](formats/reputon.md) |
+| `fromReputons(response)` | The atoms in an IETF reputation response |
+| `renderLens(items, root, format, options, labels)` | The lens drawn as Graphviz DOT (`"dot"`) or a Mermaid flowchart (`"mermaid"`) |
+| `buildFeed(credentials, secret, updated)` | A [feed](feeds.md) (`{index, atoms}`) of your own signed atoms |
+| `verifyFeed(index, atoms)` | `{valid, owner, updated, ids, atoms}` or `{valid: false, error}`, all or nothing |
 | `signVcJwt(atom, secret, created)` / `verifyVcJwt(jwt)` | `application/vc+jwt` (VC-JOSE-COSE), the JOSE alternative to `signAtom` / `verify` |
+| `verifyVcJwtWith(jwt, resolved)` | A `vc+jwt` against its issuer's resolved DID, as `verifyWith` |
 | `toPeerTrust(items)` / `fromPeerTrust(credential)` | CAIP-261 `PeerTrustCredential`s |
 | `toIjvCsv(items, options)` | OpenRank / EigenTrust `i,j,v` CSV |
 | `toAtprotoLabels(items)` / `toNostrLabels(items)` | Unsigned AT Protocol labels / Nostr NIP-32 events |
@@ -176,15 +186,17 @@ The native package uses napi-rs's per-platform layout (one small npm package
 per OS/CPU, installed as optional dependencies, chosen by the generated
 `index.js`), the same pattern as `@resvg/resvg-js`. Targets are listed in
 [`crates/trustgraph-node/package.json`](../crates/trustgraph-node/package.json).
-CI builds and tests it on Linux, macOS and Windows.
+CI builds and tests it on Linux, macOS and Windows. Releases build all eight
+targets and publish both npm packages from `.github/workflows/npm.yml`; see
+[releasing](releasing.md).
 
 ## Open items
 
 1. **Publishing.** Convex's `externalPackages` installs from npm at deploy
    time, so `@trustgraph/trustgraph` must be published. Decide whether the
    `@trustgraph` scope is public; if it must be private, first test that Convex
-   can install from a private registry. Then add the napi-rs cross-compile and
-   publish matrix to the release workflow.
+   can install from a private registry. The napi-rs cross-compile and publish
+   matrix is in place ([releasing](releasing.md)); it publishes publicly.
 2. **A real Convex spike.** The numbers above come from Node. Before relying on
    it, deploy a small query that imports `@trustgraph/trustgraph-wasm` and
    runs `lens`, and confirm the bundle size and cold-start time in Convex

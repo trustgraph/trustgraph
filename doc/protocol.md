@@ -140,7 +140,8 @@ anything else, even when the signature is valid.
 - `type` MUST be `["VerifiableCredential", "TrustAtomCredential"]`
   (verifiers accept either order; issuers write this one).
 - `issuer` MUST be a string: the source URI. In a signed credential it is a
-  `did:key`.
+  DID: a `did:key`, or a `did:web` or `did:webvh` (see
+  [identity](identity.md)).
 - `validFrom` MUST be present in a signed credential. It is an XML Schema
   `dateTimeStamp` (RFC 3339 with a time zone). Issuers write UTC with `Z`.
 - `credentialSubject` MUST be a single object with an `id` (the target,
@@ -157,7 +158,7 @@ anything else, even when the signature is valid.
 - The atom it holds MUST be valid (§2).
 
 Because every member is defined by the two contexts, a JSON-LD processor in
-safe mode finds no undefined terms (§7).
+safe mode finds no undefined terms (§8).
 
 ### 4.3 Proof
 
@@ -168,10 +169,14 @@ safe mode finds no undefined terms (§7).
   [`eddsa-jcs-2022`](https://www.w3.org/TR/vc-di-eddsa/#eddsa-jcs-2022)
   specification defines:
   `proofValue = Ed25519(SHA-256(JCS(proof options)) || SHA-256(JCS(credential)))`.
-- `verificationMethod` MUST be the `did:key` form of a
+- `verificationMethod` MUST be an absolute DID URL whose DID equals
+  `issuer`, naming a
   [Controlled Identifiers 1.0](https://www.w3.org/TR/cid-1.0/#Multikey)
-  `Multikey`: `did:key:z6Mk…#z6Mk…`, the same key twice. Its DID MUST equal
-  `issuer`.
+  `Multikey`. For a `did:key` issuer it is `did:key:z6Mk…#z6Mk…`, the same
+  key twice. For a `did:web` or `did:webvh` issuer it MUST be listed under
+  `assertionMethod` in the issuer's DID document (for `did:webvh`, the
+  version in force at the proof's `created` time). Everything else in this
+  section and §4.2 applies unchanged whatever the DID method.
 - `proof` MAY instead be a proof set (an array). Exactly one member MUST be
   an `eddsa-jcs-2022` proof as above; verifiers MUST ignore, and preserve,
   proofs from other suites.
@@ -181,9 +186,10 @@ safe mode finds no undefined terms (§7).
   atom with no timestamp MUST set `validFrom` (the reference implementation
   uses `created`).
 
-Verification needs no network: the `did:key` DID is the public key, and the
-DID document is derived from it (`didDocument()` in the API returns it for
-JSON-LD document loaders).
+Verifying a `did:key` credential needs no network: the DID is the public
+key, and the DID document is derived from it (`resolveDidKey()` in the API
+returns it for JSON-LD document loaders). `did:web` and `did:webvh` issuers
+need their DID document or log, fetched by the caller (`verifyWith()`).
 
 ### 4.4 Example
 
@@ -285,7 +291,68 @@ apply both.
 Stores SHOULD keep replaced credentials (they are still valid signatures)
 and apply supersession when reading.
 
-## 7. JSON-LD context and vocabulary
+## 7. Feeds
+
+A **feed** publishes one issuer's signed atoms as two static files in one
+directory, so that any web host can serve them and readers need trust only
+the signatures. The reference implementation's `trust publish`, `follow` and
+`pull` are described in [feeds.md](feeds.md).
+
+- `atoms.ndjson`: Trust Atom credentials (§4), one per line, each a complete
+  signed credential whose issuer is the feed's owner. Blank lines are
+  ignored.
+- `index.json`: a **feed credential**, next to it (a reader replaces the last
+  path segment of the index URL with `atoms.ndjson`). A domain MAY publish
+  its feed at `/.well-known/trust/index.json`.
+
+A feed credential is a VC 2.0 credential in the same strict profile as
+Trust Atom credentials:
+
+- `@context` is exactly `["https://www.w3.org/ns/credentials/v2",
+  "https://trustgraph.net/ns/v1"]`.
+- `type` is exactly `["VerifiableCredential", "TrustFeedCredential"]`.
+- `issuer` is the owner's DID; `validFrom` (required) is when the feed was
+  published, RFC 3339 in whole seconds.
+- `credentialSubject` is one object with exactly `id` (the owner's DID
+  again: a feed is its owner's statement about itself), `atomCount` (a JSON
+  integer, the number of credentials in `atoms.ndjson`) and `atomsDigest`
+  (the CIDv1, §5, of the exact bytes of `atoms.ndjson`).
+- No other members, and the same proof as §4.3, by the owner.
+
+```json
+{
+  "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"],
+  "type": ["VerifiableCredential", "TrustFeedCredential"],
+  "issuer": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
+  "validFrom": "2026-10-09T09:00:00Z",
+  "credentialSubject": {
+    "id": "did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2",
+    "atomCount": 3,
+    "atomsDigest": "bafkreiapssb2dyzrnvcj6bkrydxsswxtezff4fqksksrhftd77uscir5ha"
+  },
+  "proof": { "type": "DataIntegrityProof", "cryptosuite": "eddsa-jcs-2022", "…": "…" }
+}
+```
+
+A reader MUST accept a feed only if all of these hold, and otherwise MUST
+reject all of it:
+
+1. `index.json` is a feed credential as above, its proof verifies, and the
+   proof's DID is the `issuer`.
+2. The CID of the bytes of `atoms.ndjson` equals `atomsDigest`. A legacy
+   `Qm…` digest MUST be accepted (§5).
+3. Every line of `atoms.ndjson` is a Trust Atom credential that verifies
+   (§4), issued by the feed's owner.
+4. The number of credentials equals `atomCount`.
+
+A reader that follows a feed SHOULD remember the owner and reject a later
+index signed by anyone else, and SHOULD reject an index whose `validFrom` is
+older than the last one it accepted, so an old copy can't be replayed.
+Feeds carry credentials, not atoms, so supersession (§6) applies to them
+like any other credentials. Pre-v1 feed indexes (`"type": "TrustFeedIndex"`)
+are not feed credentials and MUST be rejected; their owners republish.
+
+## 8. JSON-LD context and vocabulary
 
 The context `https://trustgraph.net/ns/v1` is:
 
@@ -295,6 +362,7 @@ The context `https://trustgraph.net/ns/v1` is:
     "@version": 1.1,
     "@protected": true,
     "TrustAtomCredential": "https://trustgraph.net/ns#TrustAtomCredential",
+    "TrustFeedCredential": "https://trustgraph.net/ns#TrustFeedCredential",
     "content": "https://trustgraph.net/ns#content",
     "value": {
       "@id": "https://trustgraph.net/ns#value",
@@ -307,7 +375,12 @@ The context `https://trustgraph.net/ns/v1` is:
     "replaces": {
       "@id": "https://trustgraph.net/ns#replaces",
       "@type": "@id"
-    }
+    },
+    "atomCount": {
+      "@id": "https://trustgraph.net/ns#atomCount",
+      "@type": "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"
+    },
+    "atomsDigest": "https://trustgraph.net/ns#atomsDigest"
   }
 }
 ```
@@ -319,16 +392,18 @@ The context `https://trustgraph.net/ns/v1` is:
   URL (as VC 2.0 separates `/ns/credentials/v2` from `/2018/credentials#`).
 - `value` is an `xsd:decimal`; `extra` is an opaque JSON literal
   (`rdf:JSON`), so its keys are never undefined terms; `replaces` is an IRI.
+- `TrustFeedCredential`, `atomCount` (an `xsd:nonNegativeInteger`) and
+  `atomsDigest` are the feed credential's terms (§7).
 - The W3C VC 2.0 context has no `@vocab`, so these definitions are what
-  keeps every Trust Atom credential free of undefined terms.
+  keeps every Trust Graph credential free of undefined terms.
 
 **The context is immutable.** Its exact bytes are pinned by:
 
 | Form | Digest |
 |---|---|
-| SHA-256 (hex) | `7bced52382109d0e6743e26766a23a7761ab8a387d248f4ee054d2d949794641` |
-| `digestMultibase` | `uEiB7ztUjghCdDmdD4mdmojp3YauKOH0kj07gVNLZSXlGQQ` |
-| `digestSRI` | `sha256-e87VI4IQnQ5nQ+JnZqI6d2Grijh9JI9O4FTS2Ul5RkE=` |
+| SHA-256 (hex) | `13c3ebf70e696e450e04f0e2ee1b467141489346229862c770c1b4fd0ff4531e` |
+| `digestMultibase` | `uEiATw-v3DmluRQ4E8OLuG0ZxQUiTRiKYYsdwwbT9D_RTHg` |
+| `digestSRI` | `sha256-E8Pr9w5pbkUOBPDi7htGcUFIk0YimGLHcMG0/Q/0Ux4=` |
 
 Any change requires a new URL (`/ns/v2`). Implementations MUST NOT fetch
 the context at verification time: they bundle it (the reference
@@ -340,7 +415,7 @@ a credential:
 "relatedResource": [{
   "id": "https://trustgraph.net/ns/v1",
   "mediaType": "application/ld+json",
-  "digestMultibase": "uEiB7ztUjghCdDmdD4mdmojp3YauKOH0kj07gVNLZSXlGQQ"
+  "digestMultibase": "uEiATw-v3DmluRQ4E8OLuG0ZxQUiTRiKYYsdwwbT9D_RTHg"
 }]
 ```
 
@@ -348,7 +423,7 @@ The vocabulary is documented for people at `https://trustgraph.net/ns`
 ([`schema/v1/index.html`](../schema/v1/index.html)) and for machines in
 [`schema/v1/vocab.jsonld`](../schema/v1/vocab.jsonld) (RDFS).
 
-## 8. JSON Schema
+## 9. JSON Schema
 
 The two [JSON Schema 2020-12](https://json-schema.org/draft/2020-12) schemas
 describe atoms and credentials as Trust Graph writes them. They check
@@ -364,7 +439,7 @@ schema:
 }
 ```
 
-## 9. Conformance
+## 10. Conformance
 
 An implementation conforms if it:
 
@@ -374,30 +449,31 @@ An implementation conforms if it:
 - verifies every credential in `basic/`, `minimal/` and `replaces/`, and
   rejects every credential in `invalid/` (the reasons are in
   `invalid/reasons.json`);
+- verifies the feed in `feed/` (§7);
 - accepts legacy `Qm…` IDs as described in §5.
 
 The reference implementation checks all of this in `cargo test`, and CI
 checks the interoperability claims against Digital Bazaar's VC libraries
 ([`tests/js/interop.mjs`](../tests/js/interop.mjs)): their verifier accepts
-our credentials, ours accepts theirs, both produce identical bytes, and
-JSON-LD safe mode finds no undefined terms.
+our credentials and feed credentials, ours accepts theirs, both produce
+identical bytes, and JSON-LD safe mode finds no undefined terms.
 
-## 10. Versioning
+## 11. Versioning
 
 v1 is frozen: the context bytes, the profile and the canonical forms will not
 change. Additive changes that old verifiers would reject (new credential
 members, non-string `extra` values) need a new context URL and a new
 version. Planned candidates, informed by the
 [standards review](research/2026-10-standards.md): `validUntil` for expiring
-ratings, `did:webvh` issuers for key rotation, and a converter to DIF Trust
+ratings, incremental (paged) feeds, and a converter to DIF Trust
 Establishment.
 
 Securing the same v1 credential as `application/vc+jwt` (VC-JOSE-COSE) is
 not a format change: the JWT payload is exactly the unsecured credential of
 §4, held to the same profile ([doc/formats/vc-jwt.md](formats/vc-jwt.md)).
-Exports to other formats (CAIP-261, `i,j,v` CSV, AT Protocol and Nostr
-labels, schema.org) live in [doc/formats/](formats/) and do not change the
-v1 format either.
+Conversions to other formats (RFC 7071 reputons, CAIP-261, `i,j,v` CSV, AT
+Protocol and Nostr labels, schema.org) live in [doc/formats/](formats/) and
+do not change the v1 format either.
 
 ## Appendix: history
 
@@ -406,7 +482,10 @@ v1 format either.
 - **2026, pre-v1** ([PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11)):
   W3C VC 2.0 with `eddsa-jcs-2022`, values in `-1..=1`, `Qm…` IDs, the
   `https://trustgraph.net/ns/v1` context URL (not yet published).
+- **2026, pre-v1 feeds** ([PR #21](https://github.com/trustgraph/trustgraph-rust-cli/pull/21)):
+  a `TrustFeedIndex` document with `owner`, `updated` and a `Qm…` digest.
 - **v1** (this document): CIDv1 IDs, the published context and vocabulary,
-  the strict credential profile, `replaces`, JSON Schemas and test vectors.
+  the strict credential profile, `replaces`, feed credentials, JSON Schemas
+  and test vectors.
   Pre-v1 credentials verify under v1 unless they lack `validFrom`, use a
   non-URI target, or carry non-canonical values.

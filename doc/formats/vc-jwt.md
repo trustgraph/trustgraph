@@ -2,7 +2,7 @@
 
 Trust Atom credentials can be secured as a **JWT** instead of (or as well as)
 the `eddsa-jcs-2022` Data Integrity proof: the same unsecured credential,
-the same `did:key` Ed25519 keys, wrapped in a compact JWS that any JOSE
+the same Ed25519 keys (`did:key`, `did:web` or `did:webvh`), wrapped in a compact JWS that any JOSE
 library can check. This is the `application/vc+jwt` media type of
 [Securing Verifiable Credentials using JOSE and COSE][vc-jose-cose] (W3C
 Recommendation, 15 May 2025), §3.1.1.
@@ -14,11 +14,33 @@ trust convert --from vc-jwt sushi.jwt        # verify, then print the atom
 trust convert --from vc-jwt --to credential sushi.jwt | trust ...
 ```
 
-In code: `trustgraph_core::jose`, and `api::{sign_vc_jwt, verify_vc_jwt}` in
-Rust; `signVcJwt` / `verifyVcJwt` in both JavaScript packages.
-`--to vc-jwt` signs with `--key` (default `default`); the atom's source must
-be that key's DID. A Data Integrity credential converts too: its proof is
-dropped and the atom re-signed.
+In code: `trustgraph_core::jose`, and `api::{sign_vc_jwt, verify_vc_jwt,
+verify_vc_jwt_with}` in Rust; `signVcJwt` / `verifyVcJwt` /
+`verifyVcJwtWith` in both JavaScript packages.
+`--to vc-jwt` signs with `--key` (default `default`), as the DID that key
+signs as (`trust did show`): its `did:key`, or its `did:web` / `did:webvh`
+identity; the atom's source must be that DID. A Data Integrity credential
+converts too: its proof is dropped and the atom re-signed.
+
+## Issuers other than `did:key`
+
+A `vc+jwt` uses the same key lookup as a Data Integrity proof
+([identity](../identity.md)): the `kid` is a DID URL of the issuer, and
+must be listed under `assertionMethod` in the issuer's DID document.
+
+- **`did:key`**: the key is the DID, so nothing is fetched
+  (`verifyVcJwt`, `trust verify --offline`).
+- **`did:web` / `did:webvh`**: `trust verify` and `--from vc-jwt` resolve
+  the issuer over HTTPS (and cache it) exactly as for Data Integrity
+  credentials. In JavaScript, fetch the document yourself (`didDocumentUrl`)
+  and call `verifyVcJwtWith(jwt, didDocument)`, or
+  `verifyVcJwtWith(jwt, {didLog})` for a `did:webvh`.
+- **When was it signed?** A Data Integrity proof has a `created` time, which
+  picks the `did:webvh` version whose keys count. A JWT has no proof, so its
+  `validFrom` does. A JWT signed by a rotated-in key therefore only verifies
+  for atoms dated after that key was added: re-signing an older atom with
+  today's key gives a token that does not verify (sign it as a Data
+  Integrity credential instead, whose `created` is the signing time).
 
 ## What a Trust Graph `vc+jwt` is
 
@@ -60,7 +82,7 @@ Ed25519, and older JOSE libraries still emit it. Any other `alg` (including
 
 ## Verification: as strict as Data Integrity
 
-`trust verify`, `--from vc-jwt` and `verifyVcJwt` accept a token only if all
+`trust verify`, `--from vc-jwt`, `verifyVcJwt` and `verifyVcJwtWith` accept a token only if all
 of these hold:
 
 | Check | Why |
@@ -70,7 +92,7 @@ of these hold:
 | `typ` is `vc+jwt` (case-insensitive, `application/` optional) | Explicit typing (RFC 8725 §3.11), so other JWTs can't pass as credentials |
 | `cty`, if present, is `vc` | VC-JOSE-COSE §3.1.1 |
 | No `crit` and no `b64` | No JWS extensions are understood (RFC 7515 §4.1.11, RFC 7797) |
-| `kid` is a `did:key:z…#z…` Multikey verification method | VC-JOSE-COSE §4.1.1; the same rule as the Data Integrity `verificationMethod` |
+| `kid` is a `did:key:z…#z…` Multikey verification method, or an `assertionMethod` of the issuer's resolved `did:web` / `did:webvh` document | VC-JOSE-COSE §4.1.1; the same rule, and the same code, as the Data Integrity `verificationMethod` |
 | The Ed25519 signature verifies with that key | |
 | The payload is a Trust Atom credential in the strict v1 profile, with `validFrom` and without `proof` | The same profile check as Data Integrity ([protocol](../protocol.md) §4) |
 | `issuer` is the `kid`'s DID | Nobody can sign for someone else |

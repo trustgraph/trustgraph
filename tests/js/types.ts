@@ -23,12 +23,31 @@ const replacing: TG.Credential = tg.signAtom(
   me.secretKeyMultibase,
   new Date().toISOString(),
 );
-const doc: TG.DidDocument = tg.didDocument(me.did);
-const method: "Multikey" = doc.verificationMethod[0]!.type;
+const doc: TG.DidDocument = tg.resolveDidKey(me.did);
+const method: string | undefined = doc.verificationMethod?.[0]?.type;
 const normalized: string = tg.normalizeId(id);
+const reputons: TG.ReputonResponse = tg.toReputons(rollups);
+const rating: number = reputons.reputons[0]?.rating ?? 0;
+const sampleSize: number | undefined = reputons.reputons[0]?.["sample-size"];
+const back: TG.TrustAtom[] = tg.fromReputons(reputons);
+const explained = tg.lens([credential], me.did, { explain: true, minValue: 0, maxValue: 1 });
+const firstHop: TG.Hop | undefined = explained[0]?.via?.[0]?.path[0];
+const dot: string = tg.renderLens([credential], me.did, "dot", { topic: "sushi" }, { [me.did]: "me" });
+const mermaid: string = tg.renderLens([credential], me.did, "mermaid");
+const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date().toISOString());
+const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
+const feedOwner: string | undefined = fed.owner;
+const feedDigest: string = feed.index.credentialSubject.atomsDigest;
+
+const url: string = tg.didDocumentUrl("did:web:example.com");
+const keyDoc: TG.DidDocument = tg.resolveDidKey(me.did);
+const withDoc: TG.Verification = tg.verifyWith(credential, keyDoc);
+const withLog: TG.Verification = tg.verifyWith(credential, { didLog: "" });
+const resolution: TG.DidResolution = tg.resolveDidWebvh("did:webvh:Qm:example.com", "", { versionNumber: 1 });
 
 const jwt: TG.VcJwt = tg.signVcJwt(rollups[0]!, me.secretKeyMultibase, new Date().toISOString());
 const jwtValid: boolean = tg.verifyVcJwt(jwt).valid;
+const jwtWith: TG.Verification = tg.verifyVcJwtWith(jwt, keyDoc);
 const peer: TG.PeerTrustCredential[] = tg.toPeerTrust([credential]);
 const level: number = peer[0]?.credentialSubject.trustworthiness[0]?.level ?? 0;
 const fromPeer: TG.TrustAtom[] = tg.fromPeerTrust(peer[0]!);
@@ -42,5 +61,10 @@ tg.toIjvCsv([], { negative: "clip" });
 
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
+// @ts-expect-error only dot and mermaid
+tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, replacing, method, normalized, jwtValid, level, fromPeer, csv, labels, events, reviews };
+export {
+  atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid,
+  feedOwner, feedDigest, rating, sampleSize, back, jwtValid, jwtWith, level, fromPeer, csv, labels, events, reviews,
+};
