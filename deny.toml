@@ -20,6 +20,7 @@ allow = [
   "BSD-2-Clause",
   "BSD-3-Clause",
   "BSL-1.0",
+  "CDLA-Permissive-2.0",  # webpki-roots (Mozilla root certificate data, via ureq)
   "ISC",
   "MIT",
   "MPL-2.0",  # option-ext (via directories); file-level copyleft, unmodified
