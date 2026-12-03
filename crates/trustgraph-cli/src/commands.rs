@@ -490,8 +490,8 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
 
     out.json(&json!({
         "owner": did,
-        "count": feed.index["atoms"]["count"],
-        "digest": feed.index["atoms"]["digest"],
+        "count": feed.index["credentialSubject"]["atomCount"],
+        "digest": feed.index["credentialSubject"]["atomsDigest"],
         "index": index_path,
         "atoms": atoms_path,
     }))?;
@@ -611,7 +611,7 @@ fn pull_one(location: &Location, entry: &mut Followed, store: &mut Store) -> Res
     }
     entry.owner = Some(owner);
     entry.updated = Some(verified.index.updated);
-    entry.digest = Some(verified.index.atoms.digest.to_string());
+    entry.digest = Some(verified.index.atoms_digest.to_string());
     entry.etag = fetched.etag;
     entry.pulled = Some(now());
     Ok(json!({ "feed": entry.feed, "owner": entry.owner, "status": "updated", "atoms": count, "added": added }))

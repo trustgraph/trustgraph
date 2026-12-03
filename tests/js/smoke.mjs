@@ -84,8 +84,11 @@ assert.equal(rollups.length, 2);
 assert.equal(tg.verify(tg.signAtom(rollups[0], alice.secretKeyMultibase, now)).valid, true);
 
 const feed = tg.buildFeed([items[0]], alice.secretKeyMultibase, now);
-assert.equal(feed.index.owner, alice.did);
-assert.equal(feed.index.atoms.count, 1);
+assert.deepEqual(feed.index.type, ["VerifiableCredential", "TrustFeedCredential"]);
+assert.equal(feed.index.issuer, alice.did);
+assert.equal(feed.index.validFrom, now.replace(/\.\d+Z$/, "Z"));
+assert.equal(feed.index.credentialSubject.atomCount, 1);
+assert.match(feed.index.credentialSubject.atomsDigest, /^bafkrei[a-z2-7]{52}$/);
 const fed = tg.verifyFeed(feed.index, feed.atoms);
 assert.equal(fed.valid, true);
 assert.equal(fed.owner, alice.did);

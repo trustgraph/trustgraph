@@ -24,7 +24,7 @@
   "id": "https://trustgraph.net/ns#",
   "type": "owl:Ontology",
   "title": "Trust Graph vocabulary",
-  "description": "Terms for Trust Atoms: signed statements that a source trusts a target, about some content, to a degree between -1 and 1. Used through the JSON-LD context https://trustgraph.net/ns/v1.",
+  "description": "Terms for Trust Atoms: signed statements that a source trusts a target, about some content, to a degree between -1 and 1, and for the feeds that publish them. Used through the JSON-LD context https://trustgraph.net/ns/v1.",
   "versionInfo": "1",
   "seeAlso": ["https://trustgraph.net/ns/v1", "https://github.com/trustgraph/trustgraph-rust-cli/blob/master/doc/protocol.md"],
   "defines": [
@@ -62,6 +62,27 @@
       "label": "replaces",
       "comment": "The credential this one supersedes, as ipfs:// and its credential ID (a CIDv1). Only effective when both credentials have the same issuer. Comparable to CAIP-261 previousVersion.",
       "range": "rdfs:Resource"
+    },
+    {
+      "id": "tg:TrustFeedCredential",
+      "type": "rdfs:Class",
+      "label": "Trust feed credential",
+      "comment": "The signed index of a feed: a static index.json next to an atoms.ndjson of the issuer's own Trust Atom credentials. The credential subject is the issuer, with tg:atomCount and tg:atomsDigest; validFrom is when the feed was published.",
+      "subClassOf": "cred:VerifiableCredential"
+    },
+    {
+      "id": "tg:atomCount",
+      "type": "rdf:Property",
+      "label": "atom count",
+      "comment": "The number of atoms (non-blank lines) in a feed's atoms.ndjson.",
+      "range": "xsd:nonNegativeInteger"
+    },
+    {
+      "id": "tg:atomsDigest",
+      "type": "rdf:Property",
+      "label": "atoms digest",
+      "comment": "The CIDv1 (bafkrei…: raw codec, SHA2-256, base32) of the exact bytes of a feed's atoms.ndjson.",
+      "range": "xsd:string"
     }
   ]
 }

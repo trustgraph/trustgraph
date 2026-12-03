@@ -33,10 +33,11 @@ const mermaid: string = tg.renderLens([credential], me.did, "mermaid");
 const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date().toISOString());
 const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
 const feedOwner: string | undefined = fed.owner;
+const feedDigest: string = feed.index.credentialSubject.atomsDigest;
 
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
 // @ts-expect-error only dot and mermaid
 tg.renderLens([], me.did, "svg");
 
-export { atom, best, id, fromSeed, replacing, method, normalized, firstHop, dot, mermaid, feedOwner };
+export { atom, best, id, fromSeed, replacing, method, normalized, firstHop, dot, mermaid, feedOwner, feedDigest };

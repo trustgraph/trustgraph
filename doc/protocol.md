@@ -326,9 +326,9 @@ The context `https://trustgraph.net/ns/v1` is:
 
 | Form | Digest |
 |---|---|
-| SHA-256 (hex) | `7bced52382109d0e6743e26766a23a7761ab8a387d248f4ee054d2d949794641` |
-| `digestMultibase` | `uEiB7ztUjghCdDmdD4mdmojp3YauKOH0kj07gVNLZSXlGQQ` |
-| `digestSRI` | `sha256-e87VI4IQnQ5nQ+JnZqI6d2Grijh9JI9O4FTS2Ul5RkE=` |
+| SHA-256 (hex) | `13c3ebf70e696e450e04f0e2ee1b467141489346229862c770c1b4fd0ff4531e` |
+| `digestMultibase` | `uEiATw-v3DmluRQ4E8OLuG0ZxQUiTRiKYYsdwwbT9D_RTHg` |
+| `digestSRI` | `sha256-E8Pr9w5pbkUOBPDi7htGcUFIk0YimGLHcMG0/Q/0Ux4=` |
 
 Any change requires a new URL (`/ns/v2`). Implementations MUST NOT fetch
 the context at verification time: they bundle it (the reference
@@ -340,7 +340,7 @@ a credential:
 "relatedResource": [{
   "id": "https://trustgraph.net/ns/v1",
   "mediaType": "application/ld+json",
-  "digestMultibase": "uEiB7ztUjghCdDmdD4mdmojp3YauKOH0kj07gVNLZSXlGQQ"
+  "digestMultibase": "uEiATw-v3DmluRQ4E8OLuG0ZxQUiTRiKYYsdwwbT9D_RTHg"
 }]
 ```
 

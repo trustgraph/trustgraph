@@ -99,8 +99,11 @@ fn publish_writes_a_verifiable_feed_of_your_own_signed_atoms() {
     let index: Json = serde_json::from_str(&fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
     let atoms = fs::read_to_string(out.join("atoms.ndjson")).unwrap();
     assert_eq!(atoms.lines().count(), 2);
-    assert_eq!(index["type"], "TrustFeedIndex");
-    assert_eq!(index["atoms"]["digest"], report["digest"]);
+    assert_eq!(index["type"], json!(["VerifiableCredential", "TrustFeedCredential"]));
+    assert_eq!(index["issuer"], alice.did.as_str());
+    assert!(index["validFrom"].is_string());
+    assert_eq!(index["credentialSubject"]["atomsDigest"], report["digest"]);
+    assert!(report["digest"].as_str().unwrap().starts_with("bafkrei"));
     let verified = feed::verify(&index, &atoms).unwrap();
     assert_eq!(verified.owner.as_str(), alice.did);
     // Every line verifies on its own, too.
@@ -150,7 +153,7 @@ fn follow_pull_and_unfollow_a_local_feed() {
     let listed = bob.json_lines(&["following"]);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["owner"], alice.did.as_str());
-    assert!(listed[0]["digest"].as_str().unwrap().starts_with("Qm"));
+    assert!(listed[0]["digest"].as_str().unwrap().starts_with("bafkrei"));
     bob.cmd()
         .args(["follow", dir.path().to_str().unwrap()])
         .assert()
@@ -158,6 +161,13 @@ fn follow_pull_and_unfollow_a_local_feed() {
         .stderr(predicate::str::contains("already following"));
 
     // Nothing new: the digest is unchanged, so the atoms are not even re-read.
+    assert_eq!(bob.json_lines(&["pull"])[0]["status"], "unchanged");
+    // The same holds for a digest remembered in the legacy `Qm…` form.
+    let following_path = bob.home.path().join("following.json");
+    let mut following: Json = serde_json::from_str(&fs::read_to_string(&following_path).unwrap()).unwrap();
+    let digest: trustgraph_core::ContentId = following["feeds"][0]["digest"].as_str().unwrap().parse().unwrap();
+    following["feeds"][0]["digest"] = json!(digest.to_legacy_string());
+    fs::write(&following_path, following.to_string()).unwrap();
     assert_eq!(bob.json_lines(&["pull"])[0]["status"], "unchanged");
 
     alice.rate("https://ramen.example", "0.4");
@@ -198,11 +208,9 @@ fn follow_finds_well_known_feeds_and_supports_no_pull() {
 /// the atoms' own signatures can catch the change.
 fn resign(dir: &Path, key: &Keypair, atoms: &str) {
     let index: Json = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
-    let mut unsigned = index.clone();
-    unsigned.as_object_mut().unwrap().remove("proof");
-    let mut index: FeedIndex = serde_json::from_value(unsigned).unwrap();
-    index.atoms.digest = feed::digest(atoms);
-    let signed = trustgraph_core::credential::sign(&serde_json::to_value(&index).unwrap(), key, index.updated).unwrap();
+    let mut index = FeedIndex::from_credential(&index).unwrap();
+    index.atoms_digest = feed::digest(atoms);
+    let signed = feed::sign_index(&index, key).unwrap();
     fs::write(dir.join("index.json"), signed.to_string()).unwrap();
     fs::write(dir.join("atoms.ndjson"), atoms).unwrap();
 }

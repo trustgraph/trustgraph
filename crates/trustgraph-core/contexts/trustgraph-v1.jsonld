@@ -3,6 +3,7 @@
     "@version": 1.1,
     "@protected": true,
     "TrustAtomCredential": "https://trustgraph.net/ns#TrustAtomCredential",
+    "TrustFeedCredential": "https://trustgraph.net/ns#TrustFeedCredential",
     "content": "https://trustgraph.net/ns#content",
     "value": {
       "@id": "https://trustgraph.net/ns#value",
@@ -15,6 +16,11 @@
     "replaces": {
       "@id": "https://trustgraph.net/ns#replaces",
       "@type": "@id"
-    }
+    },
+    "atomCount": {
+      "@id": "https://trustgraph.net/ns#atomCount",
+      "@type": "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"
+    },
+    "atomsDigest": "https://trustgraph.net/ns#atomsDigest"
   }
 }

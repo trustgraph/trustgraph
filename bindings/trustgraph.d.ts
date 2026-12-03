@@ -153,20 +153,23 @@ export interface LensEntry {
 /** Graph formats for `renderLens`. */
 export type GraphFormat = "dot" | "mermaid";
 
-/** A feed's signed index (`index.json`). See doc/feeds.md. */
+/** A feed's signed index (`index.json`): a v1 `TrustFeedCredential`. See doc/feeds.md. */
 export interface FeedIndex {
-  "@context": string[];
-  type: "TrustFeedIndex";
+  "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"];
+  type: ["VerifiableCredential", "TrustFeedCredential"];
   /** The owner's DID: it signs the index and issued every atom. */
-  owner: string;
-  /** RFC 3339. */
-  updated: string;
-  atoms: {
-    count: number;
-    /** SHA2-256 multihash (`Qm…`) of the exact bytes of `atoms.ndjson`. */
-    digest: string;
+  issuer: string;
+  /** When the feed was published, RFC 3339. */
+  validFrom: string;
+  credentialSubject: {
+    /** The owner again: a feed is its owner's statement about itself. */
+    id: string;
+    /** The number of atoms in `atoms.ndjson`. */
+    atomCount: number;
+    /** CIDv1 (`bafkrei…`) of the exact bytes of `atoms.ndjson`. */
+    atomsDigest: string;
   };
-  proof?: Credential["proof"];
+  proof: DataIntegrityProof;
 }
 
 /** A feed's two files: `index.json` (parsed) and `atoms.ndjson` (text). */

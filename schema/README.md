@@ -21,9 +21,9 @@ Golden examples of every format are in [`test-vectors/v1/`](../test-vectors/v1).
 
 | Form | Digest |
 |---|---|
-| SHA-256 (hex) | `7bced52382109d0e6743e26766a23a7761ab8a387d248f4ee054d2d949794641` |
-| `digestMultibase` | `uEiB7ztUjghCdDmdD4mdmojp3YauKOH0kj07gVNLZSXlGQQ` |
-| `digestSRI` | `sha256-e87VI4IQnQ5nQ+JnZqI6d2Grijh9JI9O4FTS2Ul5RkE=` |
+| SHA-256 (hex) | `13c3ebf70e696e450e04f0e2ee1b467141489346229862c770c1b4fd0ff4531e` |
+| `digestMultibase` | `uEiATw-v3DmluRQ4E8OLuG0ZxQUiTRiKYYsdwwbT9D_RTHg` |
+| `digestSRI` | `sha256-E8Pr9w5pbkUOBPDi7htGcUFIk0YimGLHcMG0/Q/0Ux4=` |
 
 The same bytes are compiled into `trustgraph-core`
 ([`crates/trustgraph-core/contexts/trustgraph-v1.jsonld`](../crates/trustgraph-core/contexts/trustgraph-v1.jsonld),
@@ -36,7 +36,7 @@ kind needs a new URL (`/ns/v2`).
 Check a deployment with:
 
 ```sh
-curl -sS https://trustgraph.net/ns/v1 | sha256sum   # 7bced523…794641
+curl -sS https://trustgraph.net/ns/v1 | sha256sum   # 13c3ebf7…f4531e
 curl -sSI https://trustgraph.net/ns/v1              # content-type: application/ld+json, access-control-allow-origin: *
 ```
 

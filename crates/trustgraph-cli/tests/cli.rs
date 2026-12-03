@@ -406,11 +406,16 @@ fn contacts_stand_in_for_dids() {
     assert_eq!(table.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(), ["NAME", "DID"]);
     assert!(table.contains(&format!("@bob    {bob}")), "{table}");
 
-    // @name and bare names resolve; DIDs, URLs and unknown names pass through.
+    // @name and bare names resolve; DIDs and URLs pass through; other bare names are errors.
     for target in ["@bob", "bob"] {
         assert_eq!(env.json_lines(&["atom", "-t", target, "--no-timestamp"], "")[0]["target"], bob.as_str());
     }
-    assert_eq!(env.json_lines(&["atom", "-t", "dave", "--no-timestamp"], "")[0]["target"], "dave");
+    env.cmd()
+        .args(["atom", "-t", "dave", "--no-timestamp"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a contact or an absolute URI"));
+    env.cmd().args(["contact", "add", "dave", "dave"]).assert().failure().stderr(predicate::str::contains("absolute URI"));
     let atom = &env.json_lines(&["atom", "-s", "@carol", "-t", "https://x.example", "--no-timestamp"], "")[0];
     assert_eq!(atom["source"], "did:key:z6MkCarol");
     assert_eq!(atom["target"], "https://x.example");
@@ -428,7 +433,7 @@ fn contacts_stand_in_for_dids() {
     let removed = &env.json_lines(&["contact", "rm", "bob"], "")[0];
     assert_eq!(removed["removed"], true);
     env.cmd().args(["contact", "rm", "bob"]).assert().failure().stderr(predicate::str::contains("no contact"));
-    assert_eq!(env.json_lines(&["atom", "-t", "bob", "--no-timestamp"], "")[0]["target"], "bob");
+    env.cmd().args(["atom", "-t", "bob", "--no-timestamp"]).assert().failure();
 
     let info = &env.json_lines(&["info"], "")[0];
     assert!(info["contacts"].as_str().unwrap().ends_with("contacts.json"));
@@ -450,23 +455,24 @@ fn rate_signs_and_stores_from_flags() {
     assert!(stored["credential"]["proof"].is_object());
 
     // --no-add prints the credential and stores nothing.
-    let credential = env.run(&["rate", "-t", "x", "-v", "-0.5", "--no-add"], "");
+    let credential = env.run(&["rate", "-t", "urn:x", "-v", "-0.5", "--no-add"], "");
     assert_eq!(env.json_lines(&["verify"], &credential)[0]["valid"], true);
     assert_eq!(env.json_lines(&["query"], "").len(), 1);
 
     // Without a terminal, missing answers are an error, not a hang.
-    for args in [&["rate"][..], &["rate", "-t", "x"], &["rate", "-v", "1"]] {
+    for args in [&["rate"][..], &["rate", "-t", "urn:x"], &["rate", "-v", "1"]] {
         env.cmd()
             .args(args)
             .assert()
             .failure()
             .stderr(predicate::str::contains("needs --target and --value when not run in a terminal"));
     }
-    env.cmd().args(["rate", "-t", "x", "-v", "2"]).assert().code(2);
+    env.cmd().args(["rate", "-t", "urn:x", "-v", "2"]).assert().code(2);
+    env.cmd().args(["rate", "-t", "x", "-v", "1"]).assert().failure().stderr(predicate::str::contains("absolute URI"));
     env.cmd().args(["rate", "-t", "a b", "-v", "1"]).assert().failure().stderr(predicate::str::contains("whitespace"));
     Env::new()
         .cmd()
-        .args(["rate", "-t", "x", "-v", "1"])
+        .args(["rate", "-t", "urn:x", "-v", "1"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("trust key new"));
@@ -569,15 +575,15 @@ fn query_table() {
     let env = Env::new();
     let (_, bob) = sushi_world(&env);
     env.run(&["contact", "add", "bob", &bob], "");
-    env.run(&["add"], r#"{"source":"carol","target":"dave"}"#);
+    env.run(&["add"], r#"{"source":"urn:carol","target":"urn:dave"}"#);
     let table = env.run(&["query", "--format", "table"], "");
     let lines: Vec<Vec<&str>> = table.lines().map(|l| l.split_whitespace().collect()).collect();
     assert_eq!(lines[0], ["SOURCE", "TARGET", "CONTENT", "VALUE", "TIMESTAMP", "SIGNED"]);
     assert_eq!(lines.len(), 5);
     assert_eq!(&lines[2][..4], ["@bob", "https://sushi.example", "sushi", "0.8"]);
     assert_eq!(lines[2][5], "yes");
-    assert_eq!(lines[4], ["carol", "dave", "no"]);
+    assert_eq!(lines[4], ["urn:carol", "urn:dave", "no"]);
     let full = env.run(&["query", "--full", "--format", "table", "--source", "@bob"], "");
     assert!(full.lines().next().unwrap().starts_with("ID "));
-    assert!(full.lines().nth(1).unwrap().starts_with("Qm"));
+    assert!(full.lines().nth(1).unwrap().starts_with("bafkrei"));
 }

@@ -166,6 +166,33 @@ const resigned = await vc.issue({
 });
 assert.deepEqual(resigned, golden);
 
+// --- 3b. Feed indexes are v1 credentials too --------------------------------
+
+{
+  const index = readJson("test-vectors", "v1", "feed", "index.json");
+  const atoms = readFileSync(join(repo, "test-vectors", "v1", "feed", "atoms.ndjson"), "utf8");
+  await verifyWithVcLibrary(index);
+  const nquads = await assertNoUndefinedTerms(index);
+  assert.match(nquads, /<https:\/\/trustgraph\.net\/ns#atomCount> "3"\^\^<http:\/\/www\.w3\.org\/2001\/XMLSchema#nonNegativeInteger>/);
+  assert.match(nquads, /<https:\/\/trustgraph\.net\/ns#atomsDigest> "bafkrei[a-z2-7]{52}"/);
+  const fed = tg.verifyFeed(index, atoms);
+  assert.equal(fed.valid, true, fed.error);
+  assert.equal(fed.ids.length, 3);
+
+  // Built by the core → verified by the library; signed by the library → verified by the core.
+  const built = tg.buildFeed([coreSigned], alice.secretKeyMultibase, created);
+  await verifyWithVcLibrary(built.index);
+  await assertNoUndefinedTerms(built.index);
+  const { proof, ...unsigned } = built.index;
+  const librarySigned = await vc.issue({
+    credential: unsigned,
+    suite: new DataIntegrityProof({ signer: keyPair.signer(), date: proof.created, cryptosuite: createSignCryptosuite() }),
+    documentLoader,
+  });
+  assert.deepEqual(librarySigned, built.index, "the VC library and the core sign feed indexes identically");
+  assert.equal(tg.verifyFeed(librarySigned, built.atoms).valid, true);
+}
+
 // --- 4. The vocabulary documents every term the context defines ------------
 
 const contextTerms = Object.entries(contexts.get(TRUSTGRAPH_V1)["@context"])
