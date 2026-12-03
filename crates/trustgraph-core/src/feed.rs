@@ -393,8 +393,9 @@ mod tests {
 
     #[test]
     fn rejects_indexes_outside_the_v1_profile() {
+        type Edit = Box<dyn Fn(&mut Json)>;
         let feed = feed();
-        let cases: [(&str, Box<dyn Fn(&mut Json)>); 10] = [
+        let cases: [(&str, Edit); 10] = [
             ("validFrom", Box::new(|d| _ = d.as_object_mut().unwrap().remove("validFrom"))),
             ("validFrom", Box::new(|d| d["validFrom"] = json!("2026-01-01"))),
             ("@context", Box::new(|d| d["@context"] = json!([TRUSTGRAPH_CONTEXT]))),
