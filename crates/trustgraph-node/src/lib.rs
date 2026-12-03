@@ -144,6 +144,19 @@ pub fn verify_with(credential: Value, resolved: Value) -> Result<Value> {
     json(&api::verify_with(&credential, &resolved))
 }
 
+/// Converts atoms, credentials or rollups to one IETF reputation response
+/// (RFC 7071, `application/reputon+json`).
+#[napi]
+pub fn to_reputons(items: Vec<Value>) -> Result<Value> {
+    json(&core(api::to_reputons(items))?)
+}
+
+/// Converts an IETF reputation response (RFC 7071) to atoms.
+#[napi]
+pub fn from_reputons(response: Value) -> Result<Value> {
+    json(&core(api::from_reputons(response))?)
+}
+
 /// Draws `root`'s lens as a graph: `format` is `"dot"` or `"mermaid"`.
 #[napi]
 pub fn render_lens(

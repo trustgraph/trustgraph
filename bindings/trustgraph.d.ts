@@ -194,6 +194,41 @@ export interface DidResolution {
 /** Atoms and/or signed credentials. */
 export type Item = TrustAtomInput | Credential;
 
+/** One IETF reputon (RFC 7071 §3.1): `rater` rates `rated` `rating` (0..=1) for `assertion`. */
+export interface Reputon {
+  /** The atom's source. */
+  rater: string;
+  /** The atom's content, or "trust" when it has none. */
+  assertion: string;
+  /** The atom's target. */
+  rated: string;
+  /** 0..=1: `(value + 1) / 2`. */
+  rating: number;
+  /** 0..=1. Rollups: the lens confidence. */
+  confidence?: number;
+  /** 0..=1. */
+  "normal-rating"?: number;
+  /** Rollups: the number of raters. */
+  "sample-size"?: number;
+  /** Seconds since 1970: the atom's timestamp. */
+  generated?: number;
+  /** Seconds since 1970. */
+  expires?: number;
+  /** The atom's `extra` fields. */
+  "trustgraph-extra"?: Record<string, string>;
+  /** The exact RFC 3339 timestamp, when `generated` can't hold it. */
+  "trustgraph-timestamp"?: string;
+  /** Other applications' extension members. */
+  [extension: string]: unknown;
+}
+
+/** An `application/reputon+json` document (RFC 7071). */
+export interface ReputonResponse {
+  /** "trustgraph" for Trust Graph exports. */
+  application: string;
+  reputons: Reputon[];
+}
+
 export function version(): string;
 /** Generates a new identity from a secure random source. Not deterministic: call it in a client or action, not inside a reactive query. */
 export function generateKeypair(): KeyInfo;
@@ -220,6 +255,10 @@ export function resolveDidKey(did: string): DidDocument;
 export function resolveDidWebvh(did: string, didLog: string, options?: WebvhOptions | null): DidResolution;
 /** Verifies a credential against its issuer's resolved DID: a DID document, or a did:webvh log (checked as of the proof's `created`). */
 export function verifyWith(credential: Credential, resolved: DidDocument | DidLog): Verification;
+/** Atoms, credentials (proofs dropped) or rollups as one IETF reputation response (RFC 7071, `application/reputon+json`). */
+export function toReputons(items: Item[]): ReputonResponse;
+/** The atoms in an IETF reputation response (RFC 7071). */
+export function fromReputons(response: ReputonResponse): TrustAtom[];
 /** Draws `root`'s lens as Graphviz DOT or a Mermaid flowchart. `labels` maps identifiers to display names. */
 export function renderLens(
   items: Item[],
