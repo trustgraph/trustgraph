@@ -9,6 +9,7 @@ The [Trust Graph](https://trustgraph.net) protocol in pure Rust, with **no I/O**
 - `context`: the bundled, hash-pinned `https://trustgraph.net/ns/v1` JSON-LD context
 - `TrustGraph::lens`: the Agent Lens / Trust Cascade
 - `Record` / `Query`: verified atoms and filters
+- `feed`: build and verify signed static feeds ([format](../../doc/feeds.md))
 - `api`: the JSON-shaped API shared by the CLI, WebAssembly and Node wrappers
 
 The format is specified in [`doc/protocol.md`](../../doc/protocol.md). See also

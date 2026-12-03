@@ -26,8 +26,11 @@ const replacing: TG.Credential = tg.signAtom(
 const doc: TG.DidDocument = tg.didDocument(me.did);
 const method: "Multikey" = doc.verificationMethod[0]!.type;
 const normalized: string = tg.normalizeId(id);
+const feed: TG.Feed = tg.buildFeed([credential], me.secretKeyMultibase, new Date().toISOString());
+const fed: TG.FeedVerification = tg.verifyFeed(feed.index, feed.atoms);
+const feedOwner: string | undefined = fed.owner;
 
 // @ts-expect-error depth must be a number
 tg.lens([], me.did, { depth: "3" });
 
-export { atom, best, id, fromSeed, replacing, method, normalized };
+export { atom, best, id, fromSeed, replacing, method, normalized, feedOwner };
