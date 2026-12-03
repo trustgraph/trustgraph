@@ -15,7 +15,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::{Error, Keypair, LensEntry, LensOptions, Result, TrustAtom, TrustGraph, credential};
+use crate::did::webvh::{self, VersionQuery};
+use crate::did::{self as dids, DidDocument};
+use crate::feed::{self, Feed};
+use crate::render::{self, GraphFormat, RenderOptions};
+use crate::reputon::Response;
+use crate::{
+    ContentId, Did, Error, Keypair, LensEntry, LensOptions, Result, Supersession, TrustAtom, TrustGraph, credential,
+};
 
 /// The core's version.
 #[must_use]
@@ -79,13 +86,36 @@ pub fn parse_atom(input: Json) -> Result<TrustAtom> {
     Ok(atom)
 }
 
-/// The content ID (`Qm…`) of an atom or credential's atom.
+/// The atom ID (`bafkrei…`) of an atom, or of the atom in a credential.
 ///
 /// # Errors
 ///
 /// See [`parse_atom`].
 pub fn atom_id(input: Json) -> Result<String> {
     Ok(parse_atom(input)?.id()?.to_string())
+}
+
+/// The credential ID (`bafkrei…`) of a credential: the CID of its canonical
+/// JSON, proof included. `replaces` links point to credential IDs.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidInput`] if `credential` is not a JSON object.
+pub fn credential_id(credential: &Json) -> Result<String> {
+    if !credential.is_object() {
+        return Err(Error::InvalidInput("a credential must be a JSON object".into()));
+    }
+    Ok(credential::credential_id(credential)?.to_string())
+}
+
+/// Converts an ID in any accepted form (`bafkrei…`, legacy `Qm…`, or
+/// `ipfs://…`) to the canonical `bafkrei…` form.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidId`] if `id` is not a content ID.
+pub fn normalize_id(id: &str) -> Result<String> {
+    Ok(ContentId::from_iri(id)?.to_string())
 }
 
 /// The canonical JSON (RFC 8785) of an atom: exactly the bytes that are hashed.
@@ -118,7 +148,7 @@ pub fn sign_atom(atom: Json, secret_key_multibase: &str, created: &str) -> Resul
     }
     let atom = parse_atom(atom)?;
     let keypair = Keypair::from_secret_multibase(secret_key_multibase)?;
-    let created = created.parse().map_err(|_| Error::InvalidInput(format!("`{created}` is not an RFC 3339 time")))?;
+    let created = parse_time(created)?;
     credential::sign_atom(&atom, &keypair, created)
 }
 
@@ -128,9 +158,12 @@ pub fn sign_atom(atom: Json, secret_key_multibase: &str, created: &str) -> Resul
 pub struct Verification {
     /// Whether the credential verified.
     pub valid: bool,
-    /// The atom's content ID, if valid.
+    /// The atom ID, if valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The credential ID, if valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
     /// The issuer's DID, if valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
@@ -146,16 +179,91 @@ pub struct Verification {
 /// credential is reported in the result.
 #[must_use]
 pub fn verify(credential: &Json) -> Verification {
-    match credential::verify_atom(credential).and_then(|atom| Ok((atom.id()?, atom))) {
-        Ok((id, atom)) => Verification {
+    let checked = credential::verify_atom(credential)
+        .and_then(|atom| Ok((atom.id()?, credential::credential_id(credential)?, atom)));
+    match checked {
+        Ok((id, credential_id, atom)) => Verification {
             valid: true,
             id: Some(id.to_string()),
+            credential_id: Some(credential_id.to_string()),
             issuer: Some(atom.source.clone()),
             atom: Some(atom),
             error: None,
         },
-        Err(err) => Verification { valid: false, id: None, issuer: None, atom: None, error: Some(err.to_string()) },
+        Err(err) => Verification {
+            valid: false,
+            id: None,
+            credential_id: None,
+            issuer: None,
+            atom: None,
+            error: Some(err.to_string()),
+        },
     }
+}
+
+/// Builds a feed (`{index, atoms}`: the contents of `index.json` and
+/// `atoms.ndjson`) from signed credentials, all issued by the key, stamped
+/// `updated` (RFC 3339). See [`feed::build`].
+///
+/// # Errors
+///
+/// Fails if the key or time is invalid, or a credential does not verify or
+/// was issued by someone else.
+pub fn build_feed(credentials: &[Json], secret_key_multibase: &str, updated: &str) -> Result<Feed> {
+    let keypair = Keypair::from_secret_multibase(secret_key_multibase)?;
+    feed::build(credentials, &keypair, parse_time(updated)?)
+}
+
+/// The result of [`verify_feed`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedVerification {
+    /// Whether the whole feed verified: index, digest and every atom.
+    pub valid: bool,
+    /// The owner's DID, if valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// When the feed was published (RFC 3339), if valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    /// The atoms' content IDs, in file order, if valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+    /// The atoms, in file order, if valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atoms: Option<Vec<TrustAtom>>,
+    /// Why verification failed, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Verifies a feed: `index` is the parsed `index.json`, `atoms` the exact
+/// text of `atoms.ndjson`. Never fails: an invalid feed is reported in the
+/// result, and is all-or-nothing (one bad atom invalidates the feed).
+#[must_use]
+pub fn verify_feed(index: &Json, atoms: &str) -> FeedVerification {
+    match feed::verify(index, atoms) {
+        Ok(verified) => FeedVerification {
+            valid: true,
+            owner: Some(verified.owner.to_string()),
+            updated: Some(verified.index.updated.to_string()),
+            ids: Some(verified.records.iter().map(|r| r.id.to_string()).collect()),
+            atoms: Some(verified.records.into_iter().map(|r| r.atom).collect()),
+            error: None,
+        },
+        Err(err) => FeedVerification {
+            valid: false,
+            owner: None,
+            updated: None,
+            ids: None,
+            atoms: None,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+fn parse_time(at: &str) -> Result<jiff::Timestamp> {
+    at.parse().map_err(|_| Error::InvalidInput(format!("`{at}` is not an RFC 3339 time")))
 }
 
 /// Options for [`lens`] and [`rollup`]. Missing fields take their defaults.
@@ -170,14 +278,29 @@ pub struct LensRequest {
     pub topic: Option<String>,
     /// Ignore unsigned atoms.
     pub signed_only: bool,
-    /// Return at most this many entries.
+    /// Return at most this many entries (after the value filters).
     pub limit: Option<usize>,
+    /// Only return entries scoring at least this much, `-1..=1`.
+    pub min_value: Option<f64>,
+    /// Only return entries scoring at most this much, `-1..=1`.
+    pub max_value: Option<f64>,
+    /// Explain each entry: fill in `via`, the ratings and paths behind it.
+    pub explain: bool,
 }
 
 impl Default for LensRequest {
     fn default() -> Self {
         let defaults = LensOptions::default();
-        Self { depth: defaults.depth, decay: defaults.decay, topic: None, signed_only: false, limit: None }
+        Self {
+            depth: defaults.depth,
+            decay: defaults.decay,
+            topic: None,
+            signed_only: false,
+            limit: None,
+            min_value: None,
+            max_value: None,
+            explain: false,
+        }
     }
 }
 
@@ -186,7 +309,8 @@ impl LensRequest {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidInput`] if `depth` or `decay` is out of range.
+    /// Returns [`Error::InvalidInput`] if `depth`, `decay`, `minValue` or
+    /// `maxValue` is out of range, or `minValue` is above `maxValue`.
     pub fn options(&self) -> Result<LensOptions> {
         if !(1..=10).contains(&self.depth) {
             return Err(Error::InvalidInput(format!("depth must be 1..=10, got {}", self.depth)));
@@ -194,29 +318,59 @@ impl LensRequest {
         if !(0.0..=1.0).contains(&self.decay) {
             return Err(Error::InvalidInput(format!("decay must be 0..=1, got {}", self.decay)));
         }
-        Ok(LensOptions { depth: self.depth, decay: self.decay, topic: self.topic.clone() })
+        for (name, bound) in [("minValue", self.min_value), ("maxValue", self.max_value)] {
+            if bound.is_some_and(|v| !(-1.0..=1.0).contains(&v)) {
+                return Err(Error::InvalidInput(format!("{name} must be -1..=1, got {}", bound.unwrap_or_default())));
+            }
+        }
+        if let (Some(min), Some(max)) = (self.min_value, self.max_value) {
+            if min > max {
+                return Err(Error::InvalidInput(format!("minValue ({min}) is above maxValue ({max})")));
+            }
+        }
+        Ok(LensOptions {
+            depth: self.depth,
+            decay: self.decay,
+            topic: self.topic.clone(),
+            min_value: self.min_value,
+            max_value: self.max_value,
+            explain: self.explain,
+        })
     }
 }
 
 /// Builds a graph from `items` (atoms and/or signed credentials).
 /// Credentials are verified; with `signed_only`, plain atoms are skipped.
+/// Credentials that their issuer has replaced (see [`Supersession`]) are
+/// left out.
 ///
 /// For speed in hot paths (such as reactive queries), verify credentials
 /// once when they are written, store the atoms, and pass plain atoms here.
 fn graph(items: Vec<Json>, signed_only: bool) -> Result<TrustGraph> {
-    let mut graph = TrustGraph::new();
+    // Each atom, with the credential it came from if it was signed.
+    let mut atoms = Vec::with_capacity(items.len());
     for (n, item) in items.into_iter().enumerate() {
         let item_error = |e: Error| Error::InvalidInput(format!("item {}: {e}", n + 1));
-        // Unlike `Record::from_json`, skip computing content IDs: scoring does not need them.
+        // Unlike `Record::from_json`, skip computing IDs: scoring does not need them.
         if item.get("proof").is_some() {
-            graph.insert(&credential::verify_atom(&item).map_err(item_error)?);
+            atoms.push((credential::verify_atom(&item).map_err(item_error)?, Some(item)));
         } else if item.get("@context").is_some() {
             return Err(item_error(Error::InvalidCredential("credential is not signed".into())));
         } else if !signed_only {
             let atom: TrustAtom = serde_json::from_value(item).map_err(|e| item_error(e.into()))?;
             atom.validate().map_err(item_error)?;
-            graph.insert(&atom);
+            atoms.push((atom, None));
         }
+    }
+    let supersession = Supersession::new(atoms.iter().filter(|(_, signed)| signed.is_some()).map(|(atom, _)| atom));
+    let mut graph = TrustGraph::new();
+    for (atom, signed) in &atoms {
+        if let Some(signed) = signed.as_ref().filter(|_| !supersession.is_empty()) {
+            if supersession.is_replaced(atom, credential::credential_id(signed)?) {
+                continue;
+            }
+        }
+        graph.insert(atom);
     }
     Ok(graph)
 }
@@ -242,15 +396,169 @@ pub fn lens(items: Vec<Json>, root: &str, request: &LensRequest) -> Result<Vec<L
 ///
 /// Fails like [`lens`], or if `at` is not an RFC 3339 time.
 pub fn rollup(items: Vec<Json>, root: &str, request: &LensRequest, at: &str) -> Result<Vec<TrustAtom>> {
-    let at = at.parse().map_err(|_| Error::InvalidInput(format!("`{at}` is not an RFC 3339 time")))?;
+    let at = parse_time(at)?;
     let entries = lens(items, root, request)?;
     TrustGraph::rollup(root, &entries, &request.options()?, at)
+}
+
+/// Where a `did:web` DID document (`did.json`) or `did:webvh` log
+/// (`did.jsonl`) is published. Fetch it, then pass it to
+/// [`resolve_did_webvh`] or [`verify_with`].
+///
+/// # Errors
+///
+/// Fails if `did` is not a valid `did:web` or `did:webvh`.
+pub fn did_document_url(did: &str) -> Result<String> {
+    dids::web::document_url(did)
+}
+
+/// The DID document of a `did:key` (no network needed).
+///
+/// # Errors
+///
+/// Fails if `did` is not an Ed25519 `did:key`.
+pub fn resolve_did_key(did: &str) -> Result<Json> {
+    Ok(DidDocument::for_did_key(&did.parse::<Did>()?).to_json())
+}
+
+/// Options for [`resolve_did_webvh`]. All optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebvhOptions {
+    /// The contents of `did-witness.json`, for DIDs that use witnesses.
+    pub did_witness: Option<String>,
+    /// Resolve the version with this `versionId`.
+    pub version_id: Option<String>,
+    /// Resolve the version with this number.
+    pub version_number: Option<u64>,
+    /// Resolve the version in force at this time (RFC 3339).
+    pub version_time: Option<String>,
+    /// The current time (RFC 3339), to reject entries dated in the future.
+    pub now: Option<String>,
+}
+
+fn timestamp(s: &str) -> Result<jiff::Timestamp> {
+    s.parse().map_err(|_| Error::InvalidInput(format!("`{s}` is not an RFC 3339 time")))
+}
+
+/// Verifies a `did:webvh` log (the contents of `did.jsonl`) and resolves
+/// the DID: `{didDocument, didDocumentMetadata}`.
+///
+/// # Errors
+///
+/// Fails if the log does not verify, or the requested version does not
+/// exist.
+pub fn resolve_did_webvh(did: &str, did_log: &str, options: &WebvhOptions) -> Result<webvh::Resolution> {
+    let now = options.now.as_deref().map(timestamp).transpose()?;
+    let log = webvh::verify_log(did, did_log, options.did_witness.as_deref(), now)?;
+    let query = match (&options.version_id, options.version_number, &options.version_time) {
+        (Some(id), _, _) => VersionQuery::Id(id.clone()),
+        (None, Some(n), _) => VersionQuery::Number(n),
+        (None, None, Some(t)) => VersionQuery::Time(timestamp(t)?),
+        (None, None, None) => VersionQuery::Latest,
+    };
+    log.resolve(&query)
+}
+
+/// Verifies a signed Trust Atom credential against its issuer's DID,
+/// resolved by the caller. `resolved` is either:
+///
+/// - the issuer's DID document (as fetched for `did:web`, or from
+///   [`resolve_did_key`]), or
+/// - `{didLog, didWitness?}`: the issuer's `did:webvh` log. The credential
+///   is checked against the version in force when it was signed (its
+///   proof's `created`), so it stays valid after the key is rotated.
+///
+/// Never fails: an invalid credential is reported in the result.
+#[must_use]
+pub fn verify_with(credential: &Json, resolved: &Json) -> Verification {
+    let document = || -> Result<DidDocument> {
+        let Some(log) = resolved.get("didLog") else { return DidDocument::from_json(resolved) };
+        let log = log.as_str().ok_or_else(|| Error::InvalidInput("`didLog` must be a string".into()))?;
+        let witness = match resolved.get("didWitness") {
+            None | Some(Json::Null) => None,
+            Some(w) => Some(w.as_str().ok_or_else(|| Error::InvalidInput("`didWitness` must be a string".into()))?),
+        };
+        let issuer = credential::from_credential(credential)?.source;
+        webvh::verify_log(&issuer, log, witness, None)?.document_at(dids::proof_created(credential))
+    };
+    let result = document()
+        .and_then(|doc| dids::verify_atom_with(credential, &doc))
+        .and_then(|atom| Ok((atom.id()?, credential::credential_id(credential)?, atom)));
+    match result {
+        Ok((id, credential_id, atom)) => Verification {
+            valid: true,
+            id: Some(id.to_string()),
+            credential_id: Some(credential_id.to_string()),
+            issuer: Some(atom.source.clone()),
+            atom: Some(atom),
+            error: None,
+        },
+        Err(err) => Verification {
+            valid: false,
+            id: None,
+            credential_id: None,
+            issuer: None,
+            atom: None,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+/// Converts atoms, credentials (proofs are not checked, and are dropped) or
+/// rollups into one `application/reputon+json` response (RFC 7071) in the
+/// `trustgraph` application. See [`crate::reputon`] for the mapping.
+///
+/// # Errors
+///
+/// Fails if an item is not a valid atom or has no value; the error names
+/// the item (from 1).
+pub fn to_reputons(items: Vec<Json>) -> Result<Response> {
+    let atoms = items
+        .into_iter()
+        .enumerate()
+        .map(|(n, item)| parse_atom(item).map_err(|e| Error::InvalidInput(format!("item {}: {e}", n + 1))))
+        .collect::<Result<Vec<_>>>()?;
+    Response::from_atoms(&atoms)
+}
+
+/// Converts an `application/reputon+json` response (RFC 7071) to validated
+/// atoms. See [`crate::reputon`] for the mapping.
+///
+/// # Errors
+///
+/// Fails if the input is not a valid reputation response, or a reputon
+/// doesn't make a valid atom.
+pub fn from_reputons(response: Json) -> Result<Vec<TrustAtom>> {
+    Response::from_json(response)?.to_atoms()
+}
+
+/// Draws `root`'s lens as a graph: `format` is `"dot"` (Graphviz) or
+/// `"mermaid"`. Entries are always explained (see [`render`]); `labels`
+/// maps identifiers to display names.
+///
+/// # Errors
+///
+/// Fails like [`lens`], or if `format` is unknown.
+pub fn render_lens(
+    items: Vec<Json>,
+    root: &str,
+    format: &str,
+    request: &LensRequest,
+    labels: std::collections::BTreeMap<String, String>,
+) -> Result<String> {
+    let format: GraphFormat = format.parse()?;
+    let request = LensRequest { explain: true, ..request.clone() };
+    let entries = lens(items, root, &request)?;
+    let options = RenderOptions { topic: request.topic.clone(), labels };
+    Ok(render::graph(format, root, &entries, &options))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn alice() -> KeyInfo {
         keypair_from_seed(&[1; 32]).unwrap()
@@ -300,21 +608,81 @@ mod tests {
 
     #[test]
     fn sign_rejects_bad_input() {
-        let atom = json!({ "source": alice().did, "target": "x" });
+        let atom = json!({ "source": alice().did, "target": "urn:x" });
         let key = alice().secret_key_multibase;
         assert!(sign_atom(atom.clone(), &key, "yesterday").is_err());
         assert!(sign_atom(atom.clone(), "zNotAKey", "2024-01-01T00:00:00Z").is_err());
         let signed = sign_atom(atom, &key, "2024-01-01T00:00:00Z").unwrap();
         assert!(sign_atom(signed, &key, "2024-01-01T00:00:00Z").is_err());
-        assert!(sign_atom(json!({ "source": "someone-else", "target": "x" }), &key, "2024-01-01T00:00:00Z").is_err());
+        assert!(
+            sign_atom(json!({ "source": "did:key:z6MkOther", "target": "urn:x" }), &key, "2024-01-01T00:00:00Z")
+                .is_err()
+        );
+        assert!(sign_atom(json!({ "source": alice().did, "target": "x" }), &key, "2024-01-01T00:00:00Z").is_err());
     }
 
     #[test]
     fn ids_and_canonical_json_agree_across_forms() {
-        let atom = json!({ "target": "b", "source": "a", "value": 1 });
-        assert_eq!(canonical_atom(atom.clone()).unwrap(), r#"{"source":"a","target":"b","value":"1"}"#);
+        let atom = json!({ "target": "urn:b", "source": "urn:a", "value": 1 });
+        assert_eq!(canonical_atom(atom.clone()).unwrap(), r#"{"source":"urn:a","target":"urn:b","value":"1"}"#);
         let credential = to_credential(atom.clone()).unwrap();
-        assert_eq!(atom_id(credential).unwrap(), atom_id(atom).unwrap());
+        let id = atom_id(atom).unwrap();
+        assert!(id.starts_with("bafkrei"), "{id}");
+        assert_eq!(atom_id(credential.clone()).unwrap(), id);
+        assert_ne!(credential_id(&credential).unwrap(), id, "the credential is a different document");
+        assert!(credential_id(&json!("not an object")).is_err());
+    }
+
+    #[test]
+    fn ids_normalize_from_every_form() {
+        let id = ContentId::of_bytes(b"x");
+        for form in [id.to_string(), id.to_legacy_string(), id.to_iri()] {
+            assert_eq!(normalize_id(&form).unwrap(), id.to_string());
+        }
+        assert!(normalize_id("https://example.com").is_err());
+    }
+
+    #[test]
+    fn verify_reports_both_ids() {
+        let credential = signed("https://sushi.example", "0.9");
+        let result = verify(&credential);
+        assert_eq!(result.id, Some(atom_id(credential.clone()).unwrap()));
+        assert_eq!(result.credential_id, Some(credential_id(&credential).unwrap()));
+        let json = serde_json::to_value(&result).unwrap();
+        assert!(json.get("credentialId").is_some(), "camelCase for JavaScript");
+    }
+
+    #[test]
+    fn did_key_documents_resolve_offline() {
+        let doc = resolve_did_key(&alice().did).unwrap();
+        assert_eq!(doc, alice().did.parse::<Did>().unwrap().document(), "one did:key document");
+        assert_eq!(doc["id"], alice().did);
+        assert_eq!(doc["verificationMethod"][0]["type"], "Multikey");
+        assert_eq!(doc["verificationMethod"][0]["publicKeyMultibase"], alice().public_key_multibase);
+        assert_eq!(doc["assertionMethod"][0], format!("{}#{}", alice().did, alice().public_key_multibase));
+        let with_fragment = format!("{}#{}", alice().did, alice().public_key_multibase);
+        assert_eq!(resolve_did_key(&with_fragment).unwrap(), doc);
+        assert!(resolve_did_key("did:web:example.com").is_err());
+    }
+
+    #[test]
+    fn replaced_credentials_drop_out_of_the_lens() {
+        let typo = signed("https://sushi.exmaple", "0.9");
+        let mut fixed_atom = parse_atom(signed("https://sushi.example", "0.9")).unwrap();
+        fixed_atom.replaces = Some(credential_id(&typo).unwrap().parse().unwrap());
+        fixed_atom.timestamp = None;
+        let fixed = sign_atom(
+            serde_json::to_value(&fixed_atom).unwrap(),
+            &alice().secret_key_multibase,
+            "2024-02-01T00:00:00Z",
+        )
+        .unwrap();
+        let targets = |items: Vec<Json>| -> Vec<String> {
+            lens(items, &alice().did, &LensRequest::default()).unwrap().into_iter().map(|e| e.target).collect()
+        };
+        assert_eq!(targets(vec![typo.clone()]), ["https://sushi.exmaple"]);
+        assert_eq!(targets(vec![typo.clone(), fixed.clone()]), ["https://sushi.example"]);
+        assert_eq!(targets(vec![fixed, typo]), ["https://sushi.example"], "order does not matter");
     }
 
     #[test]
@@ -361,6 +729,67 @@ mod tests {
     }
 
     #[test]
+    fn reputons_round_trip_and_carry_rollups() {
+        let items =
+            vec![signed("https://a.example", "0.5"), json!({ "source": "urn:a", "target": "urn:b", "value": -1 })];
+        let response = to_reputons(items.clone()).unwrap();
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["application"], "trustgraph");
+        assert_eq!(json["reputons"][0]["rating"], 0.75);
+        assert_eq!(json["reputons"][1]["rating"], 0.0);
+        let atoms = from_reputons(json).unwrap();
+        assert_eq!(atoms, items.into_iter().map(|i| parse_atom(i).unwrap()).collect::<Vec<_>>());
+
+        let err = to_reputons(vec![
+            json!({ "source": "urn:a", "target": "urn:b", "value": 1 }),
+            json!({ "source": "urn:a" }),
+        ]);
+        assert!(err.unwrap_err().to_string().contains("item 2"));
+        assert!(from_reputons(json!({ "application": "trustgraph" })).is_err());
+
+        let bob = keypair_from_seed(&[2; 32]).unwrap();
+        let rollups = rollup(
+            vec![
+                signed(&bob.did, "1"),
+                json!({ "source": bob.did, "target": "https://sushi.example", "value": "0.8" }),
+            ],
+            &alice().did,
+            &LensRequest::default(),
+            "2024-02-01T00:00:00Z",
+        )
+        .unwrap();
+        let items = rollups.iter().map(|a| serde_json::to_value(a).unwrap()).collect();
+        let response = to_reputons(items).unwrap();
+        let sushi = response.reputons.iter().find(|r| r.rated == "https://sushi.example").unwrap();
+        assert_eq!((sushi.rater.as_str(), sushi.rating), (alice().did.as_str(), 0.9));
+        assert_eq!((sushi.confidence, sushi.sample_size), (Some(0.5), Some(1)));
+        assert_eq!(response.to_atoms().unwrap(), rollups);
+    }
+
+    #[test]
+    fn build_and_verify_feed() {
+        let items = vec![signed("https://a.example", "0.5"), signed("https://b.example", "-0.5")];
+        let key = alice().secret_key_multibase;
+        let feed = build_feed(&items, &key, "2026-01-01T00:00:00Z").unwrap();
+        let json = serde_json::to_value(&feed).unwrap();
+        assert_eq!(json.as_object().unwrap().keys().collect::<Vec<_>>(), ["index", "atoms"]);
+
+        let result = verify_feed(&feed.index, &feed.atoms);
+        assert!(result.valid, "{result:?}");
+        assert_eq!(result.owner.as_deref(), Some(alice().did.as_str()));
+        assert_eq!(result.updated.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(result.ids.unwrap()[0], atom_id(items[0].clone()).unwrap());
+        assert_eq!(result.atoms.unwrap()[1].target, "https://b.example");
+
+        let tampered = verify_feed(&feed.index, &feed.atoms.replace("-0.5", "0.5"));
+        assert!(!tampered.valid);
+        assert!(tampered.error.unwrap().contains("digest"));
+        assert!(build_feed(&items, &key, "soon").is_err());
+        let bob = keypair_from_seed(&[2; 32]).unwrap();
+        assert!(build_feed(&items, &bob.secret_key_multibase, "2026-01-01T00:00:00Z").is_err());
+    }
+
+    #[test]
     fn everything_is_deterministic() {
         let items = vec![signed("https://a.example", "0.5"), signed("https://b.example", "-0.5")];
         let first =
@@ -370,6 +799,92 @@ mod tests {
                 serde_json::to_string(&lens(items.clone(), &alice().did, &LensRequest::default()).unwrap()).unwrap();
             assert_eq!(again, first);
         }
-        assert_eq!(signed("x", "1"), signed("x", "1"), "Ed25519 signatures are deterministic");
+        assert_eq!(signed("urn:x", "1"), signed("urn:x", "1"), "Ed25519 signatures are deterministic");
+    }
+
+    #[test]
+    fn did_helpers() {
+        assert_eq!(did_document_url("did:web:example.com:alice").unwrap(), "https://example.com/alice/did.json");
+        assert!(did_document_url("did:key:z6Mk").is_err());
+        let doc = resolve_did_key(&alice().did).unwrap();
+        assert_eq!(doc["id"], alice().did.as_str());
+        assert!(resolve_did_key("did:web:example.com").is_err());
+
+        let credential = signed("https://sushi.example", "0.9");
+        assert!(verify_with(&credential, &doc).valid);
+        let bob = resolve_did_key(&keypair_from_seed(&[2; 32]).unwrap().did).unwrap();
+        let result = verify_with(&credential, &bob);
+        assert!(!result.valid);
+        assert!(result.error.unwrap().contains("issuer"));
+        assert!(!verify_with(&credential, &json!({ "didLog": 5 })).valid);
+    }
+
+    #[test]
+    fn webvh_identities_verify_across_rotations() {
+        let k1 = Keypair::from_seed(&[1; 32]);
+        let k2 = Keypair::from_seed(&[2; 32]);
+        let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        let (did, log) = webvh::create_identity("example.com", &k1, &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let atom = TrustAtom::new(did.clone(), "https://sushi.example").with_value("0.5".parse().unwrap());
+        let old = dids::sign_atom_as(&atom, &k1, &first, t("2026-01-02T00:00:00Z")).unwrap();
+
+        let log = webvh::rotate_identity(&did, &log, &k1, &k2, None, t("2026-02-01T00:00:00Z")).unwrap();
+        let second = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let new = dids::sign_atom_as(&atom, &k2, &second, t("2026-02-02T00:00:00Z")).unwrap();
+        let resolved = json!({ "didLog": log });
+        assert!(verify_with(&old, &resolved).valid, "signed before the rotation");
+        assert!(verify_with(&new, &resolved).valid);
+        assert_eq!(verify_with(&new, &resolved).issuer.as_deref(), Some(did.as_str()));
+
+        // The old key, used after the rotation, no longer counts.
+        let late = dids::sign_atom_as(&atom, &k1, &first, t("2026-03-01T00:00:00Z")).unwrap();
+        assert!(!verify_with(&late, &resolved).valid);
+        // `verify` alone can't resolve did:webvh.
+        assert!(!verify(&new).valid);
+
+        let options = WebvhOptions { version_number: Some(1), ..WebvhOptions::default() };
+        let resolution = resolve_did_webvh(&did, &log, &options).unwrap();
+        assert_eq!(resolution.did_document_metadata.version_number, 1);
+        let options: WebvhOptions = serde_json::from_value(json!({ "versionTime": "2026-02-15T00:00:00Z" })).unwrap();
+        assert_eq!(resolve_did_webvh(&did, &log, &options).unwrap().did_document_metadata.version_number, 2);
+        let too_early = WebvhOptions { now: Some("2026-01-15T00:00:00Z".into()), ..WebvhOptions::default() };
+        assert!(resolve_did_webvh(&did, &log, &too_early).is_err());
+        let bad_time = WebvhOptions { version_time: Some("soon".into()), ..WebvhOptions::default() };
+        assert!(resolve_did_webvh(&did, &log, &bad_time).is_err());
+    }
+
+    #[test]
+    fn lens_filters_explains_and_renders() {
+        let bob = keypair_from_seed(&[2; 32]).unwrap();
+        let items = vec![
+            json!({ "source": alice().did, "target": bob.did, "value": "1" }),
+            json!({ "source": bob.did, "target": "https://good.example", "value": "0.8" }),
+            json!({ "source": bob.did, "target": "https://bad.example", "value": "-0.6" }),
+        ];
+        let request: LensRequest = serde_json::from_value(json!({ "minValue": 0, "maxValue": 0.9 })).unwrap();
+        let entries = lens(items.clone(), &alice().did, &request).unwrap();
+        assert_eq!(entries.iter().map(|e| e.target.as_str()).collect::<Vec<_>>(), ["https://good.example"]);
+        assert!(entries[0].via.is_none());
+
+        let request: LensRequest = serde_json::from_value(json!({ "explain": true, "maxValue": -0.5 })).unwrap();
+        let entries = serde_json::to_value(lens(items.clone(), &alice().did, &request).unwrap()).unwrap();
+        assert_eq!(entries[0]["target"], "https://bad.example");
+        assert_eq!(entries[0]["via"][0]["rater"], bob.did.as_str());
+        assert_eq!(entries[0]["via"][0]["path"][0]["weight"], 1.0);
+        assert_eq!(entries[0]["via"][0]["path"][1]["weight"], 0.5);
+
+        for (min, max) in [(Some(-2.0), None), (None, Some(1.5)), (Some(0.5), Some(0.0))] {
+            let bad = LensRequest { min_value: min, max_value: max, ..LensRequest::default() };
+            assert!(lens(vec![], "a", &bad).is_err(), "{min:?} {max:?}");
+        }
+
+        let labels = BTreeMap::from([(bob.did.clone(), "bob".to_owned())]);
+        let dot = render_lens(items.clone(), &alice().did, "dot", &LensRequest::default(), labels.clone()).unwrap();
+        assert!(dot.contains("[label=\"bob\\nscore 1\"]"), "{dot}");
+        assert!(dot.contains("-> \"https://bad.example\""), "{dot}");
+        let mermaid = render_lens(items.clone(), &alice().did, "mermaid", &LensRequest::default(), labels).unwrap();
+        assert!(mermaid.contains("flowchart LR"));
+        assert!(render_lens(items, &alice().did, "png", &LensRequest::default(), BTreeMap::new()).is_err());
     }
 }

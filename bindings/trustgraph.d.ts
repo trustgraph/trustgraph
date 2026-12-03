@@ -5,40 +5,62 @@
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {
+  /** An absolute URI, usually a DID (`did:key:z6Mk…`). */
   source: string;
+  /** An absolute URI: a DID, URL, `urn:…`, or `ipfs://<ID>`. */
   target: string;
   content?: string;
-  /** A decimal in -1..=1, as a string (e.g. "0.9"). */
+  /** A canonical decimal in -1..=1, as a string (e.g. "0.9"), at most 9 decimal places. */
   value?: string;
-  /** RFC 3339, e.g. "2026-01-01T00:00:00Z". */
+  /** RFC 3339, e.g. "2026-01-01T00:00:00Z". Always present once signed. */
   timestamp?: string;
+  /** The credential this atom supersedes: `ipfs://bafkrei…` (its credential ID). */
+  replaces?: string;
   extra?: Record<string, string>;
 }
 
 /** An atom as accepted on input: `value` may also be a number. */
 export type TrustAtomInput = Omit<TrustAtom, "value"> & { value?: string | number };
 
-/** A Trust Atom as a W3C Verifiable Credential 2.0, optionally signed. */
+/** A Trust Atom as a W3C Verifiable Credential 2.0 (Trust Graph v1 profile), optionally signed. */
 export interface Credential {
-  "@context": string[];
-  type: string[];
+  "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"];
+  type: ["VerifiableCredential", "TrustAtomCredential"];
   issuer: string;
+  /** Required once signed. */
   validFrom?: string;
   credentialSubject: {
     id: string;
     content?: string;
     value?: string;
     extra?: Record<string, string>;
+    replaces?: string;
   };
-  proof?: {
-    type: "DataIntegrityProof";
-    cryptosuite: "eddsa-jcs-2022";
-    created: string;
-    verificationMethod: string;
-    proofPurpose: "assertionMethod";
-    "@context"?: string[];
-    proofValue: string;
-  };
+  name?: string;
+  description?: string;
+  credentialSchema?: CredentialReference | CredentialReference[];
+  relatedResource?: CredentialReference | CredentialReference[];
+  proof?: DataIntegrityProof | DataIntegrityProof[];
+}
+
+export interface DataIntegrityProof {
+  type: "DataIntegrityProof";
+  cryptosuite: "eddsa-jcs-2022" | string;
+  created?: string;
+  /** `did:key:z6Mk…#z6Mk…` */
+  verificationMethod: string;
+  proofPurpose: "assertionMethod";
+  "@context"?: string[];
+  proofValue: string;
+}
+
+/** `credentialSchema` or `relatedResource` entries. */
+export interface CredentialReference {
+  id: string;
+  type?: string;
+  digestSRI?: string;
+  digestMultibase?: string;
+  mediaType?: string;
 }
 
 export interface KeyInfo {
@@ -51,7 +73,10 @@ export interface KeyInfo {
 
 export interface Verification {
   valid: boolean;
+  /** The atom ID (`bafkrei…`). */
   id?: string;
+  /** The credential ID (`bafkrei…`). */
+  credentialId?: string;
   issuer?: string;
   atom?: TrustAtom;
   error?: string;
@@ -66,8 +91,35 @@ export interface LensOptions {
   topic?: string;
   /** Ignore unsigned atoms. */
   signedOnly?: boolean;
-  /** Return at most this many entries. */
+  /** Return at most this many entries (after the value filters). */
   limit?: number;
+  /** Only return entries scoring at least this much, -1..=1. */
+  minValue?: number;
+  /** Only return entries scoring at most this much, -1..=1. */
+  maxValue?: number;
+  /** Fill in `via` on every entry: the ratings and paths behind its score. */
+  explain?: boolean;
+}
+
+/** One step along a path of trust. */
+export interface Hop {
+  from: string;
+  to: string;
+  /** The rating, -1..=1. */
+  value: number;
+  /** Trust left after this hop (on the last hop: how much the rating counts). */
+  weight: number;
+}
+
+/** One rating combined into a lens entry's score, and how trust reached its rater. */
+export interface Via {
+  rater: string;
+  /** The rater's rating of the target, -1..=1. */
+  value: number;
+  /** How much this rating counted (1 for the root's own rating). */
+  weight: number;
+  /** Strongest path from the root to the target through `rater`; the last hop is the rating. */
+  path: Hop[];
 }
 
 export interface LensEntry {
@@ -78,10 +130,132 @@ export interface LensEntry {
   confidence: number;
   hops: number;
   raters: number;
+  /** Present only with `explain: true`; most influential first. */
+  via?: Via[];
+}
+
+/** Graph formats for `renderLens`. */
+export type GraphFormat = "dot" | "mermaid";
+
+/** A feed's signed index (`index.json`): a v1 `TrustFeedCredential`. See doc/feeds.md. */
+export interface FeedIndex {
+  "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"];
+  type: ["VerifiableCredential", "TrustFeedCredential"];
+  /** The owner's DID: it signs the index and issued every atom. */
+  issuer: string;
+  /** When the feed was published, RFC 3339. */
+  validFrom: string;
+  credentialSubject: {
+    /** The owner again: a feed is its owner's statement about itself. */
+    id: string;
+    /** The number of atoms in `atoms.ndjson`. */
+    atomCount: number;
+    /** CIDv1 (`bafkrei…`) of the exact bytes of `atoms.ndjson`. */
+    atomsDigest: string;
+  };
+  proof: DataIntegrityProof;
+}
+
+/** A feed's two files: `index.json` (parsed) and `atoms.ndjson` (text). */
+export interface Feed {
+  index: FeedIndex;
+  atoms: string;
+}
+
+export interface FeedVerification {
+  valid: boolean;
+  owner?: string;
+  updated?: string;
+  /** Content IDs, in file order. */
+  ids?: string[];
+  /** The verified atoms, in file order. */
+  atoms?: TrustAtom[];
+  error?: string;
+}
+
+/** A DID document (DID 1.1 / Controlled Identifiers 1.0). */
+export interface DidDocument {
+  "@context"?: string | (string | Record<string, unknown>)[];
+  id: string;
+  alsoKnownAs?: string[];
+  verificationMethod?: { id: string; type: string; controller?: string; publicKeyMultibase?: string }[];
+  authentication?: (string | Record<string, unknown>)[];
+  assertionMethod?: (string | Record<string, unknown>)[];
+  service?: Record<string, unknown>[];
+  [property: string]: unknown;
+}
+
+/** A did:webvh log, as fetched: the text of `did.jsonl` (and `did-witness.json`). */
+export interface DidLog {
+  didLog: string;
+  didWitness?: string;
+}
+
+export interface WebvhOptions {
+  /** The text of `did-witness.json`, for DIDs that use witnesses. */
+  didWitness?: string;
+  versionId?: string;
+  versionNumber?: number;
+  /** RFC 3339: the version in force at that time. */
+  versionTime?: string;
+  /** RFC 3339: the current time, to reject entries dated in the future. */
+  now?: string;
+}
+
+export interface DidResolution {
+  didDocument: DidDocument;
+  didDocumentMetadata: {
+    versionId: string;
+    versionNumber: number;
+    versionTime: string;
+    created: string;
+    updated: string;
+    scid: string;
+    portable: boolean;
+    deactivated: boolean;
+    ttl: string;
+    witness?: { threshold: string; witnesses: { id: string }[] };
+    watchers?: string[];
+  };
 }
 
 /** Atoms and/or signed credentials. */
 export type Item = TrustAtomInput | Credential;
+
+/** One IETF reputon (RFC 7071 §3.1): `rater` rates `rated` `rating` (0..=1) for `assertion`. */
+export interface Reputon {
+  /** The atom's source. */
+  rater: string;
+  /** The atom's content, or "trust" when it has none. */
+  assertion: string;
+  /** The atom's target. */
+  rated: string;
+  /** 0..=1: `(value + 1) / 2`. */
+  rating: number;
+  /** 0..=1. Rollups: the lens confidence. */
+  confidence?: number;
+  /** 0..=1. */
+  "normal-rating"?: number;
+  /** Rollups: the number of raters. */
+  "sample-size"?: number;
+  /** Seconds since 1970: the atom's timestamp. */
+  generated?: number;
+  /** Seconds since 1970. */
+  expires?: number;
+  /** The atom's `extra` fields. */
+  "trustgraph-extra"?: Record<string, string>;
+  /** The exact RFC 3339 timestamp, when `generated` can't hold it. */
+  "trustgraph-timestamp"?: string;
+  /** Other applications' extension members. */
+  [extension: string]: unknown;
+}
+
+/** An `application/reputon+json` document (RFC 7071). */
+export interface ReputonResponse {
+  /** "trustgraph" for Trust Graph exports. */
+  application: string;
+  reputons: Reputon[];
+}
 
 export function version(): string;
 /** Generates a new identity from a secure random source. Not deterministic: call it in a client or action, not inside a reactive query. */
@@ -89,15 +263,43 @@ export function generateKeypair(): KeyInfo;
 /** Derives an identity from a 32-byte seed you supply (deterministic). */
 export function keypairFromSeed(seed: Uint8Array): KeyInfo;
 export function parseAtom(input: Item): TrustAtom;
-/** Content ID (`Qm…`). */
+/** Atom ID (`bafkrei…`): the same however the atom is wrapped or signed. */
 export function atomId(input: Item): string;
+/** Credential ID (`bafkrei…`) of the exact credential, proof included. */
+export function credentialId(credential: Credential): string;
+/** Any accepted ID form (`bafkrei…`, legacy `Qm…`, `ipfs://…`) to `bafkrei…`. */
+export function normalizeId(id: string): string;
 /** Canonical JSON (RFC 8785), exactly as hashed. */
 export function canonicalAtom(input: Item): string;
 export function toCredential(atom: TrustAtomInput): Credential;
-/** `created` is RFC 3339, e.g. `new Date().toISOString()`. */
+/** `created` is RFC 3339, e.g. `new Date().toISOString()`. An atom without a timestamp is stamped with `created`. */
 export function signAtom(atom: TrustAtomInput, secretKeyMultibase: string, created: string): Credential;
 export function verify(credential: Credential): Verification;
 /** The Agent Lens: everything `root` can see in `items`, best first. */
 export function lens(items: Item[], root: string, options?: LensOptions | null): LensEntry[];
 /** Rollup atoms (unsigned) for `root`'s lens, timestamped `at` (RFC 3339). */
 export function rollup(items: Item[], root: string, options: LensOptions | null | undefined, at: string): TrustAtom[];
+/** Where a did:web document (`did.json`) or did:webvh log (`did.jsonl`) is published. Fetch it, then use `verifyWith`. */
+export function didDocumentUrl(did: string): string;
+/** The DID document of a `did:key` (one `Multikey`), resolved offline. */
+export function resolveDidKey(did: string): DidDocument;
+/** Verifies a did:webvh log and resolves the DID (latest version unless `options` picks one). */
+export function resolveDidWebvh(did: string, didLog: string, options?: WebvhOptions | null): DidResolution;
+/** Verifies a credential against its issuer's resolved DID: a DID document, or a did:webvh log (checked as of the proof's `created`). */
+export function verifyWith(credential: Credential, resolved: DidDocument | DidLog): Verification;
+/** Atoms, credentials (proofs dropped) or rollups as one IETF reputation response (RFC 7071, `application/reputon+json`). */
+export function toReputons(items: Item[]): ReputonResponse;
+/** The atoms in an IETF reputation response (RFC 7071). */
+export function fromReputons(response: ReputonResponse): TrustAtom[];
+/** Draws `root`'s lens as Graphviz DOT or a Mermaid flowchart. `labels` maps identifiers to display names. */
+export function renderLens(
+  items: Item[],
+  root: string,
+  format: GraphFormat,
+  options?: LensOptions | null,
+  labels?: Record<string, string> | null,
+): string;
+/** Builds a feed from credentials all signed by the key's owner. `updated` is RFC 3339. */
+export function buildFeed(credentials: Credential[], secretKeyMultibase: string, updated: string): Feed;
+/** Verifies a feed: the index's signature, the digest of `atoms` (the exact text of `atoms.ndjson`), and every atom. */
+export function verifyFeed(index: FeedIndex, atoms: string): FeedVerification;

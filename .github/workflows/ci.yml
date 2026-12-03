@@ -46,6 +46,45 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
 
+  deny:
+    name: Licenses & advisories (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check  # deny.toml: licenses, advisories, bans, sources
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # The wasm and node wrappers are tested from JavaScript (jobs below).
+      - run: cargo llvm-cov --workspace --exclude trustgraph-wasm --exclude trustgraph-node --locked --lcov --output-path lcov.info
+      - run: cargo llvm-cov report --html --output-dir coverage
+      - name: Summary
+        run: |
+          {
+            echo '## Coverage'
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage/html/
+
   msrv:
     name: MSRV (1.85)
     runs-on: ubuntu-latest
@@ -80,6 +119,8 @@ jobs:
       - run: scripts/build-wasm-package.sh
       - run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
       - run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/web/trustgraph_wasm.js
+      - name: Interop with @digitalbazaar/vc (eddsa-jcs-2022, JSON-LD safe mode, JSON Schema)
+        run: node tests/js/interop.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
       - name: TypeScript types
         run: pnpm run typecheck
       - name: Benchmark (informational)
@@ -104,6 +145,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build:node
       - run: pnpm run test:node
+      - name: Interop with @digitalbazaar/vc
+        run: node tests/js/interop.mjs crates/trustgraph-node/index.js
       - name: Oldest supported Node (22)
         if: runner.os == 'Linux'
         run: npx -y node@22 tests/js/smoke.mjs crates/trustgraph-node/index.js

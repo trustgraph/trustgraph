@@ -45,6 +45,7 @@ pass everything in:
 | Randomness (key seeds) | 32 random bytes, **or** the opt-in `random` feature (see below) |
 | The current time (signing, rollups) | An RFC 3339 string or `jiff::Timestamp` |
 | Data to score | Atoms and credentials as values: from files (CLI), database rows (servers), IndexedDB (browsers) |
+| Feeds to verify | The text of `index.json` and `atoms.ndjson`, fetched however the host likes (the CLI uses a small blocking HTTPS client) |
 
 Two things follow from this:
 
@@ -77,13 +78,24 @@ between them:
 | `generateKeypair()` | New identity (`did:key`) from a secure random source; the only non-deterministic function |
 | `keypairFromSeed(seed)` | Identity (`did:key`) from a 32-byte seed you supply |
 | `parseAtom(item)` | Validate an atom, or extract it from a credential |
-| `atomId(item)` | Content ID (`Qm…`) |
+| `atomId(item)` | Atom ID (CIDv1, `bafkrei…`) |
+| `credentialId(credential)` | Credential ID: the CID of the exact signed credential |
+| `normalizeId(id)` | Any accepted ID form (`bafkrei…`, legacy `Qm…`, `ipfs://…`) to `bafkrei…` |
 | `canonicalAtom(item)` | Canonical JSON (RFC 8785), exactly as hashed |
 | `toCredential(atom)` | Unsigned W3C Verifiable Credential |
 | `signAtom(atom, secret, created)` | Signed credential (`eddsa-jcs-2022`) |
-| `verify(credential)` | `{valid, id, issuer, atom}` or `{valid: false, error}` |
-| `lens(items, root, options)` | The Agent Lens / Trust Cascade |
+| `verify(credential)` | `{valid, id, credentialId, issuer, atom}` or `{valid: false, error}` (`did:key` issuers) |
+| `didDocumentUrl(did)` | Where a `did:web` document or `did:webvh` log is published (callers fetch it) |
+| `resolveDidKey(did)` | The DID document of a `did:key` (one `Multikey`), resolved offline |
+| `resolveDidWebvh(did, didLog, options)` | Verify a `did:webvh` log and resolve the DID (any version) |
+| `verifyWith(credential, resolved)` | Verify against the issuer's fetched DID document or `{didLog}` ([identity](identity.md)) |
+| `lens(items, root, options)` | The Agent Lens / Trust Cascade. `options.minValue` / `maxValue` filter by score; `explain: true` adds `via`, the ratings and hop-by-hop paths behind each score |
 | `rollup(items, root, options, at)` | Lens results as atoms, ready to sign and share |
+| `toReputons(items)` | Atoms as one IETF reputation response (RFC 7071), see [reputons](formats/reputon.md) |
+| `fromReputons(response)` | The atoms in an IETF reputation response |
+| `renderLens(items, root, format, options, labels)` | The lens drawn as Graphviz DOT (`"dot"`) or a Mermaid flowchart (`"mermaid"`) |
+| `buildFeed(credentials, secret, updated)` | A [feed](feeds.md) (`{index, atoms}`) of your own signed atoms |
+| `verifyFeed(index, atoms)` | `{valid, owner, updated, ids, atoms}` or `{valid: false, error}`, all or nothing |
 
 The CLI calls the same functions for `verify` and `convert`. TypeScript types
 for both npm packages are in [`bindings/trustgraph.d.ts`](../bindings/trustgraph.d.ts).
@@ -96,7 +108,7 @@ the packages are proven to behave identically.
 | Need | Use | Why |
 |---|---|---|
 | Trust scores inside live, reactive queries (e.g. a Convex query, so the UI updates on its own) | **WebAssembly** | Native addons can't run in Convex's default runtime; WebAssembly can, and is deterministic |
-| Browsers, Cloudflare Workers, Deno | **WebAssembly** | Runs anywhere WebAssembly runs; 540 KiB (226 KiB gzipped) |
+| Browsers, Cloudflare Workers, Deno | **WebAssembly** | Runs anywhere WebAssembly runs; 560 KiB (231 KiB gzipped) |
 | Heavy batch work: full-graph recomputes, crawling, mass verification | **Native** in a Node process or Convex Node action, or the **CLI** outside Convex writing results back over HTTP | Faster than WebAssembly (up to 3–4× on verification); more memory headroom |
 | People, scripts and other projects | **CLI** | No JavaScript or Convex involved |
 
@@ -127,7 +139,7 @@ filter, averaged over two runs. CI prints the same benchmark on every run:
 | `lens`, 10,000 atoms | 51 ms | 35 ms |
 | `lens`, 100,000 atoms | 0.54 s | 0.43 s |
 | `verify`, one credential | 0.26 ms | 0.07 ms |
-| Package size | 540 KiB wasm (226 KiB gzipped) | 1.2 MB (Linux x64) |
+| Package size | 560 KiB wasm (231 KiB gzipped) | 1.2 MB (Linux x64) |
 
 Against Convex's limits for queries and mutations (1 s, 64 MiB, 32 MiB
 bundle): graphs up to tens of thousands of atoms fit comfortably. Beyond about
@@ -168,15 +180,17 @@ The native package uses napi-rs's per-platform layout (one small npm package
 per OS/CPU, installed as optional dependencies, chosen by the generated
 `index.js`), the same pattern as `@resvg/resvg-js`. Targets are listed in
 [`crates/trustgraph-node/package.json`](../crates/trustgraph-node/package.json).
-CI builds and tests it on Linux, macOS and Windows.
+CI builds and tests it on Linux, macOS and Windows. Releases build all eight
+targets and publish both npm packages from `.github/workflows/npm.yml`; see
+[releasing](releasing.md).
 
 ## Open items
 
 1. **Publishing.** Convex's `externalPackages` installs from npm at deploy
    time, so `@trustgraph/trustgraph` must be published. Decide whether the
    `@trustgraph` scope is public; if it must be private, first test that Convex
-   can install from a private registry. Then add the napi-rs cross-compile and
-   publish matrix to the release workflow.
+   can install from a private registry. The napi-rs cross-compile and publish
+   matrix is in place ([releasing](releasing.md)); it publishes publicly.
 2. **A real Convex spike.** The numbers above come from Node. Before relying on
    it, deploy a small query that imports `@trustgraph/trustgraph-wasm` and
    runs `lens`, and confirm the bundle size and cold-start time in Convex

@@ -18,6 +18,7 @@ anyhow = "1.0"
 bs58 = "0.5"
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6"
+dialoguer = { version = "0.12", default-features = false }
 directories = "6.0"
 ed25519-dalek = "3.0"
 getrandom = "0.4"
@@ -33,6 +34,8 @@ napi = { version = "3", default-features = false, features = ["napi6", "serde-js
 napi-derive = "3"
 napi-build = "2"
 thiserror = "2.0"
+# Blocking HTTPS for `trust follow` / `trust pull` (rustls, no async runtime).
+ureq = "3.4"
 
 assert_cmd = "2.2"
 hex = "0.4"
@@ -55,6 +58,10 @@ module_name_repetitions = "allow"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The profile that `dist` builds release binaries with (dist-workspace.toml).
+[profile.dist]
+inherits = "release"
 
 # Small, fast-loading WebAssembly: `cargo build --profile wasm --target wasm32-unknown-unknown -p trustgraph-wasm`
 [profile.wasm]

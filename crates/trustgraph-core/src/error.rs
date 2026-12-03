@@ -18,6 +18,10 @@ pub enum Error {
     #[error("invalid trust atom: {0}")]
     InvalidAtom(String),
 
+    /// A content ID (`bafkrei…` or legacy `Qm…`) could not be decoded.
+    #[error("invalid content ID: {0}")]
+    InvalidId(String),
+
     /// A `did:key` (or multibase key) could not be decoded.
     #[error("invalid key: {0}")]
     InvalidKey(String),
@@ -25,6 +29,14 @@ pub enum Error {
     /// A credential is malformed (missing fields, wrong types, ...).
     #[error("invalid credential: {0}")]
     InvalidCredential(String),
+
+    /// A DID, DID document or DID log is malformed or fails verification.
+    #[error("invalid DID: {0}")]
+    InvalidDid(String),
+
+    /// A feed's index or atoms file is malformed.
+    #[error("invalid feed: {0}")]
+    InvalidFeed(String),
 
     /// A credential is well formed but its proof does not verify.
     #[error("verification failed: {0}")]
@@ -34,6 +46,10 @@ pub enum Error {
     #[cfg(feature = "random")]
     #[error("random number generator failed: {0}")]
     Random(String),
+
+    /// A reputon (RFC 7071) is malformed or can't be converted.
+    #[error("invalid reputon: {0}")]
+    InvalidReputon(String),
 
     /// An argument to an API call was out of range or malformed.
     #[error("invalid input: {0}")]

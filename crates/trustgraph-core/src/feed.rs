@@ -1,0 +1,497 @@
+//! Feeds: one agent's signed atoms, published as static files.
+//!
+//! A feed is a directory with two files (see `doc/feeds.md`):
+//!
+//! - [`ATOMS_FILE`] (`atoms.ndjson`): signed Trust Atom credentials, one per
+//!   line, all issued by the feed's owner.
+//! - [`INDEX_FILE`] (`index.json`): a signed **feed credential** naming the
+//!   owner, when the feed was published, the number of atoms and the content
+//!   ID of `atoms.ndjson`.
+//!
+//! Any static host can serve a feed. Integrity comes from the signatures, not
+//! from the transport: [`verify`] checks the index's proof, that the digest
+//! matches the atoms byte for byte, and every atom's own proof.
+//!
+//! # The v1 feed credential
+//!
+//! The index is a W3C VC 2.0 credential in the same strict profile as Trust
+//! Atom credentials (see [`credential`]), and is signed and verified by the
+//! same code:
+//!
+//! - `@context` is exactly `["https://www.w3.org/ns/credentials/v2",
+//!   "https://trustgraph.net/ns/v1"]`.
+//! - `type` is `["VerifiableCredential", "TrustFeedCredential"]`.
+//! - `issuer` is the owner's DID, and `validFrom` is when the feed was
+//!   published (both required).
+//! - `credentialSubject` is exactly `{id, atomCount, atomsDigest}`: `id` is
+//!   the owner again (the feed is the owner's statement about itself),
+//!   `atomCount` the number of atoms, and `atomsDigest` the CIDv1
+//!   (`bafkrei…`) of the exact bytes of `atoms.ndjson`. A legacy `Qm…`
+//!   digest is accepted on input.
+//! - No other properties, and one `eddsa-jcs-2022` proof whose
+//!   `verificationMethod` is the owner's `did:key` Multikey.
+//!
+//! Like the rest of the core, nothing here does I/O: callers fetch and write
+//! the files, and pass in the time.
+
+use std::collections::HashSet;
+
+use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json, json};
+
+use crate::context::TRUST_ATOM_CREDENTIAL_CONTEXT;
+use crate::credential::{CREDENTIALS_V2_CONTEXT, TRUSTGRAPH_CONTEXT, VERIFIABLE_CREDENTIAL};
+use crate::{ContentId, Did, Error, Keypair, Record, Result, credential};
+
+/// The file holding a feed's signed atoms, one per line.
+pub const ATOMS_FILE: &str = "atoms.ndjson";
+
+/// The file holding a feed's signed index.
+pub const INDEX_FILE: &str = "index.json";
+
+/// Where a domain publishes its feed, relative to the site root:
+/// `https://example.com/.well-known/trust/index.json`.
+pub const WELL_KNOWN_DIR: &str = ".well-known/trust";
+
+/// The credential `type` of a feed index.
+pub const TRUST_FEED_CREDENTIAL: &str = "TrustFeedCredential";
+
+/// The `type` pre-v1 feed indexes used. Recognised only to explain why such
+/// an index is rejected.
+const LEGACY_INDEX_TYPE: &str = "TrustFeedIndex";
+
+/// Top-level properties of a feed credential (all required).
+const INDEX_PROPERTIES: [&str; 6] = ["@context", "type", "issuer", "validFrom", "credentialSubject", "proof"];
+/// Properties of a feed credential's `credentialSubject` (all required).
+const SUBJECT_PROPERTIES: [&str; 3] = ["id", "atomCount", "atomsDigest"];
+
+/// What a feed's index says, without its proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedIndex {
+    /// The feed's owner. It signs the index (`issuer`), and issued every atom.
+    pub owner: Did,
+    /// When the feed was published (`validFrom`), in whole seconds.
+    pub updated: Timestamp,
+    /// The number of atoms (non-blank lines) in [`ATOMS_FILE`].
+    pub atom_count: usize,
+    /// The content ID of the exact bytes of [`ATOMS_FILE`] (see [`digest`]).
+    pub atoms_digest: ContentId,
+}
+
+impl FeedIndex {
+    /// The index as an unsigned feed credential.
+    #[must_use]
+    pub fn to_credential(&self) -> Json {
+        json!({
+            "@context": TRUST_ATOM_CREDENTIAL_CONTEXT,
+            "type": [VERIFIABLE_CREDENTIAL, TRUST_FEED_CREDENTIAL],
+            "issuer": self.owner.as_str(),
+            "validFrom": self.updated.to_string(),
+            "credentialSubject": {
+                "id": self.owner.as_str(),
+                "atomCount": self.atom_count,
+                "atomsDigest": self.atoms_digest.to_string(),
+            },
+        })
+    }
+
+    /// Reads a feed credential, checking that it follows the v1 profile (see
+    /// the [module docs](self)). Does **not** check the proof, but requires
+    /// one to be present; [`verify`] checks it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidFeed`] if the document is not a v1 feed
+    /// credential.
+    pub fn from_credential(index: &Json) -> Result<Self> {
+        let doc = index.as_object().ok_or_else(|| bad(&format!("{INDEX_FILE} must be a JSON object")))?;
+        if doc.get("type").and_then(Json::as_str) == Some(LEGACY_INDEX_TYPE) {
+            return Err(bad(&format!(
+                "this is a pre-v1 feed index (`{LEGACY_INDEX_TYPE}`); its owner needs to publish it again with a \
+                 current `trust publish`"
+            )));
+        }
+        check_properties(doc, &INDEX_PROPERTIES, "the feed credential")?;
+        if doc.get("@context") != Some(&json!(TRUST_ATOM_CREDENTIAL_CONTEXT)) {
+            return Err(bad(&format!(
+                "`@context` must be exactly [\"{CREDENTIALS_V2_CONTEXT}\", \"{TRUSTGRAPH_CONTEXT}\"]"
+            )));
+        }
+        if doc.get("type") != Some(&json!([VERIFIABLE_CREDENTIAL, TRUST_FEED_CREDENTIAL])) {
+            return Err(bad(&format!("`type` must be [\"{VERIFIABLE_CREDENTIAL}\", \"{TRUST_FEED_CREDENTIAL}\"]")));
+        }
+        let owner: Did = doc
+            .get("issuer")
+            .and_then(Json::as_str)
+            .ok_or_else(|| bad("`issuer` must be a DID string"))?
+            .parse()
+            .map_err(|e| bad(&format!("`issuer`: {e}")))?;
+        let updated: Timestamp = doc
+            .get("validFrom")
+            .and_then(Json::as_str)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| bad("`validFrom` must be an RFC 3339 date-time with a time zone"))?;
+
+        let subject = doc
+            .get("credentialSubject")
+            .and_then(Json::as_object)
+            .ok_or_else(|| bad("`credentialSubject` must be a single object"))?;
+        check_properties(subject, &SUBJECT_PROPERTIES, "`credentialSubject`")?;
+        if subject.get("id").and_then(Json::as_str) != Some(owner.as_str()) {
+            return Err(bad("`credentialSubject.id` must be the issuer: a feed is its owner's statement about itself"));
+        }
+        let atom_count = subject
+            .get("atomCount")
+            .and_then(Json::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| bad("`atomCount` must be a non-negative integer"))?;
+        let atoms_digest = subject
+            .get("atomsDigest")
+            .and_then(Json::as_str)
+            .ok_or_else(|| bad("`atomsDigest` must be a string"))?
+            .parse()
+            .map_err(|e| bad(&format!("`atomsDigest`: {e}")))?;
+        Ok(Self { owner, updated, atom_count, atoms_digest })
+    }
+}
+
+/// A feed, ready to write out: [`INDEX_FILE`] and [`ATOMS_FILE`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Feed {
+    /// The signed feed credential.
+    pub index: Json,
+    /// The contents of `atoms.ndjson`.
+    pub atoms: String,
+}
+
+/// A feed that passed [`verify`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifiedFeed {
+    /// The index, without its proof.
+    pub index: FeedIndex,
+    /// The owner's DID.
+    pub owner: Did,
+    /// Every atom, verified, in file order.
+    pub records: Vec<Record>,
+}
+
+/// The digest of an `atoms.ndjson` file, as recorded in the index: the CIDv1
+/// (`bafkrei…`) of its exact bytes.
+#[must_use]
+pub fn digest(atoms: &str) -> ContentId {
+    ContentId::of_bytes(atoms.as_bytes())
+}
+
+/// Builds a feed from signed credentials, all issued by `keypair`, stamped
+/// `updated` (truncated to whole seconds). Duplicates (same atom ID) are
+/// dropped; order is kept.
+///
+/// # Errors
+///
+/// Fails if a credential does not verify, or was issued by anyone else.
+pub fn build(credentials: &[Json], keypair: &Keypair, updated: Timestamp) -> Result<Feed> {
+    let owner = keypair.did();
+    let mut seen = HashSet::new();
+    let mut atoms = String::new();
+    for (n, json) in credentials.iter().enumerate() {
+        let item = |e: Error| Error::InvalidFeed(format!("atom {}: {e}", n + 1));
+        if json.get("proof").is_none() {
+            return Err(item(Error::InvalidCredential("not signed".into())));
+        }
+        let atom = credential::verify_atom(json).map_err(item)?;
+        if atom.source != owner.as_str() {
+            return Err(item(Error::InvalidAtom(format!("issued by `{}`, not the feed owner `{owner}`", atom.source))));
+        }
+        if seen.insert(atom.id()?) {
+            atoms.push_str(&serde_json::to_string(json)?);
+            atoms.push('\n');
+        }
+    }
+    let updated = updated
+        .round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
+        .map_err(|e| Error::InvalidFeed(e.to_string()))?;
+    let index = FeedIndex { owner, updated, atom_count: seen.len(), atoms_digest: digest(&atoms) };
+    Ok(Feed { index: sign_index(&index, keypair)?, atoms })
+}
+
+/// Signs a feed index with the owner's key (proof `created` = `updated`).
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidFeed`] if `keypair` is not the index's owner.
+pub fn sign_index(index: &FeedIndex, keypair: &Keypair) -> Result<Json> {
+    if keypair.did() != index.owner {
+        return Err(Error::InvalidFeed(format!("the index belongs to `{}`, not `{}`", index.owner, keypair.did())));
+    }
+    credential::sign(&index.to_credential(), keypair, index.updated)
+}
+
+/// Verifies a feed: the index's profile, proof and owner, the digest of
+/// `atoms` (the exact bytes of `atoms.ndjson`), the count, and every atom's
+/// proof and issuer.
+///
+/// # Errors
+///
+/// Returns [`Error::Verification`] if any signature, the digest or the count
+/// does not match, or an atom was issued by someone other than the owner;
+/// [`Error::InvalidFeed`] if the index or a line is malformed.
+pub fn verify(index: &Json, atoms: &str) -> Result<VerifiedFeed> {
+    let parsed = FeedIndex::from_credential(index)?;
+    let signer = credential::verify(index)?;
+    if parsed.owner != signer {
+        return Err(Error::Verification(format!(
+            "index owner `{}` did not sign it (signed by `{signer}`)",
+            parsed.owner
+        )));
+    }
+    if digest(atoms) != parsed.atoms_digest {
+        return Err(Error::Verification(format!("{ATOMS_FILE} does not match the digest in {INDEX_FILE}")));
+    }
+
+    let mut records = Vec::new();
+    for (n, line) in atoms.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        let at = |e: Error| match e {
+            Error::Verification(msg) => Error::Verification(format!("{ATOMS_FILE} line {}: {msg}", n + 1)),
+            other => bad(&format!("{ATOMS_FILE} line {}: {other}", n + 1)),
+        };
+        let json: Json = serde_json::from_str(line).map_err(|e| at(e.into()))?;
+        if json.get("proof").is_none() {
+            return Err(at(Error::InvalidCredential("not signed".into())));
+        }
+        let record = Record::from_json(json).map_err(at)?;
+        if record.atom.source != signer.as_str() {
+            return Err(at(Error::Verification(format!(
+                "issued by `{}`, not the feed owner `{signer}`",
+                record.atom.source
+            ))));
+        }
+        records.push(record);
+    }
+    if records.len() != parsed.atom_count {
+        return Err(Error::Verification(format!(
+            "{INDEX_FILE} says {} atoms, {ATOMS_FILE} has {}",
+            parsed.atom_count,
+            records.len()
+        )));
+    }
+    Ok(VerifiedFeed { index: parsed, owner: signer, records })
+}
+
+fn bad(msg: &str) -> Error {
+    Error::InvalidFeed(msg.into())
+}
+
+/// Requires exactly the `expected` properties.
+fn check_properties(object: &Map<String, Json>, expected: &[&str], what: &str) -> Result<()> {
+    if let Some(key) = object.keys().find(|k| !expected.contains(&k.as_str())) {
+        return Err(bad(&format!("`{key}` is not allowed in {what} by the Trust Graph v1 profile")));
+    }
+    if let Some(key) = expected.iter().find(|k| !object.contains_key(**k)) {
+        return Err(bad(&format!("{what} is missing `{key}`")));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TrustAtom;
+
+    fn alice() -> Keypair {
+        Keypair::from_seed(&[1; 32])
+    }
+
+    fn signed(key: &Keypair, target: &str) -> Json {
+        let atom = TrustAtom::new(key.did().to_string(), target).with_value("0.5".parse().unwrap());
+        credential::sign_atom(&atom, key, Timestamp::UNIX_EPOCH).unwrap()
+    }
+
+    fn at() -> Timestamp {
+        "2026-01-01T00:00:00Z".parse().unwrap()
+    }
+
+    fn feed() -> Feed {
+        let a = signed(&alice(), "https://a.example");
+        build(&[a.clone(), signed(&alice(), "https://b.example"), a], &alice(), at()).unwrap()
+    }
+
+    /// The index of `feed()`, re-signed by `key` after `edit`.
+    fn resigned(key: &Keypair, edit: impl FnOnce(&mut Json)) -> Json {
+        let mut doc = feed().index;
+        doc.as_object_mut().unwrap().remove("proof");
+        edit(&mut doc);
+        credential::sign(&doc, key, at()).unwrap()
+    }
+
+    #[test]
+    fn build_then_verify() {
+        let feed = feed();
+        assert_eq!(feed.atoms.lines().count(), 2, "duplicates dropped");
+        assert_eq!(feed.index["@context"], json!(TRUST_ATOM_CREDENTIAL_CONTEXT));
+        assert_eq!(feed.index["type"], json!(["VerifiableCredential", "TrustFeedCredential"]));
+        assert_eq!(feed.index["issuer"], alice().did().as_str());
+        assert_eq!(feed.index["validFrom"], "2026-01-01T00:00:00Z");
+        assert_eq!(feed.index["credentialSubject"]["id"], alice().did().as_str());
+        assert_eq!(feed.index["credentialSubject"]["atomCount"], 2);
+        let digest_text = feed.index["credentialSubject"]["atomsDigest"].as_str().unwrap();
+        assert_eq!(digest_text, digest(&feed.atoms).to_string());
+        assert!(digest_text.starts_with("bafkrei"), "{digest_text}");
+        assert_eq!(feed.index["proof"]["cryptosuite"], "eddsa-jcs-2022");
+        assert_eq!(feed.index["proof"]["verificationMethod"], alice().did().verification_method());
+
+        let verified = verify(&feed.index, &feed.atoms).unwrap();
+        assert_eq!(verified.owner, alice().did());
+        assert_eq!(verified.index.updated, at());
+        assert_eq!(verified.records.len(), 2);
+        assert!(verified.records.iter().all(Record::is_signed));
+        assert_eq!(verified.records[1].atom.target, "https://b.example");
+    }
+
+    #[test]
+    fn updated_is_whole_seconds() {
+        let updated: Timestamp = "2026-01-01T00:00:00.75Z".parse().unwrap();
+        let feed = build(&[], &alice(), updated).unwrap();
+        assert_eq!(feed.index["validFrom"], "2026-01-01T00:00:00Z");
+        assert_eq!(feed.index["proof"]["created"], "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn empty_feed_is_valid() {
+        let feed = build(&[], &alice(), at()).unwrap();
+        assert_eq!(feed.atoms, "");
+        assert_eq!(verify(&feed.index, &feed.atoms).unwrap().records.len(), 0);
+    }
+
+    #[test]
+    fn accepts_a_legacy_digest() {
+        let feed = feed();
+        let legacy = digest(&feed.atoms).to_legacy_string();
+        let index = resigned(&alice(), |d| d["credentialSubject"]["atomsDigest"] = json!(legacy));
+        assert_eq!(verify(&index, &feed.atoms).unwrap().index.atoms_digest, digest(&feed.atoms));
+    }
+
+    #[test]
+    fn rejects_pre_v1_indexes() {
+        let feed = feed();
+        let old = credential::sign(
+            &json!({
+                "@context": [TRUSTGRAPH_CONTEXT],
+                "type": "TrustFeedIndex",
+                "owner": alice().did().as_str(),
+                "updated": "2026-01-01T00:00:00Z",
+                "atoms": { "count": 2, "digest": digest(&feed.atoms).to_legacy_string() },
+            }),
+            &alice(),
+            at(),
+        )
+        .unwrap();
+        let err = verify(&old, &feed.atoms).unwrap_err();
+        assert!(matches!(err, Error::InvalidFeed(_)), "{err}");
+        assert!(err.to_string().contains("pre-v1"), "{err}");
+    }
+
+    #[test]
+    fn rejects_indexes_outside_the_v1_profile() {
+        type Edit = Box<dyn Fn(&mut Json)>;
+        let feed = feed();
+        let cases: [(&str, Edit); 10] = [
+            ("validFrom", Box::new(|d| _ = d.as_object_mut().unwrap().remove("validFrom"))),
+            ("validFrom", Box::new(|d| d["validFrom"] = json!("2026-01-01"))),
+            ("@context", Box::new(|d| d["@context"] = json!([TRUSTGRAPH_CONTEXT]))),
+            ("type", Box::new(|d| d["type"] = json!(["VerifiableCredential", "TrustAtomCredential"]))),
+            ("`id`", Box::new(|d| d["id"] = json!("urn:uuid:58172aac-d8ba-11ed-83dd-0b3aef56cc33"))),
+            ("credentialSubject.id", Box::new(|d| d["credentialSubject"]["id"] = json!("https://alice.example"))),
+            ("atomCount", Box::new(|d| d["credentialSubject"]["atomCount"] = json!("2"))),
+            ("atomsDigest", Box::new(|d| d["credentialSubject"]["atomsDigest"] = json!("nope"))),
+            ("`extra`", Box::new(|d| d["credentialSubject"]["extra"] = json!({}))),
+            ("issuer", Box::new(|d| d["issuer"] = json!("https://alice.example"))),
+        ];
+        for (expected, edit) in cases {
+            let index = resigned(&alice(), edit);
+            let err = verify(&index, &feed.atoms).unwrap_err();
+            assert!(matches!(err, Error::InvalidFeed(_)), "{expected}: {err}");
+            assert!(err.to_string().contains(expected), "{expected}: {err}");
+        }
+    }
+
+    #[test]
+    fn build_rejects_other_issuers_and_unsigned_atoms() {
+        let bob = Keypair::from_seed(&[2; 32]);
+        let err = build(&[signed(&bob, "urn:x")], &alice(), at()).unwrap_err();
+        assert!(err.to_string().contains("not the feed owner"), "{err}");
+        let unsigned = credential::to_credential(&TrustAtom::new(alice().did().to_string(), "urn:x")).unwrap();
+        assert!(build(&[unsigned], &alice(), at()).is_err());
+        let mut forged = signed(&alice(), "urn:x");
+        forged["credentialSubject"]["value"] = json!("1");
+        assert!(build(&[forged], &alice(), at()).is_err());
+    }
+
+    #[test]
+    fn rejects_a_tampered_atom_even_with_a_matching_digest() {
+        let feed = feed();
+        let atoms = feed.atoms.replacen("\"0.5\"", "\"1\"", 1);
+        // Re-sign the index over the tampered bytes, so only the atom's own proof can catch it.
+        let mut index = verify(&feed.index, &feed.atoms).unwrap().index;
+        index.atoms_digest = digest(&atoms);
+        let err = verify(&sign_index(&index, &alice()).unwrap(), &atoms).unwrap_err();
+        assert!(matches!(err, Error::Verification(_)), "{err}");
+        assert!(err.to_string().contains("line 1"), "{err}");
+    }
+
+    #[test]
+    fn rejects_digest_mismatch() {
+        let feed = feed();
+        for atoms in [feed.atoms.replacen("\"0.5\"", "\"1\"", 1), format!("{}\n", feed.atoms), String::new()] {
+            let err = verify(&feed.index, &atoms).unwrap_err();
+            assert!(err.to_string().contains("digest"), "{err}");
+        }
+    }
+
+    #[test]
+    fn rejects_tampered_or_foreign_index() {
+        let feed = feed();
+        let mut tampered = feed.index.clone();
+        tampered["credentialSubject"]["atomCount"] = json!(1);
+        assert!(matches!(verify(&tampered, &feed.atoms), Err(Error::Verification(_))));
+
+        // Mallory re-signs Alice's feed under her own name: the atoms aren't hers.
+        let mallory = Keypair::from_seed(&[9; 32]);
+        let mut index = verify(&feed.index, &feed.atoms).unwrap().index;
+        index.owner = mallory.did();
+        let err = verify(&sign_index(&index, &mallory).unwrap(), &feed.atoms).unwrap_err();
+        assert!(err.to_string().contains("not the feed owner"), "{err}");
+
+        // Signed by Mallory, but claiming to be Alice's.
+        let claimed = resigned(&mallory, |d| d["validFrom"] = json!("2030-01-01T00:00:00Z"));
+        assert!(verify(&claimed, &feed.atoms).unwrap_err().to_string().contains("did not sign"));
+        assert!(sign_index(&verify(&feed.index, &feed.atoms).unwrap().index, &mallory).is_err());
+
+        let mut unsigned = feed.index.clone();
+        unsigned.as_object_mut().unwrap().remove("proof");
+        assert!(verify(&unsigned, &feed.atoms).is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_count() {
+        let mut index = verify(&feed().index, &feed().atoms).unwrap().index;
+        index.atom_count = 3;
+        let wrong_count = sign_index(&index, &alice()).unwrap();
+        assert!(verify(&wrong_count, &feed().atoms).unwrap_err().to_string().contains("says 3 atoms"));
+    }
+
+    #[test]
+    fn rejects_bad_lines() {
+        let owner = alice();
+        let index_for = |atoms: &str, count: usize| {
+            let index = FeedIndex { owner: owner.did(), updated: at(), atom_count: count, atoms_digest: digest(atoms) };
+            sign_index(&index, &owner).unwrap()
+        };
+        for atoms in ["{oops\n", "{\"source\":\"urn:a\",\"target\":\"urn:b\"}\n"] {
+            let err = verify(&index_for(atoms, 1), atoms).unwrap_err();
+            assert!(matches!(err, Error::InvalidFeed(_)), "{err}");
+        }
+        let bob = format!("{}\n", signed(&Keypair::from_seed(&[2; 32]), "urn:x"));
+        assert!(verify(&index_for(&bob, 1), &bob).unwrap_err().to_string().contains("not the feed owner"));
+    }
+}
