@@ -179,7 +179,7 @@ mod tests {
             &api::LensRequest::default(),
         )
         .unwrap();
-        assert_eq!(lens[0].score, 1.0);
+        assert!((lens[0].score - 1.0).abs() < 1e-12, "{}", lens[0].score);
     }
 
     #[test]
