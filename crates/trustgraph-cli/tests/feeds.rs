@@ -430,3 +430,79 @@ fn follows_feeds_over_http_with_etags() {
         .failure()
         .stderr(predicate::str::contains("HTTP 404"));
 }
+
+/// Runs `trust ARGS` as `user`, resolving did:web and did:webvh DIDs from
+/// `origin` (the test server) instead of their real domains.
+fn json_via(user: &User, origin: &str, args: &[&str]) -> Vec<Json> {
+    let out = user.cmd().env("TRUST_DID_TEST_ORIGIN", origin).args(args).assert().success().get_output().stdout.clone();
+    String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// `User::rate`, resolving DIDs from `origin`.
+fn rate_via(user: &User, origin: &str, target: &str, value: &str) {
+    let signed = user.run(&["atom", "-t", target, "-c", "sushi", "-v", value, "--sign"]);
+    user.cmd().env("TRUST_DID_TEST_ORIGIN", origin).arg("add").write_stdin(signed).assert().success();
+}
+
+#[test]
+fn follows_a_did_webvh_feed_across_key_rotations() {
+    let (alice, bob) = (User::new(), User::new());
+    let site = tempfile::tempdir().unwrap();
+    // The site serves both the feed and the did:webvh log, as on GitHub Pages.
+    let server = Server::serve(site.path().to_path_buf());
+    let log = site.path().join(".well-known/did.jsonl");
+    let log = log.to_str().unwrap();
+    let created = &alice.json_lines(&["did", "webvh", "create", "--domain", "alice.example", "-o", log])[0];
+    let did = created["did"].as_str().unwrap().to_owned();
+    rate_via(&alice, &server.url, "https://sushi.example", "0.9");
+    let report = alice.publish(site.path(), &["--well-known"]);
+    assert_eq!(report["owner"], did.as_str(), "the feed is the did:webvh's, not the key's");
+    let index: Json =
+        serde_json::from_str(&fs::read_to_string(site.path().join(".well-known/trust/index.json")).unwrap()).unwrap();
+    assert_eq!(index["proof"]["verificationMethod"], format!("{did}#key-1"));
+    server.take();
+
+    // Bob resolves the owner's did:webvh from the same site, and verifies everything against it.
+    let followed = &json_via(&bob, &server.url, &["follow", &server.url])[0];
+    assert_eq!((followed["owner"].clone(), followed["added"].clone()), (json!(did), json!(1)));
+    assert!(server.take().iter().any(|s| s.path == "/.well-known/did.jsonl"));
+
+    // Alice rotates her key: her old atom stays valid, the new one is signed by the new key,
+    // and Bob's cached copy of her log is refreshed when the new index doesn't verify against it.
+    thread::sleep(std::time::Duration::from_millis(1100)); // log entries and `updated` have one-second resolution
+    alice.run(&["did", "webvh", "rotate", "-o", log]);
+    rate_via(&alice, &server.url, "https://ramen.example", "0.5");
+    let report = alice.publish(site.path(), &["--well-known"]);
+    assert_eq!((report["owner"].clone(), report["count"].clone()), (json!(did), json!(2)));
+    server.take();
+    let pulled = &json_via(&bob, &server.url, &["pull"])[0];
+    assert_eq!((pulled["owner"].clone(), pulled["added"].clone()), (json!(did), json!(1)));
+    let refetched = server.take().iter().filter(|s| s.path == "/.well-known/did.jsonl").count();
+    assert_eq!(refetched, 1, "the cached log is still fresh, so it is fetched again once, on the failed signature");
+    assert_eq!(bob.json_lines(&["following"])[0]["owner"], did.as_str(), "a rotation keeps the pinned owner");
+    assert_eq!(bob.targets().len(), 2);
+
+    // Contacts name did:webvh DIDs like any other: Bob trusts @alice, so her ratings count.
+    bob.run(&["contact", "add", "alice", &did]);
+    bob.rate("@alice", "1");
+    let lens = bob.json_lines(&["lens", "--topic", "sushi"]);
+    assert!(lens.iter().any(|e| e["target"] == "https://ramen.example"), "{lens:?}");
+    assert_eq!(bob.json_lines(&["lens", "@alice", "--topic", "sushi"]).len(), 2);
+
+    // Offline, web feeds are not fetched; a local copy verifies from the cached log.
+    bob.cmd().args(["--offline", "pull"]).assert().code(1).stderr(predicate::str::contains("offline"));
+    let carol = User::new();
+    carol.cmd().args(["--offline", "pull", site.path().to_str().unwrap()]).assert().failure();
+    assert_eq!(bob.json_lines(&["--offline", "pull", site.path().to_str().unwrap()])[0]["atoms"], 2);
+
+    // A tampered log is refused, and nothing is stored.
+    let dave = User::new();
+    fs::write(log, fs::read_to_string(log).unwrap().replace("Multikey", "MultiKey")).unwrap();
+    dave.cmd()
+        .env("TRUST_DID_TEST_ORIGIN", &server.url)
+        .args(["follow", &server.url])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(did.as_str()));
+    assert_eq!(dave.run(&["query"]), "");
+}

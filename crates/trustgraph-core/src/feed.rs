@@ -29,7 +29,19 @@
 //!   (`bafkrei…`) of the exact bytes of `atoms.ndjson`. A legacy `Qm…`
 //!   digest is accepted on input.
 //! - No other properties, and one `eddsa-jcs-2022` proof whose
-//!   `verificationMethod` is the owner's `did:key` Multikey.
+//!   `verificationMethod` is one of the owner's keys: its `did:key`
+//!   Multikey, or an `assertionMethod` of its `did:web` / `did:webvh`
+//!   document.
+//!
+//! # Owners
+//!
+//! The owner can be any DID Trust Graph resolves. A `did:key` feed needs no
+//! resolution ([`build`], [`verify`]). For a `did:web` or `did:webvh` owner,
+//! the caller resolves the [`owner`] and passes it in ([`build_as`],
+//! [`verify_with`]). Every signature (the index's and each atom's) is
+//! checked against the owner's DID document as it was when it was made, so
+//! a `did:webvh` key rotation does not invalidate a feed's older atoms, and
+//! the owner (the DID) stays the same.
 //!
 //! Like the rest of the core, nothing here does I/O: callers fetch and write
 //! the files, and pass in the time.
@@ -42,7 +54,8 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::context::TRUST_ATOM_CREDENTIAL_CONTEXT;
 use crate::credential::{CREDENTIALS_V2_CONTEXT, TRUSTGRAPH_CONTEXT, VERIFIABLE_CREDENTIAL};
-use crate::{ContentId, Did, Error, Keypair, Record, Result, credential};
+use crate::did::{self, Method, Resolved};
+use crate::{ContentId, Did, Error, Keypair, Record, Result, TrustAtom, credential};
 
 /// The file holding a feed's signed atoms, one per line.
 pub const ATOMS_FILE: &str = "atoms.ndjson";
@@ -69,8 +82,9 @@ const SUBJECT_PROPERTIES: [&str; 3] = ["id", "atomCount", "atomsDigest"];
 /// What a feed's index says, without its proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedIndex {
-    /// The feed's owner. It signs the index (`issuer`), and issued every atom.
-    pub owner: Did,
+    /// The feed's owner, a DID of any method. It signs the index (`issuer`),
+    /// and issued every atom.
+    pub owner: String,
     /// When the feed was published (`validFrom`), in whole seconds.
     pub updated: Timestamp,
     /// The number of atoms (non-blank lines) in [`ATOMS_FILE`].
@@ -86,10 +100,10 @@ impl FeedIndex {
         json!({
             "@context": TRUST_ATOM_CREDENTIAL_CONTEXT,
             "type": [VERIFIABLE_CREDENTIAL, TRUST_FEED_CREDENTIAL],
-            "issuer": self.owner.as_str(),
+            "issuer": self.owner,
             "validFrom": self.updated.to_string(),
             "credentialSubject": {
-                "id": self.owner.as_str(),
+                "id": self.owner,
                 "atomCount": self.atom_count,
                 "atomsDigest": self.atoms_digest.to_string(),
             },
@@ -121,12 +135,16 @@ impl FeedIndex {
         if doc.get("type") != Some(&json!([VERIFIABLE_CREDENTIAL, TRUST_FEED_CREDENTIAL])) {
             return Err(bad(&format!("`type` must be [\"{VERIFIABLE_CREDENTIAL}\", \"{TRUST_FEED_CREDENTIAL}\"]")));
         }
-        let owner: Did = doc
-            .get("issuer")
-            .and_then(Json::as_str)
-            .ok_or_else(|| bad("`issuer` must be a DID string"))?
-            .parse()
-            .map_err(|e| bad(&format!("`issuer`: {e}")))?;
+        let owner = doc.get("issuer").and_then(Json::as_str).ok_or_else(|| bad("`issuer` must be a DID string"))?;
+        match Method::of(owner).map_err(|e| bad(&format!("`issuer`: {e}")))? {
+            Method::Key => _ = owner.parse::<Did>().map_err(|e| bad(&format!("`issuer`: {e}")))?,
+            Method::Web | Method::WebVh => {}
+            _ => return Err(bad(&format!("`issuer`: `{owner}` is not a did:key, did:web or did:webvh"))),
+        }
+        if !did::split_did_url(owner).1.is_empty() {
+            return Err(bad(&format!("`issuer`: `{owner}` is a DID URL, not a DID")));
+        }
+        let owner = owner.to_owned();
         let updated: Timestamp = doc
             .get("validFrom")
             .and_then(Json::as_str)
@@ -165,13 +183,13 @@ pub struct Feed {
     pub atoms: String,
 }
 
-/// A feed that passed [`verify`].
+/// A feed that passed [`verify`] or [`verify_with`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerifiedFeed {
     /// The index, without its proof.
     pub index: FeedIndex,
-    /// The owner's DID.
-    pub owner: Did,
+    /// The owner's DID (any method).
+    pub owner: String,
     /// Every atom, verified, in file order.
     pub records: Vec<Record>,
 }
@@ -183,26 +201,35 @@ pub fn digest(atoms: &str) -> ContentId {
     ContentId::of_bytes(atoms.as_bytes())
 }
 
-/// Builds a feed from signed credentials, all issued by `keypair`, stamped
-/// `updated` (truncated to whole seconds). Duplicates (same atom ID) are
-/// dropped; order is kept.
+/// Builds a feed from signed credentials, all issued by `keypair`'s
+/// `did:key`, stamped `updated` (truncated to whole seconds). Duplicates
+/// (same atom ID) are dropped; order is kept. For a `did:web` or `did:webvh`
+/// owner, use [`build_as`].
 ///
 /// # Errors
 ///
 /// Fails if a credential does not verify, or was issued by anyone else.
 pub fn build(credentials: &[Json], keypair: &Keypair, updated: Timestamp) -> Result<Feed> {
-    let owner = keypair.did();
+    build_as(credentials, keypair, &Resolved::did_key(&keypair.did()), updated)
+}
+
+/// Builds a feed owned by any DID: `owner` is the owner's resolved DID, and
+/// `keypair` one of its `assertionMethod` keys at `updated`, which signs the
+/// index. Every credential must be issued by the owner and verify against
+/// the owner's DID as it was when it was signed (so, for `did:webvh`, atoms
+/// signed before a key rotation can still be published). Otherwise as
+/// [`build`].
+///
+/// # Errors
+///
+/// Fails if a credential does not verify or was issued by anyone else, or
+/// `keypair` is not a signing key of the owner at `updated`.
+pub fn build_as(credentials: &[Json], keypair: &Keypair, owner: &Resolved, updated: Timestamp) -> Result<Feed> {
     let mut seen = HashSet::new();
     let mut atoms = String::new();
     for (n, json) in credentials.iter().enumerate() {
         let item = |e: Error| Error::InvalidFeed(format!("atom {}: {e}", n + 1));
-        if json.get("proof").is_none() {
-            return Err(item(Error::InvalidCredential("not signed".into())));
-        }
-        let atom = credential::verify_atom(json).map_err(item)?;
-        if atom.source != owner.as_str() {
-            return Err(item(Error::InvalidAtom(format!("issued by `{}`, not the feed owner `{owner}`", atom.source))));
-        }
+        let atom = verify_atom(json, owner).map_err(item)?;
         if seen.insert(atom.id()?) {
             atoms.push_str(&serde_json::to_string(json)?);
             atoms.push('\n');
@@ -211,40 +238,90 @@ pub fn build(credentials: &[Json], keypair: &Keypair, updated: Timestamp) -> Res
     let updated = updated
         .round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
         .map_err(|e| Error::InvalidFeed(e.to_string()))?;
-    let index = FeedIndex { owner, updated, atom_count: seen.len(), atoms_digest: digest(&atoms) };
-    Ok(Feed { index: sign_index(&index, keypair)?, atoms })
+    let index =
+        FeedIndex { owner: owner.did().to_owned(), updated, atom_count: seen.len(), atoms_digest: digest(&atoms) };
+    Ok(Feed { index: sign_index_as(&index, keypair, owner)?, atoms })
 }
 
-/// Signs a feed index with the owner's key (proof `created` = `updated`).
+/// Signs a `did:key` owner's feed index with the owner's key (proof
+/// `created` = `updated`).
 ///
 /// # Errors
 ///
 /// Returns [`Error::InvalidFeed`] if `keypair` is not the index's owner.
 pub fn sign_index(index: &FeedIndex, keypair: &Keypair) -> Result<Json> {
-    if keypair.did() != index.owner {
-        return Err(Error::InvalidFeed(format!("the index belongs to `{}`, not `{}`", index.owner, keypair.did())));
-    }
-    credential::sign(&index.to_credential(), keypair, index.updated)
+    sign_index_as(index, keypair, &Resolved::did_key(&keypair.did()))
 }
 
-/// Verifies a feed: the index's profile, proof and owner, the digest of
-/// `atoms` (the exact bytes of `atoms.ndjson`), the count, and every atom's
-/// proof and issuer.
+/// Signs a feed index as its owner, `owner` resolved, with `keypair`: one of
+/// the owner's `assertionMethod` keys when the feed was published (proof
+/// `created` = `updated`).
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidFeed`] if `owner` is not the index's owner, or
+/// [`Error::InvalidKey`] if `keypair` is not one of its keys at `updated`.
+pub fn sign_index_as(index: &FeedIndex, keypair: &Keypair, owner: &Resolved) -> Result<Json> {
+    if owner.did() != index.owner {
+        return Err(Error::InvalidFeed(format!("the index belongs to `{}`, not `{}`", index.owner, owner.did())));
+    }
+    did::sign_as(&index.to_credential(), keypair, &owner.document_at(Some(index.updated))?, index.updated)
+}
+
+/// The DID a feed's index names as its owner (`issuer`), unverified: the DID
+/// to resolve before calling [`verify_with`].
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidFeed`] if the index is not a v1 feed credential.
+pub fn owner(index: &Json) -> Result<String> {
+    Ok(FeedIndex::from_credential(index)?.owner)
+}
+
+/// Verifies a feed owned by a `did:key`: the index's profile, proof and
+/// owner, the digest of `atoms` (the exact bytes of `atoms.ndjson`), the
+/// count, and every atom's proof and issuer. For other owners, resolve the
+/// [`owner`] and use [`verify_with`].
 ///
 /// # Errors
 ///
 /// Returns [`Error::Verification`] if any signature, the digest or the count
 /// does not match, or an atom was issued by someone other than the owner;
-/// [`Error::InvalidFeed`] if the index or a line is malformed.
+/// [`Error::InvalidFeed`] if the index or a line is malformed, or the owner
+/// is not a `did:key`.
 pub fn verify(index: &Json, atoms: &str) -> Result<VerifiedFeed> {
+    let owner = owner(index)?;
+    let Ok(did) = owner.parse::<Did>() else {
+        return Err(Error::InvalidFeed(format!(
+            "the owner `{owner}` is not a did:key: resolve it, and verify the feed against its DID"
+        )));
+    };
+    verify_with(index, atoms, &Resolved::did_key(&did))
+}
+
+/// Verifies a feed against its owner's resolved DID (any method): as
+/// [`verify`], with every signature (the index's, and each atom's) checked
+/// against the owner's DID document as it was when it was made.
+///
+/// # Errors
+///
+/// As [`verify`]; also [`Error::Verification`] if `owner` is not the DID
+/// the index names.
+pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<VerifiedFeed> {
     let parsed = FeedIndex::from_credential(index)?;
-    let signer = credential::verify(index)?;
-    if parsed.owner != signer {
+    if parsed.owner != owner.did() {
         return Err(Error::Verification(format!(
-            "index owner `{}` did not sign it (signed by `{signer}`)",
-            parsed.owner
+            "{INDEX_FILE} is owned by `{}`, but the DID given is `{}`",
+            parsed.owner,
+            owner.did()
         )));
     }
+    owner.document_for(index).and_then(|document| did::verify_with(index, &document)).map_err(|e| match e {
+        Error::Verification(msg) => {
+            Error::Verification(format!("index owner `{}` did not sign it: {msg}", parsed.owner))
+        }
+        other => other,
+    })?;
     if digest(atoms) != parsed.atoms_digest {
         return Err(Error::Verification(format!("{ATOMS_FILE} does not match the digest in {INDEX_FILE}")));
     }
@@ -256,17 +333,8 @@ pub fn verify(index: &Json, atoms: &str) -> Result<VerifiedFeed> {
             other => bad(&format!("{ATOMS_FILE} line {}: {other}", n + 1)),
         };
         let json: Json = serde_json::from_str(line).map_err(|e| at(e.into()))?;
-        if json.get("proof").is_none() {
-            return Err(at(Error::InvalidCredential("not signed".into())));
-        }
-        let record = Record::from_json(json).map_err(at)?;
-        if record.atom.source != signer.as_str() {
-            return Err(at(Error::Verification(format!(
-                "issued by `{}`, not the feed owner `{signer}`",
-                record.atom.source
-            ))));
-        }
-        records.push(record);
+        let atom = verify_atom(&json, owner).map_err(at)?;
+        records.push(Record { id: atom.id().map_err(at)?, atom, credential: Some(json) });
     }
     if records.len() != parsed.atom_count {
         return Err(Error::Verification(format!(
@@ -275,7 +343,21 @@ pub fn verify(index: &Json, atoms: &str) -> Result<VerifiedFeed> {
             records.len()
         )));
     }
-    Ok(VerifiedFeed { index: parsed, owner: signer, records })
+    let owner = parsed.owner.clone();
+    Ok(VerifiedFeed { index: parsed, owner, records })
+}
+
+/// Verifies one signed atom of `owner`'s feed, against the owner's DID as it
+/// was when the atom was signed.
+fn verify_atom(json: &Json, owner: &Resolved) -> Result<TrustAtom> {
+    if json.get("proof").is_none() {
+        return Err(Error::InvalidCredential("not signed".into()));
+    }
+    let atom = credential::from_credential(json)?;
+    if atom.source != owner.did() {
+        return Err(Error::Verification(format!("issued by `{}`, not the feed owner `{}`", atom.source, owner.did())));
+    }
+    did::verify_atom_with(json, &owner.document_for(json)?)
 }
 
 fn bad(msg: &str) -> Error {
@@ -296,7 +378,7 @@ fn check_properties(object: &Map<String, Json>, expected: &[&str], what: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TrustAtom;
+    use crate::did::webvh;
 
     fn alice() -> Keypair {
         Keypair::from_seed(&[1; 32])
@@ -341,7 +423,7 @@ mod tests {
         assert_eq!(feed.index["proof"]["verificationMethod"], alice().did().verification_method());
 
         let verified = verify(&feed.index, &feed.atoms).unwrap();
-        assert_eq!(verified.owner, alice().did());
+        assert_eq!(verified.owner, alice().did().as_str());
         assert_eq!(verified.index.updated, at());
         assert_eq!(verified.records.len(), 2);
         assert!(verified.records.iter().all(Record::is_signed));
@@ -458,7 +540,7 @@ mod tests {
         // Mallory re-signs Alice's feed under her own name: the atoms aren't hers.
         let mallory = Keypair::from_seed(&[9; 32]);
         let mut index = verify(&feed.index, &feed.atoms).unwrap().index;
-        index.owner = mallory.did();
+        index.owner = mallory.did().to_string();
         let err = verify(&sign_index(&index, &mallory).unwrap(), &feed.atoms).unwrap_err();
         assert!(err.to_string().contains("not the feed owner"), "{err}");
 
@@ -484,7 +566,12 @@ mod tests {
     fn rejects_bad_lines() {
         let owner = alice();
         let index_for = |atoms: &str, count: usize| {
-            let index = FeedIndex { owner: owner.did(), updated: at(), atom_count: count, atoms_digest: digest(atoms) };
+            let index = FeedIndex {
+                owner: owner.did().to_string(),
+                updated: at(),
+                atom_count: count,
+                atoms_digest: digest(atoms),
+            };
             sign_index(&index, &owner).unwrap()
         };
         for atoms in ["{oops\n", "{\"source\":\"urn:a\",\"target\":\"urn:b\"}\n"] {
@@ -493,5 +580,56 @@ mod tests {
         }
         let bob = format!("{}\n", signed(&Keypair::from_seed(&[2; 32]), "urn:x"));
         assert!(verify(&index_for(&bob, 1), &bob).unwrap_err().to_string().contains("not the feed owner"));
+    }
+
+    #[test]
+    fn did_webvh_owned_feeds_survive_key_rotation() {
+        let (first, second) = (alice(), Keypair::from_seed(&[5; 32]));
+        let t = |s: &str| s.parse::<Timestamp>().unwrap();
+        let (did, log) =
+            webvh::create_identity("alice.example", &first, &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let v1 = Resolved::Log(webvh::verify_log(&did, &log, None, None).unwrap());
+        let atom = |target: &str| TrustAtom::new(did.clone(), target).with_value("0.5".parse().unwrap());
+        let sign = |target: &str, key: &Keypair, owner: &Resolved, when: &str| {
+            did::sign_atom_as(&atom(target), key, &owner.document_at(None).unwrap(), t(when)).unwrap()
+        };
+        let old = sign("https://a.example", &first, &v1, "2026-01-02T00:00:00Z");
+
+        let log = webvh::rotate_identity(&did, &log, &first, &second, None, t("2026-02-01T00:00:00Z")).unwrap();
+        let owner = Resolved::Log(webvh::verify_log(&did, &log, None, None).unwrap());
+        let new = sign("https://b.example", &second, &owner, "2026-02-02T00:00:00Z");
+
+        // The retired key can no longer sign the index; the current one can, over old and new atoms.
+        assert!(build_as(std::slice::from_ref(&old), &first, &owner, t("2026-03-01T00:00:00Z")).is_err());
+        let feed = build_as(&[old, new], &second, &owner, t("2026-03-01T00:00:00Z")).unwrap();
+        assert_eq!(feed.index["issuer"], did.as_str());
+        assert!(feed.index["proof"]["verificationMethod"].as_str().unwrap().starts_with(&did));
+        assert_eq!(super::owner(&feed.index).unwrap(), did);
+        let verified = verify_with(&feed.index, &feed.atoms, &owner).unwrap();
+        assert_eq!((verified.owner.as_str(), verified.records.len()), (did.as_str(), 2));
+
+        // Not a did:key: `verify` asks for the resolved DID; the wrong DID is refused.
+        assert!(verify(&feed.index, &feed.atoms).unwrap_err().to_string().contains("resolve it"));
+        let other = Resolved::did_key(&alice().did());
+        assert!(matches!(verify_with(&feed.index, &feed.atoms, &other), Err(Error::Verification(_))));
+        // Before the rotation was published, the index's key was not the owner's yet.
+        let err = verify_with(&feed.index, &feed.atoms, &v1).unwrap_err();
+        assert!(err.to_string().contains("did not sign"), "{err}");
+        // An atom signed with the retired key after the rotation is refused.
+        let late = sign("https://c.example", &first, &v1, "2026-02-15T00:00:00Z");
+        assert!(build_as(&[late], &second, &owner, t("2026-03-01T00:00:00Z")).is_err());
+    }
+
+    #[test]
+    fn did_web_issuers_parse_and_unknown_methods_do_not() {
+        let mut index = feed().index;
+        index["issuer"] = json!("did:web:alice.example");
+        index["credentialSubject"]["id"] = json!("did:web:alice.example");
+        assert_eq!(owner(&index).unwrap(), "did:web:alice.example");
+        for issuer in ["did:plc:abc", "did:web:alice.example#key-1", "did:key:nope"] {
+            index["issuer"] = json!(issuer);
+            index["credentialSubject"]["id"] = json!(issuer);
+            assert!(matches!(owner(&index), Err(Error::InvalidFeed(_))), "{issuer}");
+        }
     }
 }

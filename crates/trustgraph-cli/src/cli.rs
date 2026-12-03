@@ -25,8 +25,8 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub pretty: bool,
 
-    /// Never use the network: resolve did:web and did:webvh issuers from the
-    /// cache only
+    /// Never use the network: resolve did:web and did:webvh DIDs from the
+    /// cache only, and follow or pull local feeds only
     #[arg(long, global = true, env = "TRUST_OFFLINE")]
     pub offline: bool,
 
@@ -286,7 +286,8 @@ pub enum ContactCommand {
         /// Short name, e.g. `bob` (letters, digits, `-` and `_`)
         #[arg(value_parser = parse_key_name)]
         name: String,
-        /// Their identifier: usually a did:key DID, but any identifier works
+        /// Their identifier: a DID (did:key, did:web or did:webvh), or any
+        /// other identifier
         #[arg(value_name = "DID")]
         did: String,
         /// Replace an existing contact with the same name
@@ -427,7 +428,8 @@ pub struct PublishArgs {
     #[arg(long)]
     pub well_known: bool,
 
-    /// Name of the key whose atoms to publish
+    /// Name of the key whose atoms to publish. If the key signs as a
+    /// did:web or did:webvh, the feed is that DID's
     #[arg(long, visible_alias = "as", env = "TRUST_KEY", default_value = "default", value_parser = parse_key_name)]
     pub key: String,
 }

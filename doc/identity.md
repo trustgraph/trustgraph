@@ -132,14 +132,21 @@ the old key then stop verifying, which is why `did:webvh` is preferred.
 
 ## Verifying atoms from did:web and did:webvh issuers
 
-`trust verify` and `trust add` resolve the issuer when it isn't a `did:key`:
+`trust verify`, `trust add`, and `trust follow` / `trust pull` (for a
+feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
+`did:key`:
 
 - They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit.
 - They cache what they fetch in `<trust home>/cache/did/`. A `did:web` is
   kept for an hour; a `did:webvh` for its `ttl` (default an hour). The
   cache is re-verified every time it is read.
+- If a signature does not verify against a cached copy (the signer may have
+  just rotated keys), the DID is fetched again, once per DID per run, and
+  the signature checked again. A copy fetched in the same run is not
+  fetched again.
 - `--offline` (or `TRUST_OFFLINE=1`) never touches the network and uses the
-  cache, however old.
+  cache, however old. `trust follow` and `trust pull` then only read local
+  feeds.
 - To verify offline without ever fetching, load a log you were given:
   `trust did resolve DID --log did.jsonl [--witness did-witness.json]`
   verifies it and caches it.
@@ -163,6 +170,26 @@ const result = credential.issuer.startsWith("did:webvh:")
 tg.resolveDidWebvh(did, text, { versionNumber: 1 }); // {didDocument, didDocumentMetadata}
 tg.resolveDidKey(did);                                // no fetch needed
 ```
+
+## Publishing a feed as a did:web or did:webvh
+
+`trust publish --as NAME` publishes as the DID that key `NAME` signs as:
+once `trust did webvh create --key NAME` has run, the feed's owner (its
+index's `issuer`) is the `did:webvh`, and its index is signed with the
+current `#key-N`. Followers pin that DID, so a key rotation keeps them:
+after `trust did webvh rotate`, republish `did.jsonl` and the feed (atoms
+signed with the old key stay valid). A `did:web` works the same way, but
+rotating its key invalidates what the old key signed. Publish the DID and
+the feed on the same site:
+
+```sh
+trust did webvh create --domain alice.github.io -o site/.well-known/did.jsonl
+trust publish --out site --well-known    # site/.well-known/trust/{index.json,atoms.ndjson}
+# followers: trust follow alice.github.io
+```
+
+In JavaScript, verify such a feed with `verifyFeedWith(index, atoms,
+resolved)`, resolving the index's `issuer` as above.
 
 ## Hosting on GitHub Pages
 

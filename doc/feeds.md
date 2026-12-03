@@ -9,7 +9,13 @@ mirrored or cached anywhere.
 `trust publish` writes a feed, `trust follow` and `trust pull` read them. The
 format and its verification live in
 [`trustgraph_core::feed`](../crates/trustgraph-core/src/feed.rs) (pure, no
-I/O) and are exposed to JavaScript as `buildFeed` and `verifyFeed`.
+I/O) and are exposed to JavaScript as `buildFeed`, `verifyFeed` and
+`verifyFeedWith`.
+
+A feed's owner can be any DID `trust` resolves: a `did:key` (the default),
+or a [`did:web` or `did:webvh`](identity.md#publishing-a-feed-as-a-didweb-or-didwebvh),
+so an organisation can sign its feed with its own domain, and a `did:webvh`
+owner can rotate keys without losing its followers or its older atoms.
 
 The format is part of the [v1 protocol](protocol.md#7-feeds). Indexes
 written before v1 (`"type": "TrustFeedIndex"`, with `owner`, `updated` and
@@ -91,12 +97,12 @@ code. This one is the golden vector
 |---|---|
 | `@context` | Exactly `["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"]`, as for atoms. The v1 context defines `TrustFeedCredential`, `atomCount` and `atomsDigest`, so JSON-LD tools find no undefined terms |
 | `type` | Exactly `["VerifiableCredential", "TrustFeedCredential"]` |
-| `issuer` | The owner: the DID that signs the index and issued every atom |
+| `issuer` | The owner: the DID (`did:key`, `did:web` or `did:webvh`) that signs the index and issued every atom |
 | `validFrom` | When the feed was published (RFC 3339, whole seconds). Passed in by the publisher; the core never reads a clock |
 | `credentialSubject.id` | The owner again: a feed is its owner's statement about itself |
 | `credentialSubject.atomCount` | Number of non-blank lines in `atoms.ndjson` |
 | `credentialSubject.atomsDigest` | The CIDv1 (`bafkrei…`) of the exact bytes of `atoms.ndjson`, like every Trust Graph ID. A legacy `Qm…` digest is accepted when reading |
-| `proof` | An `eddsa-jcs-2022` Data Integrity proof by the owner's `did:key` (a Multikey `verificationMethod`) |
+| `proof` | An `eddsa-jcs-2022` Data Integrity proof by the owner, made with the same code that signs atoms. Its `verificationMethod` is one of the owner's keys: `did:key:z6Mk…#z6Mk…`, or an `assertionMethod` of the owner's DID document such as `did:webvh:Qm…:example.com#key-2` |
 
 Nothing else is allowed. Because the index is an ordinary Verifiable
 Credential, off-the-shelf VC libraries verify it too (CI checks this with
@@ -112,7 +118,10 @@ whole feed, and nothing from it is stored.
 
 1. The index is a v1 feed credential (exact `@context` and `type`, a DID
    `issuer`, a `validFrom`, and nothing else).
-2. Its proof verifies, and was made by the `issuer`.
+2. Its proof verifies, and was made by the `issuer`: with one of the
+   `assertionMethod` keys of the owner's DID document. A `did:key` is its
+   own document; a `did:web` or `did:webvh` owner is resolved first (see
+   below).
 3. The CID of the bytes of `atoms.ndjson` equals `atomsDigest`.
 4. Every line of `atoms.ndjson` is a signed v1 Trust Atom credential whose
    proof verifies and whose issuer is the owner.
@@ -121,6 +130,18 @@ whole feed, and nothing from it is stored.
 The digest check (3) catches any change to the atoms file after the index
 was signed. The per-atom check (4) means even a re-signed index can't vouch
 for a forged or foreign atom.
+
+For a `did:webvh` owner, every signature (the index's and each atom's) is
+checked against the version of the owner's DID document in force when it
+was made (its proof's `created`), exactly as for single atoms. So atoms
+signed before a key rotation stay valid in later feeds, and a key retired
+by a rotation can no longer sign a newer index.
+
+In the core, `feed::verify` (JS `verifyFeed`) handles `did:key` owners with
+no I/O. For other owners, the caller reads `feed::owner(index)`, resolves
+it, and passes the result to `feed::verify_with` (JS
+`verifyFeedWith(index, atoms, resolved)`, where `resolved` is the owner's
+DID document or `{didLog, didWitness?}`, as for `verifyWith`).
 
 ## Following feeds with `trust`
 
@@ -159,7 +180,16 @@ directory (`trust info` shows where):
   the same digest written `bafkrei…`.
 - **Owner pinning.** The owner's DID is recorded on the first pull. A later
   index signed by anyone else is rejected (unfollow and follow again to
-  accept a new owner).
+  accept a new owner). A different owner is rejected before it is resolved.
+  A `did:webvh` key rotation does not change the DID, so it keeps the pin.
+- **Resolving owners.** A `did:web` or `did:webvh` owner is resolved over
+  HTTPS with the same resolver and on-disk cache as `trust verify` (see
+  [identity](identity.md#verifying-atoms-from-didweb-and-didwebvh-issuers)).
+  If a feed does not verify against a cached copy (for example, the owner
+  has just rotated keys), the DID is fetched again, once per run, and the
+  feed checked again.
+- **`--offline`.** No feed is fetched over the network; local feeds still
+  work, with their owners resolved from the cache only.
 - **No rollbacks.** An index whose `validFrom` is older than the last one
   pulled is rejected, so an old copy of a feed can't be replayed.
 
@@ -175,14 +205,17 @@ trust publish --as work                        # publish another key's atoms (sa
 ```
 
 `trust publish` writes every signed atom in your store whose source is your
-DID. Unsigned atoms are skipped (with a note on stderr). With
+DID: the key's `did:web` or `did:webvh` if it has one (`trust did show`),
+otherwise its `did:key`. The index is signed with the key's current
+`assertionMethod` entry. For a `did:webvh`, publish the DID's log
+(`did.jsonl`) next to the feed, for example both on the same GitHub Pages
+site, and republish the log after `trust did webvh rotate`. Unsigned atoms
+are skipped (with a note on stderr). With
 `--well-known` it also creates an empty `.nojekyll` at the site root, because
 GitHub Pages (Jekyll) does not serve directories that start with a dot.
 
 ## Not yet
 
-- **`did:web`**, so an organisation can sign its feed with its own domain
-  rather than a `did:key`.
 - Incremental feeds (paging or appending for very large feeds), and
   revocation of published atoms.
 - Other transports, such as IPFS. Atom and credential IDs, and

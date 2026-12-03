@@ -95,7 +95,8 @@ between them:
 | `fromReputons(response)` | The atoms in an IETF reputation response |
 | `renderLens(items, root, format, options, labels)` | The lens drawn as Graphviz DOT (`"dot"`) or a Mermaid flowchart (`"mermaid"`) |
 | `buildFeed(credentials, secret, updated)` | A [feed](feeds.md) (`{index, atoms}`) of your own signed atoms |
-| `verifyFeed(index, atoms)` | `{valid, owner, updated, ids, atoms}` or `{valid: false, error}`, all or nothing |
+| `verifyFeed(index, atoms)` | `{valid, owner, updated, ids, atoms}` or `{valid: false, error}`, all or nothing (`did:key` owners) |
+| `verifyFeedWith(index, atoms, resolved)` | The same, for any owner, against its resolved DID document or `{didLog}` |
 | `signVcJwt(atom, secret, created)` / `verifyVcJwt(jwt)` | `application/vc+jwt` (VC-JOSE-COSE), the JOSE alternative to `signAtom` / `verify` |
 | `verifyVcJwtWith(jwt, resolved)` | A `vc+jwt` against its issuer's resolved DID, as `verifyWith` |
 | `toPeerTrust(items)` / `fromPeerTrust(credential)` | CAIP-261 `PeerTrustCredential`s |

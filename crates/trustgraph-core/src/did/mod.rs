@@ -12,7 +12,9 @@
 //! [`web::document_url`]) and passes them in; this module verifies them.
 //! Verification of a signed credential against a resolved document is
 //! [`verify_atom_with`]; signing as a DID other than `did:key` is
-//! [`sign_atom_as`].
+//! [`sign_atom_as`]. [`sign_as`] and [`verify_with`] do the same for any
+//! signed document (such as a feed index), and [`Resolved`] holds what the
+//! caller resolved: one document, or a verified `did:webvh` history.
 //!
 //! Documents follow [DID 1.1](https://www.w3.org/TR/did-1.1/) and
 //! [Controlled Identifiers 1.0](https://www.w3.org/TR/cid-1.0/): keys are
@@ -23,10 +25,11 @@ mod proof;
 pub mod web;
 pub mod webvh;
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-pub use proof::{proof_created, sign_atom_as, verify_atom_with};
+pub use proof::{proof_created, sign_as, sign_atom_as, verify_atom_with, verify_with};
 
 use crate::{Did, Error, PublicKey, Result};
 
@@ -284,6 +287,58 @@ impl DidDocument {
             Relationship::Embedded(m) => self.absolute(&m.id),
         });
         ids.into_iter().find(|id| self.assertion_key(id).is_ok_and(|k| k == *key))
+    }
+}
+
+/// A DID, resolved by the caller: what signatures by that DID are checked
+/// against.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolved {
+    /// `did:key` or `did:web`: one document.
+    Document(Box<DidDocument>),
+    /// `did:webvh`: the whole verified history.
+    Log(webvh::DidLog),
+}
+
+impl Resolved {
+    /// A `did:key`, resolved without any I/O.
+    #[must_use]
+    pub fn did_key(did: &Did) -> Self {
+        Self::Document(Box::new(DidDocument::for_did_key(did)))
+    }
+
+    /// The DID.
+    #[must_use]
+    pub fn did(&self) -> &str {
+        match self {
+            Self::Document(doc) => &doc.id,
+            Self::Log(log) => &log.did,
+        }
+    }
+
+    /// The document in force at `at` (`None`: the latest). Only a
+    /// `did:webvh` has a history; a single document is in force at any time.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a `did:webvh` that did not exist, or was deactivated, at
+    /// that time.
+    pub fn document_at(&self, at: Option<Timestamp>) -> Result<DidDocument> {
+        match self {
+            Self::Document(doc) => Ok((**doc).clone()),
+            Self::Log(log) => log.document_at(at),
+        }
+    }
+
+    /// The document to check `secured`'s proof against: the one in force
+    /// when it was signed (its proof's `created`), so signatures made before
+    /// a `did:webvh` key rotation stay valid.
+    ///
+    /// # Errors
+    ///
+    /// As [`Resolved::document_at`].
+    pub fn document_for(&self, secured: &Json) -> Result<DidDocument> {
+        self.document_at(proof_created(secured))
     }
 }
 

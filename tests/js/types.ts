@@ -43,6 +43,7 @@ const url: string = tg.didDocumentUrl("did:web:example.com");
 const keyDoc: TG.DidDocument = tg.resolveDidKey(me.did);
 const withDoc: TG.Verification = tg.verifyWith(credential, keyDoc);
 const withLog: TG.Verification = tg.verifyWith(credential, { didLog: "" });
+const fedWith: TG.FeedVerification = tg.verifyFeedWith(feed.index, feed.atoms, { didLog: "" });
 const resolution: TG.DidResolution = tg.resolveDidWebvh("did:webvh:Qm:example.com", "", { versionNumber: 1 });
 
 const jwt: TG.VcJwt = tg.signVcJwt(rollups[0]!, me.secretKeyMultibase, new Date().toISOString());
@@ -66,5 +67,5 @@ tg.renderLens([], me.did, "svg");
 
 export {
   atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid,
-  feedOwner, feedDigest, rating, sampleSize, back, jwtValid, jwtWith, level, fromPeer, csv, labels, events, reviews,
+  feedOwner, feedDigest, fedWith, rating, sampleSize, back, jwtValid, jwtWith, level, fromPeer, csv, labels, events, reviews,
 };

@@ -111,10 +111,17 @@ pub fn build_feed(credentials: Vec<Value>, secret_key_multibase: String, updated
     json(&core(api::build_feed(&credentials, &secret_key_multibase, &updated))?)
 }
 
-/// Verifies a feed: `{valid, owner?, updated?, ids?, atoms?, error?}`.
+/// Verifies a feed owned by a did:key: `{valid, owner?, updated?, ids?, atoms?, error?}`.
 #[napi]
 pub fn verify_feed(index: Value, atoms: String) -> Result<Value> {
     json(&api::verify_feed(&index, &atoms))
+}
+
+/// Verifies a feed against its owner's resolved DID (a DID document, or
+/// `{didLog, didWitness?}` for a did:webvh owner).
+#[napi]
+pub fn verify_feed_with(index: Value, atoms: String, resolved: Value) -> Result<Value> {
+    json(&api::verify_feed_with(&index, &atoms, &resolved))
 }
 
 /// The Agent Lens for `root` over `items`, best first.

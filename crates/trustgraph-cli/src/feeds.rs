@@ -147,13 +147,7 @@ pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
             Ok(Fetch::Fetched(Fetched { index, atoms, etag: None }))
         }
         Location::Web(url) => {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .timeout_connect(Some(Duration::from_secs(15)))
-                .timeout_global(Some(Duration::from_secs(300)))
-                .user_agent(concat!("trust/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .into();
+            let agent = crate::http::agent(Duration::from_secs(300), false);
             let etag = cached.and_then(|c| c.etag.as_deref());
             let Some((body, etag)) = get(&agent, url, etag, INDEX_LIMIT)? else {
                 return Ok(Fetch::NotModified);
