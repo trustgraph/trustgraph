@@ -1,0 +1,64 @@
+//! Error type shared by the whole crate.
+
+/// Everything that can go wrong while building, encoding, signing or
+/// verifying Trust Graph data. There are no I/O errors: the core does no I/O.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A trust value was not a number, or was outside `-1..=1`.
+    #[error("invalid trust value `{input}`: {reason}")]
+    InvalidValue {
+        /// The rejected input.
+        input: String,
+        /// Why it was rejected.
+        reason: &'static str,
+    },
+
+    /// A Trust Atom field failed validation.
+    #[error("invalid trust atom: {0}")]
+    InvalidAtom(String),
+
+    /// A content ID (`bafkrei…` or legacy `Qm…`) could not be decoded.
+    #[error("invalid content ID: {0}")]
+    InvalidId(String),
+
+    /// A `did:key` (or multibase key) could not be decoded.
+    #[error("invalid key: {0}")]
+    InvalidKey(String),
+
+    /// A credential is malformed (missing fields, wrong types, ...).
+    #[error("invalid credential: {0}")]
+    InvalidCredential(String),
+
+    /// A DID, DID document or DID log is malformed or fails verification.
+    #[error("invalid DID: {0}")]
+    InvalidDid(String),
+
+    /// A feed's index or atoms file is malformed.
+    #[error("invalid feed: {0}")]
+    InvalidFeed(String),
+
+    /// A credential is well formed but its proof does not verify.
+    #[error("verification failed: {0}")]
+    Verification(String),
+
+    /// No secure random source was available (`random` feature only).
+    #[cfg(feature = "random")]
+    #[error("random number generator failed: {0}")]
+    Random(String),
+
+    /// A reputon (RFC 7071) is malformed or can't be converted.
+    #[error("invalid reputon: {0}")]
+    InvalidReputon(String),
+
+    /// An argument to an API call was out of range or malformed.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    /// JSON (de)serialization failed.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+/// Shorthand for `Result<T, trustgraph_core::Error>`.
+pub type Result<T, E = Error> = std::result::Result<T, E>;

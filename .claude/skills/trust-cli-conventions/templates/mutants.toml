@@ -1,0 +1,29 @@
+# .cargo/mutants.toml: cargo-mutants config for trustgraph-rust-cli.
+#
+# FROZEN for the factory (guard.py lists .cargo/mutants.toml): a human edits
+# this file, never the agent. Written for cargo-mutants 27.x; check option
+# names against `cargo mutants --help` and https://mutants.rs/ when upgrading.
+
+# Run tests with nextest (one process per test, faster on this workspace).
+# Delete this line where cargo-nextest isn't installed, or cargo-mutants fails.
+test_tool = "nextest"
+
+# The bindings are thin wrappers whose behavior is tested from JavaScript
+# (tests/js/smoke.mjs), which cargo-mutants can't run. Mutating them only
+# produces noise. Protocol logic lives in trustgraph-core and stays in scope.
+exclude_globs = [
+  "crates/trustgraph-node/**",
+  "crates/trustgraph-wasm/**",
+]
+
+# Mutants a human has reviewed and accepted as equivalent (no observable
+# behavior change). One entry per mutant, as a regex on the mutant's name in
+# mutants.out/missed.txt, with the reason and the PR that argued it. Keep this
+# short: every entry is a place where a real bug could hide.
+exclude_re = [
+  # "replace Output<W>::flush -> Result<\\(\\)> with Ok\\(\\(\\)\\)",  # std flushes stdout at exit; PR #NN
+]
+
+# Signing and property tests are slow in debug builds. Give them room before
+# a mutant counts as a timeout (cargo-mutants scales from the baseline run).
+timeout_multiplier = 3.0

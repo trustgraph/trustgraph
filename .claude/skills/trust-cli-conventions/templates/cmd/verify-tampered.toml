@@ -1,0 +1,9 @@
+# A .toml case: exact control over stdin, stdout and stderr as separate files
+# (verify-tampered.stdin / .stdout / .stderr). Use it when stream separation
+# matters; .md cases merge stdout and stderr.
+#
+# verify-tampered.stdin is friend.json with "value":"0.9" changed to "1".
+# `trust verify` must say so on stdout and exit 1.
+bin.name = "trust"
+args = ["verify"]
+status.code = 1

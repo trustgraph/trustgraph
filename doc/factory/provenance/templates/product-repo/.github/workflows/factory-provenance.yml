@@ -1,0 +1,40 @@
+name: Factory provenance
+
+# Copy into a product repo's .github/workflows/. When a human merges a
+# factory PR (label `ai-generated`), the factory's reusable workflow signs a
+# Trust Atom + agent-run statement about it and comments on the PR.
+#
+# Before use, replace:
+#   FACTORY_SHA  the factory commit you pin (both places; same sha as in
+#                .claude/settings.json). Bump it in a reviewed PR.
+#   FACTORY_DID  the factory's public did:key (docs/dogfood-trust-graph.md)
+# and add the repo or org secret FACTORY_TRUST_KEY (the factory's
+# secretKeyMultibase). Only the signing job ever sees it.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  provenance:
+    # Merged, labeled, and from a branch in this repo (factory PRs never come
+    # from forks; fork PRs get no secrets anyway).
+    if: >-
+      github.event.pull_request.merged == true &&
+      contains(github.event.pull_request.labels.*.name, 'ai-generated') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: harlantwood/factory/.github/workflows/provenance.yml@FACTORY_SHA
+    with:
+      factory_ref: FACTORY_SHA
+      pr_number: ${{ github.event.pull_request.number }}
+      factory_did: FACTORY_DID
+    secrets:
+      FACTORY_TRUST_KEY: ${{ secrets.FACTORY_TRUST_KEY }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      checks: read
+      statuses: read

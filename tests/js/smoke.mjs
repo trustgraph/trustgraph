@@ -1,0 +1,183 @@
+// Smoke test for the JavaScript bindings. The WebAssembly package and the
+// native addon expose the same API, so this one test runs against all builds:
+//
+//   node tests/js/smoke.mjs crates/trustgraph-node/index.js                        # napi-rs
+//   node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs  # wasm, Node
+//   node tests/js/smoke.mjs target/npm/trustgraph-wasm/web/trustgraph_wasm.js    # wasm, web/Workers
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const path = resolve(process.argv[2]);
+let tg;
+if (path.endsWith(".js") && path.includes("/web/")) {
+  // The web build: initialize from bytes, as a Worker or Convex query would (no fetch).
+  tg = await import(pathToFileURL(path).href);
+  tg.initSync({ module: readFileSync(path.replace(/\.js$/, "_bg.wasm")) });
+} else {
+  tg = createRequire(import.meta.url)(path);
+}
+
+assert.match(tg.version(), /^\d+\.\d+\.\d+/);
+
+const alice = tg.generateKeypair();
+assert.notEqual(tg.generateKeypair().did, alice.did);
+assert.deepEqual(tg.keypairFromSeed(new Uint8Array(32).fill(1)), tg.keypairFromSeed(new Uint8Array(32).fill(1)));
+const bob = tg.keypairFromSeed(randomBytes(32));
+assert.match(alice.did, /^did:key:z6Mk/);
+assert.throws(() => tg.keypairFromSeed(randomBytes(31)), /32 bytes/);
+
+const now = new Date().toISOString();
+const items = [
+  tg.signAtom({ source: alice.did, target: bob.did, content: "sushi", value: 1 }, alice.secretKeyMultibase, now),
+  tg.signAtom({ source: bob.did, target: "https://sushi.example", content: "sushi", value: "0.8" }, bob.secretKeyMultibase, now),
+];
+for (const credential of items) {
+  const result = tg.verify(credential);
+  assert.equal(result.valid, true);
+  assert.match(result.id, /^bafkrei[a-z2-7]{52}$/);
+  assert.equal(result.id, tg.atomId(credential));
+  assert.equal(result.credentialId, tg.credentialId(credential));
+  assert.notEqual(result.credentialId, result.id);
+  assert.equal(credential.validFrom, now.replace(/\.\d+Z$/, "Z"), "signing stamps the atom");
+}
+const forged = structuredClone(items[1]);
+forged.credentialSubject.value = "-1";
+assert.equal(tg.verify(forged).valid, false);
+
+const view = tg.lens(items, alice.did, { topic: "sushi" });
+assert.deepEqual(view.map((e) => e.target), [bob.did, "https://sushi.example"]);
+assert.equal(view[1].score, 0.8);
+assert.equal(view[1].confidence, 0.5);
+assert.deepEqual(tg.lens(items, alice.did), tg.lens(items, alice.did, null));
+assert.throws(() => tg.lens(items, alice.did, { decay: 2 }), /decay/);
+
+assert.deepEqual(tg.lens(items, alice.did, { minValue: 0.9 }).map((e) => e.target), [bob.did]);
+assert.deepEqual(tg.lens(items, alice.did, { maxValue: 0.9 }).map((e) => e.target), ["https://sushi.example"]);
+assert.throws(() => tg.lens(items, alice.did, { minValue: 1, maxValue: 0 }), /minValue/);
+assert.equal(view[1].via, undefined);
+const explained = tg.lens(items, alice.did, { topic: "sushi", explain: true });
+assert.deepEqual(explained[1].via, [
+  {
+    rater: bob.did,
+    value: 0.8,
+    weight: 0.5,
+    path: [
+      { from: alice.did, to: bob.did, value: 1, weight: 1 },
+      { from: bob.did, to: "https://sushi.example", value: 0.8, weight: 0.5 },
+    ],
+  },
+]);
+
+const dot = tg.renderLens(items, alice.did, "dot", { topic: "sushi" }, { [bob.did]: "bob" });
+assert.match(dot, /^digraph lens \{/);
+assert.match(dot, /\[label="sushi: 0\.8"\]/);
+assert.match(dot, /label="bob\\nscore 1"/);
+assert.match(tg.renderLens(items, alice.did, "mermaid"), /flowchart LR/);
+assert.throws(() => tg.renderLens(items, alice.did, "svg"), /format/);
+
+const rollups = tg.rollup(items, alice.did, { topic: "sushi" }, now);
+assert.equal(rollups.length, 2);
+assert.equal(tg.verify(tg.signAtom(rollups[0], alice.secretKeyMultibase, now)).valid, true);
+
+const response = tg.toReputons(rollups);
+assert.equal(response.application, "trustgraph");
+const sushi = response.reputons.find((r) => r.rated === "https://sushi.example");
+assert.deepEqual([sushi.rater, sushi.assertion, sushi.rating, sushi.confidence, sushi["sample-size"]], [alice.did, "sushi", 0.9, 0.5, 1]);
+assert.deepEqual(tg.fromReputons(response), rollups);
+assert.deepEqual(tg.fromReputons(tg.toReputons(items)), items.map((c) => tg.parseAtom(c)));
+assert.throws(() => tg.toReputons([{ source: "urn:a", target: "urn:b" }]), /no value/);
+assert.throws(() => tg.fromReputons({ application: "x" }), /reputons/);
+
+const feed = tg.buildFeed([items[0]], alice.secretKeyMultibase, now);
+assert.deepEqual(feed.index.type, ["VerifiableCredential", "TrustFeedCredential"]);
+assert.equal(feed.index.issuer, alice.did);
+assert.equal(feed.index.validFrom, now.replace(/\.\d+Z$/, "Z"));
+assert.equal(feed.index.credentialSubject.atomCount, 1);
+assert.match(feed.index.credentialSubject.atomsDigest, /^bafkrei[a-z2-7]{52}$/);
+const fed = tg.verifyFeed(feed.index, feed.atoms);
+assert.equal(fed.valid, true);
+assert.equal(fed.owner, alice.did);
+assert.deepEqual(fed.ids, [tg.atomId(items[0])]);
+assert.equal(tg.verifyFeed(feed.index, feed.atoms.replace('"value":"1"', '"value":"-1"')).valid, false);
+assert.match(tg.verifyFeed(feed.index, "").error, /digest/);
+assert.throws(() => tg.buildFeed([items[1]], alice.secretKeyMultibase, now), /feed owner/);
+
+
+// Supersession: the replacing credential withdraws the replaced one from the lens.
+const moved = tg.signAtom(
+  { source: bob.did, target: "https://sushi2.example", content: "sushi", value: "0.8", replaces: `ipfs://${tg.credentialId(items[1])}` },
+  bob.secretKeyMultibase,
+  now,
+);
+assert.deepEqual(tg.lens([items[0], items[1], moved], alice.did, { topic: "sushi" }).map((e) => e.target), [bob.did, "https://sushi2.example"]);
+
+// IDs: legacy `Qm…` and `ipfs://` forms normalize to `bafkrei…`.
+const hello = "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq";
+assert.equal(tg.normalizeId("QmRN6wdp1S2A5EtjW9A3M1vKSBuQQGcgvuhoMUoEz4iiT5"), hello);
+assert.equal(tg.normalizeId(`ipfs://${hello}`), hello);
+assert.throws(() => tg.normalizeId("nope"), /content ID/);
+
+// did:key documents resolve offline, as Controlled Identifiers 1.0 Multikeys.
+const doc = tg.resolveDidKey(alice.did);
+assert.equal(doc.verificationMethod[0].type, "Multikey");
+assert.equal(doc.assertionMethod[0], `${alice.did}#${alice.publicKeyMultibase}`);
+assert.throws(() => tg.resolveDidKey("did:web:example.com"), /did:key/);
+
+// application/vc+jwt (VC-JOSE-COSE): same atom, same atom ID, strict verification.
+const jwt = tg.signVcJwt({ source: alice.did, target: bob.did, content: "sushi", value: 1 }, alice.secretKeyMultibase, now);
+assert.match(jwt, /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/);
+const jwtCheck = tg.verifyVcJwt(jwt);
+assert.equal(jwtCheck.valid, true);
+assert.equal(jwtCheck.id, tg.atomId(items[0]));
+assert.equal(tg.verifyVcJwt(jwt.slice(0, -2) + (jwt.endsWith("AA") ? "BA" : "AA")).valid, false);
+assert.throws(() => tg.signVcJwt({ source: bob.did, target: "urn:x:y" }, alice.secretKeyMultibase, now), /signing key/);
+
+// Other formats, from the current atoms.
+const peer = tg.toPeerTrust(items);
+assert.deepEqual(peer[0].credentialSubject.trustworthiness, [{ scope: "sushi", level: 1 }]);
+assert.deepEqual(tg.fromPeerTrust(peer[1]).map((a) => a.value), ["0.8"]);
+const csv = tg.toIjvCsv(items).trim().split("\n");
+assert.equal(csv[0], "i,j,v");
+assert.deepEqual(csv.slice(1).sort(), [`${alice.did},${bob.did},1`, `${bob.did},https://sushi.example,0.8`].sort());
+assert.equal(tg.toIjvCsv(items, { topic: "pizza", negative: "keep" }), "i,j,v\n");
+assert.deepEqual(tg.toAtprotoLabels(items).map((l) => l.val), ["trusted-sushi", "trusted-sushi"]);
+assert.equal(tg.toNostrLabels(items)[1].kind, 1985);
+assert.equal(tg.toSchemaOrg(items)["@graph"][1].reviewRating.ratingValue, 0.8);
+assert.throws(() => tg.toSchemaOrg([{ source: "urn:x:a", target: "urn:x:b" }]), /no value/);
+
+assert.equal(tg.canonicalAtom({ target: "urn:b", source: "urn:a" }), '{"source":"urn:a","target":"urn:b"}');
+assert.equal(tg.toCredential({ source: "urn:a", target: "urn:b" }).type[1], "TrustAtomCredential");
+assert.throws(() => tg.parseAtom({ source: "urn:a" }), /target/);
+assert.throws(() => tg.parseAtom({ source: "alice", target: "urn:b" }), /absolute URI/);
+
+// DIDs: hosts fetch did:web / did:webvh documents themselves and pass them in.
+assert.equal(tg.didDocumentUrl("did:web:example.com:alice"), "https://example.com/alice/did.json");
+assert.equal(
+  tg.didDocumentUrl("did:webvh:QmPEQVM1JPTyrvEgBcDXwjK4TeyLGSX1PxjgyeAisdWM1p:example.com"),
+  "https://example.com/.well-known/did.jsonl",
+);
+const aliceDoc = tg.resolveDidKey(alice.did);
+assert.equal(aliceDoc.id, alice.did);
+assert.equal(tg.verifyWith(items[0], aliceDoc).valid, true);
+assert.equal(tg.verifyWith(items[0], tg.resolveDidKey(bob.did)).valid, false);
+assert.deepEqual(tg.verifyFeedWith(feed.index, feed.atoms, aliceDoc), fed);
+assert.match(tg.verifyFeedWith(feed.index, feed.atoms, tg.resolveDidKey(bob.did)).error, /owned by/);
+// did:webvh: a log from the DIF test suite (basic-create).
+const webvhLog = readFileSync(new URL("../../crates/trustgraph-core/tests/vectors/didwebvh/basic-create/did.jsonl", import.meta.url), "utf8");
+const webvhDid = "did:webvh:Qmdxt11AjZewCNXX69bpEDobgjySeZ7eFwjf4tgpF6p2Dg:example.com";
+const resolution = tg.resolveDidWebvh(webvhDid, webvhLog);
+assert.equal(resolution.didDocument.id, webvhDid);
+assert.equal(resolution.didDocumentMetadata.versionNumber, 1);
+assert.deepEqual(tg.resolveDidWebvh(webvhDid, webvhLog, null), resolution);
+assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog.replace("Multikey", "MultiKey")), /entry hash/);
+assert.match(tg.verifyWith(items[0], { didLog: webvhLog }).error, /webvh/);
+// vc+jwt verifies against a resolved DID the same way.
+assert.deepEqual(tg.verifyVcJwtWith(jwt, aliceDoc), jwtCheck);
+assert.match(tg.verifyVcJwtWith(jwt, tg.resolveDidKey(bob.did)).error, /issuer/);
+assert.match(tg.verifyVcJwtWith(jwt, { didLog: webvhLog }).error, /webvh/);
+
+console.log(`smoke test passed: ${process.argv[2]}`);
