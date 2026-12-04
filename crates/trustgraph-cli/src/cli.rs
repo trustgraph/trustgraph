@@ -112,7 +112,10 @@ pub enum Command {
     },
 
     /// List the feeds you follow
-    Following,
+    Following {
+        #[command(flatten)]
+        format: ListFormatArg,
+    },
 
     /// Fetch new atoms from the feeds you follow, or from one feed
     Pull {

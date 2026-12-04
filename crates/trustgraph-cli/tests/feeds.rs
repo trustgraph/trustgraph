@@ -204,6 +204,65 @@ fn follow_finds_well_known_feeds_and_supports_no_pull() {
     assert_eq!(carol.run(&["following"]), "");
 }
 
+#[test]
+fn following_table_names_owners_and_contacts_are_not_feeds() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let dir = tempfile::tempdir().unwrap();
+    alice.publish(dir.path(), &[]);
+    bob.run(&["follow", dir.path().to_str().unwrap()]);
+
+    let table = bob.run(&["following", "--format", "table"]);
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 2, "{table}");
+    assert!(lines[0].starts_with("FEED") && lines[0].contains("OWNER") && lines[0].ends_with("PULLED"), "{table}");
+    assert!(!lines[1].contains(&alice.did), "DIDs are shortened: {table}");
+
+    bob.run(&["contact", "add", "alice", &alice.did]);
+    let table = bob.run(&["following", "--format", "table"]);
+    assert!(table.lines().nth(1).unwrap().contains("  @alice  "), "{table}");
+
+    // Contacts name people, not feeds.
+    for cmd in ["follow", "pull"] {
+        bob.cmd().args([cmd, "@alice"]).assert().failure().stderr(predicate::str::contains("contacts name people"));
+    }
+}
+
+#[test]
+fn pulled_feed_atoms_export_as_reputons() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    alice.rate("https://ramen.example", "-0.5");
+    let dir = tempfile::tempdir().unwrap();
+    alice.publish(dir.path(), &[]);
+    bob.rate("https://bob.example", "1");
+    bob.run(&["follow", dir.path().to_str().unwrap()]);
+
+    // Only Alice's pulled atoms, piped from `trust query` into `trust convert`.
+    let pulled = bob.run(&["query", "--source", &alice.did]);
+    assert_eq!(pulled.lines().count(), 2);
+    let out = bob.cmd().args(["convert", "--to", "reputon"]).write_stdin(pulled).assert().success();
+    let response: Json = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(response["application"], "trustgraph");
+    let mut ratings: Vec<(String, f64)> = response["reputons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            assert_eq!((&r["rater"], &r["assertion"]), (&json!(alice.did), &json!("sushi")));
+            (r["rated"].as_str().unwrap().to_owned(), r["rating"].as_f64().unwrap())
+        })
+        .collect();
+    ratings.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(ratings, [("https://ramen.example".to_owned(), 0.25), ("https://sushi.example".to_owned(), 0.95)]);
+
+    // The published feed file converts the same way, proofs dropped.
+    let published = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    let direct = bob.cmd().args(["convert", "--to", "reputon"]).write_stdin(published).assert().success();
+    let direct: Json = serde_json::from_slice(&direct.get_output().stdout).unwrap();
+    assert_eq!(direct["reputons"].as_array().unwrap().len(), 2);
+}
+
 /// Re-signs a feed's index with `key` after changing its atoms, so only
 /// the atoms' own signatures can catch the change.
 fn resign(dir: &Path, key: &Keypair, atoms: &str) {
