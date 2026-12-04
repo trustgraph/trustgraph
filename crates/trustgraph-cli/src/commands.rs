@@ -50,10 +50,10 @@ pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
         Command::Did(cmd) => crate::did::run(&home, cli.offline, cmd, out),
         Command::Contact(cmd) => contact(&home, cmd, out),
         Command::Publish(args) => publish(&home, &args, out),
-        Command::Follow(args) => follow(&home, &args, out),
+        Command::Follow(args) => follow(&home, &Resolver::new(&home, cli.offline)?, &args, out),
         Command::Unfollow { feed } => unfollow(&home, &feed, out),
         Command::Following { format } => following(&home, format.format, out),
-        Command::Pull { feed } => pull(&home, feed.as_deref(), out),
+        Command::Pull { feed } => pull(&home, &Resolver::new(&home, cli.offline)?, feed.as_deref(), out),
         Command::Info => {
             out.json(&json!({
                 "version": env!("CARGO_PKG_VERSION"),
@@ -551,10 +551,10 @@ fn contact<W: Write>(home: &Home, cmd: ContactCommand, out: &mut Output<W>) -> R
 }
 
 fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Result<Outcome> {
-    let keypair = home.load_key(&args.key)?;
-    let did = keypair.did();
+    let signer = Signer::load(home, &args.key)?;
+    let did = signer.did();
     let store = home.open_store()?;
-    let mine = Query { source: Some(did.to_string()), ..Query::default() };
+    let mine = Query { source: Some(did.clone()), ..Query::default() };
     let (mut credentials, mut unsigned) = (Vec::new(), 0);
     for record in store.query(&mine) {
         match &record.credential {
@@ -565,7 +565,7 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     if unsigned > 0 {
         eprintln!("note: skipped {unsigned} unsigned atom(s); `trust sign` them and `trust add` them to publish");
     }
-    let feed = feed::build(&credentials, &keypair, now())?;
+    let feed = feed::build_as(&credentials, &signer.keypair, &signer.owner(), now())?;
 
     let dir = if args.well_known { args.out.join(feed::WELL_KNOWN_DIR) } else { args.out.clone() };
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -601,7 +601,7 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
 
-fn follow<W: Write>(home: &Home, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {
+fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {
     let location = Location::parse(&args.feed)?;
     let path = home.following_path();
     let mut following = Following::load(&path)?;
@@ -613,7 +613,7 @@ fn follow<W: Write>(home: &Home, args: &FollowArgs, out: &mut Output<W>) -> Resu
         out.json(&json!({ "feed": entry.feed, "following": true }))?;
     } else {
         // Only follow feeds that verify.
-        let report = pull_one(&location, &mut entry, &mut home.open_store()?)?;
+        let report = pull_one(resolver, &location, &mut entry, &mut home.open_store()?)?;
         out.json(&report)?;
     }
     following.feeds.push(entry);
@@ -665,19 +665,19 @@ fn following<W: Write>(home: &Home, format: ListFormat, out: &mut Output<W>) -> 
     Ok(Outcome::Success)
 }
 
-fn pull<W: Write>(home: &Home, feed: Option<&str>, out: &mut Output<W>) -> Result<Outcome> {
+fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mut Output<W>) -> Result<Outcome> {
     let path = home.following_path();
     let mut following = Following::load(&path)?;
     let mut store = home.open_store()?;
     if let Some(feed) = feed {
         let location = Location::parse(feed)?;
         let report = if let Some(entry) = following.get_mut(&location.name()) {
-            let report = pull_one(&location, entry, &mut store);
+            let report = pull_one(resolver, &location, entry, &mut store);
             following.save(&path)?;
             report?
         } else {
             // A one-off pull of a feed you don't follow: nothing is remembered.
-            pull_one(&location, &mut Followed { feed: location.name(), ..Followed::default() }, &mut store)?
+            pull_one(resolver, &location, &mut Followed { feed: location.name(), ..Followed::default() }, &mut store)?
         };
         out.json(&report)?;
         return Ok(Outcome::Success);
@@ -685,7 +685,7 @@ fn pull<W: Write>(home: &Home, feed: Option<&str>, out: &mut Output<W>) -> Resul
 
     let mut outcome = Outcome::Success;
     for entry in &mut following.feeds {
-        match Location::parse(&entry.feed).and_then(|location| pull_one(&location, entry, &mut store)) {
+        match Location::parse(&entry.feed).and_then(|location| pull_one(resolver, &location, entry, &mut store)) {
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
@@ -699,8 +699,12 @@ fn pull<W: Write>(home: &Home, feed: Option<&str>, out: &mut Output<W>) -> Resul
 }
 
 /// Fetches one feed, verifies all of it, and adds its atoms to the store.
-/// Updates `entry` only if everything verified.
-fn pull_one(location: &Location, entry: &mut Followed, store: &mut Store) -> Result<Json> {
+/// Updates `entry` only if everything verified. A did:web or did:webvh
+/// owner is resolved (or read from the cache) to check the signatures.
+fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, store: &mut Store) -> Result<Json> {
+    if let (true, Location::Web(url)) = (resolver.offline(), location) {
+        bail!("offline: not fetching {url}");
+    }
     let unchanged = |entry: &Followed| json!({ "feed": entry.feed, "owner": entry.owner, "status": "unchanged", "atoms": 0, "added": 0 });
     let fetched = match feeds::fetch(location, Some(entry))? {
         Fetch::NotModified => return Ok(unchanged(entry)),
@@ -711,11 +715,13 @@ fn pull_one(location: &Location, entry: &mut Followed, store: &mut Store) -> Res
         entry.etag = fetched.etag;
         return Ok(unchanged(entry));
     };
-    let verified = feed::verify(&fetched.index, &atoms)?;
-    let owner = verified.owner.to_string();
+    // Check the pinned owner first, so a changed owner is never resolved.
+    let owner = feed::owner(&fetched.index)?;
     if let Some(pinned) = entry.owner.as_deref().filter(|pinned| *pinned != owner) {
         bail!("feed is now signed by {owner}, but it belonged to {pinned}; unfollow and follow it again to accept");
     }
+    let verified =
+        resolver.with_resolved(&owner, |resolved| Ok(feed::verify_with(&fetched.index, &atoms, resolved)?))?;
     if let Some(last) = entry.updated.filter(|last| verified.index.updated < *last) {
         bail!("feed was updated {}, before the copy already pulled ({last})", verified.index.updated);
     }

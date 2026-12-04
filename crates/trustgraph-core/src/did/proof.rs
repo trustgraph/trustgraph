@@ -4,7 +4,9 @@
 //! [`crate::credential`] signs and verifies with `did:key` alone (the key is
 //! the DID). Here the key comes from the issuer's resolved DID document
 //! instead, so the same credential format works for `did:web` and
-//! `did:webvh` issuers, whose keys can change over time.
+//! `did:webvh` issuers, whose keys can change over time. [`sign_as`] and
+//! [`verify_with`] are the same for any signed document, such as a feed's
+//! index.
 
 use jiff::Timestamp;
 use serde_json::Value as Json;
@@ -30,14 +32,52 @@ pub fn sign_atom_as(atom: &TrustAtom, keypair: &Keypair, document: &DidDocument,
     if atom.source != document.id {
         return Err(Error::InvalidAtom(format!("atom source `{}` is not `{}`", atom.source, document.id)));
     }
-    let method = document.assertion_method_for(&keypair.public()).ok_or_else(|| {
+    credential::sign_atom_with_method(atom, keypair, &assertion_method(keypair, document)?, created)
+}
+
+/// Adds an `eddsa-jcs-2022` proof to any JSON object, made as the DID that
+/// `document` describes with `keypair` (one of its `assertionMethod` keys).
+/// The generic form of [`sign_atom_as`], used for feed indexes; `created` is
+/// truncated to whole seconds.
+///
+/// For a `did:key` document, [`credential::sign`] gives the same result.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidKey`] if `keypair` is not an assertion key of the
+/// document, or [`Error::InvalidCredential`] if `unsigned` is not a JSON
+/// object or already has a proof.
+pub fn sign_as(unsigned: &Json, keypair: &Keypair, document: &DidDocument, created: Timestamp) -> Result<Json> {
+    credential::sign_with_method(unsigned, keypair, &assertion_method(keypair, document)?, created)
+}
+
+/// Verifies the `eddsa-jcs-2022` proof on any JSON object against
+/// `document`, the signer's resolved DID document: the proof's
+/// verification method must be one of its `assertionMethod` keys. Checks
+/// only the proof (the generic form of [`verify_atom_with`], used for feed
+/// indexes); what the document says is the caller's to check.
+///
+/// For `did:webvh`, pass the document in force when the proof was made
+/// ([`Resolved::document_for`](super::Resolved::document_for)).
+///
+/// # Errors
+///
+/// Returns [`Error::Verification`] if the key is not an assertion key of
+/// the document or the signature does not match, and
+/// [`Error::InvalidCredential`] if the proof is malformed.
+pub fn verify_with(secured: &Json, document: &DidDocument) -> Result<()> {
+    credential::verify_with_key(secured, &|method| document.assertion_key(method)).map(drop)
+}
+
+/// The ID of `document`'s assertion method holding `keypair`'s key.
+fn assertion_method(keypair: &Keypair, document: &DidDocument) -> Result<String> {
+    document.assertion_method_for(&keypair.public()).ok_or_else(|| {
         Error::InvalidKey(format!(
             "{} is not an assertionMethod key of `{}`",
             keypair.public().to_multibase(),
             document.id
         ))
-    })?;
-    credential::sign_atom_with_method(atom, keypair, &method, created)
+    })
 }
 
 /// Verifies a signed Trust Atom credential against its issuer's resolved
@@ -140,6 +180,30 @@ mod tests {
         let doc = DidDocument::for_did_key(&alice().did());
         assert_eq!(verify_atom_with(&signed, &doc).unwrap(), credential::verify_atom(&signed).unwrap());
         assert_eq!(sign_atom_as(&atom(alice().did().as_str()), &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap(), signed);
+    }
+
+    #[test]
+    fn signs_and_verifies_any_document() {
+        let doc = web_doc(&alice());
+        let index = json!({ "issuer": doc.id, "note": "any JSON object" });
+        let signed = sign_as(&index, &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(signed["proof"]["verificationMethod"], "did:web:alice.example#key-1");
+        verify_with(&signed, &doc).unwrap();
+        let mut tampered = signed.clone();
+        tampered["note"] = json!("changed");
+        assert!(matches!(verify_with(&tampered, &doc), Err(Error::Verification(_))));
+        assert!(verify_with(&signed, &web_doc(&Keypair::from_seed(&[2; 32]))).is_err(), "rotated key");
+        let mut other = doc.clone();
+        other.id = "did:web:mallory.example".into();
+        assert!(verify_with(&signed, &other).is_err(), "someone else's document");
+        assert!(sign_as(&signed, &alice(), &doc, Timestamp::UNIX_EPOCH).is_err(), "already signed");
+        assert!(sign_as(&index, &Keypair::from_seed(&[9; 32]), &doc, Timestamp::UNIX_EPOCH).is_err());
+
+        // For a did:key, the same bytes as `credential::sign`.
+        let key_doc = DidDocument::for_did_key(&alice().did());
+        let by_key = credential::sign(&index, &alice(), Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(sign_as(&index, &alice(), &key_doc, Timestamp::UNIX_EPOCH).unwrap(), by_key);
+        verify_with(&by_key, &key_doc).unwrap();
     }
 
     #[test]

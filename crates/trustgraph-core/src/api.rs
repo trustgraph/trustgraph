@@ -224,28 +224,44 @@ pub struct FeedVerification {
     pub error: Option<String>,
 }
 
-/// Verifies a feed: `index` is the parsed `index.json`, `atoms` the exact
-/// text of `atoms.ndjson`. Never fails: an invalid feed is reported in the
-/// result, and is all-or-nothing (one bad atom invalidates the feed).
+/// Verifies a feed owned by a `did:key`: `index` is the parsed
+/// `index.json`, `atoms` the exact text of `atoms.ndjson`. Never fails: an
+/// invalid feed is reported in the result, and is all-or-nothing (one bad
+/// atom invalidates the feed). For other owners, use [`verify_feed_with`].
 #[must_use]
 pub fn verify_feed(index: &Json, atoms: &str) -> FeedVerification {
-    match feed::verify(index, atoms) {
-        Ok(verified) => FeedVerification {
-            valid: true,
-            owner: Some(verified.owner.to_string()),
-            updated: Some(verified.index.updated.to_string()),
-            ids: Some(verified.records.iter().map(|r| r.id.to_string()).collect()),
-            atoms: Some(verified.records.into_iter().map(|r| r.atom).collect()),
-            error: None,
-        },
-        Err(err) => FeedVerification {
-            valid: false,
-            owner: None,
-            updated: None,
-            ids: None,
-            atoms: None,
-            error: Some(err.to_string()),
-        },
+    FeedVerification::from_result(feed::verify(index, atoms))
+}
+
+/// Verifies a feed against its owner's DID, resolved by the caller, as
+/// [`verify_with`] does for one credential: `resolved` is the owner's DID
+/// document (`did:web`, or [`resolve_did_key`]), or `{didLog, didWitness?}`
+/// for a `did:webvh` owner. Each signature (the index's and every atom's) is
+/// checked against the owner's keys as they were when it was made, so a
+/// feed stays valid across key rotations. Never fails.
+#[must_use]
+pub fn verify_feed_with(index: &Json, atoms: &str, resolved: &Json) -> FeedVerification {
+    let result = feed::owner(index)
+        .and_then(|owner| resolved_did(resolved, &owner))
+        .and_then(|owner| feed::verify_with(index, atoms, &owner));
+    FeedVerification::from_result(result)
+}
+
+impl FeedVerification {
+    fn from_result(result: Result<feed::VerifiedFeed>) -> Self {
+        match result {
+            Ok(verified) => Self {
+                valid: true,
+                owner: Some(verified.owner),
+                updated: Some(verified.index.updated.to_string()),
+                ids: Some(verified.records.iter().map(|r| r.id.to_string()).collect()),
+                atoms: Some(verified.records.into_iter().map(|r| r.atom).collect()),
+                error: None,
+            },
+            Err(err) => {
+                Self { valid: false, owner: None, updated: None, ids: None, atoms: None, error: Some(err.to_string()) }
+            }
+        }
     }
 }
 
@@ -469,13 +485,21 @@ pub fn verify_with(credential: &Json, resolved: &Json) -> Verification {
 /// The issuer's document from `resolved` (a DID document, or
 /// `{didLog, didWitness?}`), for a `did:webvh` the version in force at `at`.
 fn resolved_document(resolved: &Json, issuer: &str, at: Option<jiff::Timestamp>) -> Result<DidDocument> {
-    let Some(log) = resolved.get("didLog") else { return DidDocument::from_json(resolved) };
+    resolved_did(resolved, issuer)?.document_at(at)
+}
+
+/// `did`, as the caller resolved it: its DID document, or
+/// `{didLog, didWitness?}` for a `did:webvh` (verified here).
+fn resolved_did(resolved: &Json, did: &str) -> Result<dids::Resolved> {
+    let Some(log) = resolved.get("didLog") else {
+        return Ok(dids::Resolved::Document(Box::new(DidDocument::from_json(resolved)?)));
+    };
     let log = log.as_str().ok_or_else(|| Error::InvalidInput("`didLog` must be a string".into()))?;
     let witness = match resolved.get("didWitness") {
         None | Some(Json::Null) => None,
         Some(w) => Some(w.as_str().ok_or_else(|| Error::InvalidInput("`didWitness` must be a string".into()))?),
     };
-    webvh::verify_log(issuer, log, witness, None)?.document_at(at)
+    Ok(dids::Resolved::Log(webvh::verify_log(did, log, witness, None)?))
 }
 
 impl Verification {
@@ -930,6 +954,9 @@ mod tests {
         assert_eq!(result.ids.unwrap()[0], atom_id(items[0].clone()).unwrap());
         assert_eq!(result.atoms.unwrap()[1].target, "https://b.example");
 
+        let doc = resolve_did_key(&alice().did).unwrap();
+        assert_eq!(verify_feed_with(&feed.index, &feed.atoms, &doc), verify_feed(&feed.index, &feed.atoms));
+
         let tampered = verify_feed(&feed.index, &feed.atoms.replace("-0.5", "0.5"));
         assert!(!tampered.valid);
         assert!(tampered.error.unwrap().contains("digest"));
@@ -1002,6 +1029,20 @@ mod tests {
         assert!(!verify_vc_jwt_with(&late_jwt, &resolved).valid);
         assert!(!verify_vc_jwt(&new_jwt).valid, "not a did:key");
         assert!(!verify_vc_jwt_with(&new_jwt, &json!({ "didLog": 5 })).valid);
+
+        // Feeds owned by the did:webvh verify against its log too, across the rotation.
+        let owner = dids::Resolved::Log(webvh::verify_log(&did, &log, None, None).unwrap());
+        let feed = feed::build_as(&[old, new], &k2, &owner, t("2026-02-03T00:00:00Z")).unwrap();
+        let result = verify_feed_with(&feed.index, &feed.atoms, &resolved);
+        assert!(result.valid, "{result:?}");
+        assert_eq!(result.owner.as_deref(), Some(did.as_str()));
+        assert_eq!(result.ids.unwrap().len(), 2);
+        assert!(verify_feed(&feed.index, &feed.atoms).error.unwrap().contains("not a did:key"));
+        let wrong = verify_feed_with(&feed.index, &feed.atoms, &resolve_did_key(&alice().did).unwrap());
+        assert!(!wrong.valid);
+        assert!(!verify_feed_with(&feed.index, &feed.atoms, &json!({ "didLog": 5 })).valid);
+        let tampered = verify_feed_with(&feed.index, &feed.atoms.replace("0.5", "0.6"), &resolved);
+        assert!(tampered.error.unwrap().contains("digest"));
 
         let options = WebvhOptions { version_number: Some(1), ..WebvhOptions::default() };
         let resolution = resolve_did_webvh(&did, &log, &options).unwrap();

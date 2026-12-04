@@ -208,8 +208,9 @@ costs one `304 Not Modified`. It also pins each feed's owner and refuses to
 go back to an older copy. A local directory or `file://` URL works in place
 of a URL, which is handy for testing or for sharing over a synced folder.
 
-Feeds are signed by `did:key` identities today. Signing with a domain
-(`did:web`) is planned.
+To publish as your domain rather than as a `did:key`, give the key a
+`did:webvh` (or `did:web`) identity first; the feed is then that DID's, and
+survives key rotation ([identity](doc/identity.md#publishing-a-feed-as-a-didweb-or-didwebvh)).
 
 ### Other formats
 

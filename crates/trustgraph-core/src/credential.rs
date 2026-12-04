@@ -337,7 +337,7 @@ pub(crate) fn did_key_lookup(method: &str) -> Result<PublicKey> {
 
 /// Verifies the `eddsa-jcs-2022` proof on any JSON object, taking the key
 /// from `key`, and returns the proof's `verificationMethod`.
-fn verify_with_key(secured: &Json, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result<String> {
+pub(crate) fn verify_with_key(secured: &Json, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result<String> {
     let mut doc = secured.as_object().ok_or_else(|| bad("document must be a JSON object"))?.clone();
     let proofs = match doc.remove("proof") {
         Some(Json::Object(proof)) => vec![proof],

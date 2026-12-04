@@ -6,6 +6,7 @@ mod contacts;
 mod did;
 mod feeds;
 mod home;
+mod http;
 mod io;
 mod prompt;
 mod resolver;

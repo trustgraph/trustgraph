@@ -160,8 +160,9 @@ pub fn build_feed(credentials: JsValue, secret_key_multibase: &str, updated: &st
     to_js(&core(api::build_feed(&credentials, secret_key_multibase, updated))?)
 }
 
-/// Verifies a feed: `index` is the parsed `index.json`, `atoms` the exact
-/// text of `atoms.ndjson`. Returns `{valid, owner?, updated?, ids?, atoms?, error?}`.
+/// Verifies a feed owned by a did:key: `index` is the parsed `index.json`,
+/// `atoms` the exact text of `atoms.ndjson`. Returns
+/// `{valid, owner?, updated?, ids?, atoms?, error?}`.
 ///
 /// # Errors
 ///
@@ -169,6 +170,19 @@ pub fn build_feed(credentials: JsValue, secret_key_multibase: &str, updated: &st
 #[wasm_bindgen(js_name = verifyFeed)]
 pub fn verify_feed(index: JsValue, atoms: &str) -> JsResult<JsValue> {
     to_js(&api::verify_feed(&from_js::<Json>(index, "index")?, atoms))
+}
+
+/// Verifies a feed against its owner's DID, resolved by the caller: a DID
+/// document, or `{didLog, didWitness?}` for a did:webvh owner (as for
+/// `verifyWith`). Each signature is checked against the owner's keys as they
+/// were when it was made.
+///
+/// # Errors
+///
+/// Throws only if `index` or `resolved` cannot be read as JSON.
+#[wasm_bindgen(js_name = verifyFeedWith)]
+pub fn verify_feed_with(index: JsValue, atoms: &str, resolved: JsValue) -> JsResult<JsValue> {
+    to_js(&api::verify_feed_with(&from_js::<Json>(index, "index")?, atoms, &from_js::<Json>(resolved, "resolved")?))
 }
 
 /// The Agent Lens: everything `root` can see in `items` (atoms and/or

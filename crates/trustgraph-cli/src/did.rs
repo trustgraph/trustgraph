@@ -13,42 +13,56 @@ use jiff::Timestamp;
 use serde_json::{Value as Json, json};
 use trustgraph_core::did::web::WebDid;
 use trustgraph_core::did::webvh::{self, VersionQuery};
-use trustgraph_core::did::{self, DidDocument};
+use trustgraph_core::did::{self, DidDocument, Resolved};
 use trustgraph_core::{Keypair, TrustAtom, credential, jose};
 
 use crate::cli::{DidCommand, DidWebCommand, DidWebvhCommand, LocationArgs, ResolveArgs};
 use crate::commands::{Outcome, now};
 use crate::home::{Home, Identity};
 use crate::io::Output;
-use crate::resolver::{Resolved, Resolver};
+use crate::resolver::Resolver;
 
 /// A key, and the DID it signs as.
 #[derive(Debug)]
 pub struct Signer {
     pub keypair: Keypair,
-    /// The did:web or did:webvh document, if the key has such an identity.
+    /// The did:web or did:webvh identity, if the key has one.
+    identity: Option<Resolved>,
+    /// Its current document.
     document: Option<DidDocument>,
 }
 
 impl Signer {
     pub fn load(home: &Home, name: &str) -> Result<Self> {
         let keypair = home.load_key(name)?;
-        let document = match home.load_identity(name)? {
+        let identity = match home.load_identity(name)? {
             None => None,
-            Some(Identity { did, did_log: Some(log), .. }) => Some(
+            Some(Identity { did, did_log: Some(log), .. }) => Some(Resolved::Log(
                 webvh::verify_log(&did, &log, None, None)
-                    .and_then(|log| log.document_at(None))
                     .with_context(|| format!("the did:webvh identity of key `{name}` is invalid"))?,
-            ),
-            Some(Identity { did_document: Some(doc), .. }) => Some(DidDocument::from_json(&doc)?),
+            )),
+            Some(Identity { did_document: Some(doc), .. }) => {
+                Some(Resolved::Document(Box::new(DidDocument::from_json(&doc)?)))
+            }
             Some(Identity { did, .. }) => bail!("the identity {did} of key `{name}` has no document"),
         };
+        let document = identity
+            .as_ref()
+            .map(|identity| identity.document_at(None))
+            .transpose()
+            .with_context(|| format!("the identity of key `{name}` is invalid"))?;
         if let Some(doc) = &document {
             if doc.assertion_method_for(&keypair.public()).is_none() {
                 bail!("key `{name}` is not a signing key of {} (was it rotated elsewhere?)", doc.id);
             }
         }
-        Ok(Self { keypair, document })
+        Ok(Self { keypair, identity, document })
+    }
+
+    /// The DID this key signs as, resolved: its did:web or did:webvh
+    /// identity (the key's own copy, not the network's), or its did:key.
+    pub fn owner(&self) -> Resolved {
+        self.identity.clone().unwrap_or_else(|| Resolved::did_key(&self.keypair.did()))
     }
 
     /// The DID this key signs as.
