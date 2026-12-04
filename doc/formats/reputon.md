@@ -9,7 +9,11 @@ systems can then read Trust Graph ratings, and Trust Graph can import theirs.
 trust query --topic sushi | trust convert --to reputon --pretty
 trust convert --from reputon their-ratings.json | trust add
 trust lens --topic sushi --rollup | trust convert --to reputon
+trust query --source did:key:z6Mk... | trust convert --to reputon   # atoms pulled from a feed
 ```
+
+Atoms pulled from a [feed](../feeds.md) are ordinary signed atoms, so they
+export like any others. Their proofs are dropped.
 
 The same conversion is in every library: `trustgraph_core::reputon` and
 `api::{to_reputons, from_reputons}` in Rust, and `toReputons` /

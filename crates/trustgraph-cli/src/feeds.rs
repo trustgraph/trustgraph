@@ -39,6 +39,9 @@ impl Location {
     /// - `example.com` (a bare domain) → `https://example.com/.well-known/trust/index.json`
     pub fn parse(input: &str) -> Result<Self> {
         let input = input.trim();
+        if input.starts_with('@') && !Path::new(input).exists() {
+            bail!("`{input}`: contacts name people (DIDs), not feeds; give the feed's URL, domain or path instead");
+        }
         if let Some(path) = strip_prefix_ignore_case(input, "file://") {
             return Self::local(Path::new(path));
         }
@@ -292,7 +295,7 @@ mod tests {
         assert_eq!(web_url("https://h.example/f/feed.json?x=1"), "https://h.example/f/feed.json");
         assert_eq!(web_url("http://127.0.0.1:8080/feed"), "http://127.0.0.1:8080/feed/index.json");
         assert_eq!(web_url("localhost.test:8443"), "https://localhost.test:8443/.well-known/trust/index.json");
-        for bad in ["ftp://example.com", "https://", "not a thing", "./missing", "nodots"] {
+        for bad in ["@alice", "ftp://example.com", "https://", "not a thing", "./missing", "nodots"] {
             assert!(Location::parse(bad).is_err(), "{bad}");
         }
     }
