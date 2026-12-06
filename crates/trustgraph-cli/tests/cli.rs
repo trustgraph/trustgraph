@@ -817,19 +817,25 @@ fn rate_without_a_key_fails() {
 fn query_on_a_corrupt_store_fails() {
     let env = Env::new();
     let store = env.home.path().join("atoms.ndjson");
-    std::fs::write(&store, "garbage\n").unwrap();
-    env.fails(&["query"], "", &["atoms.ndjson:1: not a valid record"]);
-    std::fs::write(&store, "{\"a\":1}\n").unwrap();
-    env.fails(&["query"], "", &["atoms.ndjson:1: not a valid record", "missing field `id`"]);
 
-    // One good record, then a corrupt line: the error names the line and no record is printed.
-    std::fs::remove_file(&store).unwrap();
+    // A corrupt line is skipped with a warning naming it; the good records still come back.
     env.run(&["add"], r#"{"source":"urn:carol","target":"urn:dave"}"#);
-    assert_eq!(env.json_lines(&["query"], "").len(), 1);
     let mut contents = std::fs::read_to_string(&store).unwrap();
-    contents.push_str("garbage\n");
+    contents.push_str("garbage\n{\"a\":1}\n");
     std::fs::write(&store, contents).unwrap();
-    env.fails(&["query"], "", &["atoms.ndjson:2: not a valid record"]);
+    let out = env.cmd().arg("query").assert().success().get_output().clone();
+    let records: Vec<Json> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(records, [json!({ "source": "urn:carol", "target": "urn:dave" })]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("atoms.ndjson:2: not a valid record"), "{stderr}");
+    assert!(stderr.contains("atoms.ndjson:3: not a valid record"), "{stderr}");
+    assert!(stderr.contains("missing field `id`"), "{stderr}");
+
+    // A store that cannot be read at all fails, and prints nothing.
+    std::fs::remove_file(&store).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    env.fails(&["query"], "", &["opening", "atoms.ndjson"]);
 }
 
 #[test]
