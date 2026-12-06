@@ -129,6 +129,18 @@ fn an_edited_stored_credential_is_excluded() {
 }
 
 #[test]
+fn a_plain_atom_in_the_credential_slot_is_excluded() {
+    let home = Home::new();
+    // The "credential" is just the atom: nothing is signed.
+    home.tamper(|record| record["credential"] = record["atom"].clone());
+    let (atoms, stderr) = home.json(&["query", "--signed-only"]);
+    assert_eq!(Home::targets(&atoms), [OTHER]);
+    assert!(stderr.contains("warning: skipped stored atom"), "{stderr}");
+    let (entries, _) = home.json(&["lens", "--signed-only"]);
+    assert_eq!(Home::targets(&entries), [OTHER]);
+}
+
+#[test]
 fn without_signed_only_the_store_is_read_as_is() {
     let home = Home::new();
     home.tamper(|record| record["atom"]["value"] = 1.0.into());

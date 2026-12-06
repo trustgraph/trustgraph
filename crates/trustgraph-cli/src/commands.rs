@@ -327,7 +327,11 @@ fn checked<'a>(
         .filter(|stored| {
             let Some(credential) = &stored.credential else { return false };
             match record(&resolver, credential.clone()) {
-                Ok(verified) if verified.id == stored.id && verified.atom == stored.atom => true,
+                Ok(verified)
+                    if verified.credential.is_some() && verified.id == stored.id && verified.atom == stored.atom =>
+                {
+                    true
+                }
                 Ok(_) => {
                     eprintln!("warning: skipped stored atom {}: it does not match its credential", stored.id);
                     false
