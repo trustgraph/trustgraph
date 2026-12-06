@@ -67,7 +67,7 @@ impl Resolver {
                 bail!("{ORIGIN_OVERRIDE_ENV} must be a loopback http:// origin (it is for tests)");
             }
         }
-        let agent = crate::http::agent(Duration::from_secs(20), origin_override.is_none());
+        let agent = crate::http::agent(Duration::from_secs(20), origin_override.is_none())?;
         Ok(Self {
             cache_dir: home.cache_dir().join("did"),
             offline,
@@ -216,7 +216,8 @@ impl Resolver {
             }
             None => url.to_owned(),
         };
-        let mut response = self.agent.get(&target).call().with_context(|| format!("fetching {url}"))?;
+        let mut response =
+            self.agent.get(&target).call().map_err(crate::http::error).with_context(|| format!("fetching {url}"))?;
         let status = response.status().as_u16();
         if status == 404 || status == 410 {
             return Ok(None);
@@ -229,6 +230,7 @@ impl Resolver {
             .with_config()
             .limit(MAX_BODY)
             .read_to_string()
+            .map_err(crate::http::error)
             .with_context(|| format!("reading {url}"))?;
         Ok(Some(body))
     }

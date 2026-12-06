@@ -565,3 +565,112 @@ fn follows_a_did_webvh_feed_across_key_rotations() {
         .stderr(predicate::str::contains(did.as_str()));
     assert_eq!(dave.run(&["query"]), "");
 }
+
+/// A server that misbehaves on purpose, one thread per connection:
+///
+/// - `/hang/…`: reads the request, then never answers;
+/// - `/stall/…`: sends the headers of a 100 000-byte body and 10 bytes of it, then goes quiet;
+/// - `/slow/<file>`: serves `<file>` from `root`, a few bytes at a time, 300 ms apart.
+fn serve_badly(root: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let root = root.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let quiet = std::time::Duration::from_secs(120);
+                if path.starts_with("/hang/") {
+                    thread::sleep(quiet);
+                } else if path.starts_with("/stall/") {
+                    let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 100000\r\n\r\n";
+                    stream.write_all(head.as_bytes()).unwrap();
+                    stream.write_all(b"{\"partial\"").unwrap();
+                    stream.flush().unwrap();
+                    thread::sleep(quiet);
+                } else if let Some(file) = path.strip_prefix("/slow/") {
+                    let body = fs::read(root.join(file)).unwrap();
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+                    stream.write_all(head.as_bytes()).unwrap();
+                    for chunk in body.chunks(body.len().div_ceil(6)) {
+                        thread::sleep(std::time::Duration::from_millis(300));
+                        stream.write_all(chunk).unwrap();
+                        stream.flush().unwrap();
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn stalled_feeds_time_out_and_pull_goes_on() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &[]);
+    let good = Server::serve(site.path().to_path_buf());
+    let bad = serve_badly(site.path().to_path_buf());
+
+    // A host that accepts and never answers, and one that stalls mid-body:
+    // each fails as timed out once the stall timeout passes, not the 300 s total.
+    for path in ["hang", "stall"] {
+        let started = std::time::Instant::now();
+        bob.cmd()
+            .env("TRUST_HTTP_TIMEOUT", "1")
+            .args(["follow", &format!("{bad}/{path}/")])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(format!("{bad}/{path}/index.json")))
+            .stderr(predicate::str::contains("timed out (the server stalled for 1 s)"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{path}: {:?}", started.elapsed());
+    }
+
+    // `pull` reports the stalled feed and goes on to the next one.
+    bob.run(&["follow", "--no-pull", &format!("{bad}/hang/")]);
+    bob.run(&["follow", "--no-pull", &format!("{}/index.json", good.url)]);
+    let out = bob.cmd().env("TRUST_HTTP_TIMEOUT", "1").arg("pull").assert().code(1).get_output().clone();
+    let reports: Vec<Json> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(reports[0]["error"].as_str().unwrap().contains("timed out (the server stalled for 1 s)"), "{reports:?}");
+    assert_eq!(reports[1]["added"], 1, "{reports:?}");
+    assert_eq!(bob.targets(), ["https://sushi.example"]);
+
+    // The override must be a whole number of seconds.
+    for value in ["0", "soon", "1.5"] {
+        bob.cmd()
+            .env("TRUST_HTTP_TIMEOUT", value)
+            .args(["follow", &format!("{}/index.json", good.url)])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"));
+    }
+}
+
+#[test]
+fn a_slow_but_steady_feed_is_not_a_stall() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &[]);
+    let bad = serve_badly(site.path().to_path_buf());
+
+    // Each file takes about 1.8 s to arrive, longer than the 1 s stall
+    // timeout, but no single wait for the next bytes is that long.
+    let followed =
+        &bob.cmd().env("TRUST_HTTP_TIMEOUT", "1").args(["follow", &format!("{bad}/slow/")]).assert().success();
+    let report: Json = serde_json::from_slice(&followed.get_output().stdout).unwrap();
+    assert_eq!(report["added"], 1, "{report:?}");
+}
