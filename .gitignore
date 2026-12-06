@@ -5,3 +5,8 @@ node_modules/
 # pr-skills
 __pycache__/
 .pytest_cache/
+
+# PR fleet: machine-local state, worktrees, local notes
+/.aos/
+/.claude/worktrees/
+CLAUDE.local.md

@@ -1,6 +1,6 @@
 //! Feeds: one agent's signed atoms, published as static files.
 //!
-//! A feed is a directory with two files (see `doc/feeds.md`):
+//! A feed is a directory with two files (see `docs/feeds.md`):
 //!
 //! - [`ATOMS_FILE`] (`atoms.ndjson`): signed Trust Atom credentials, one per
 //!   line, all issued by the feed's owner.

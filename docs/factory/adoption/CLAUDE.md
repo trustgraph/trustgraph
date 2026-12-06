@@ -2,7 +2,7 @@
 
 The Trust Graph monorepo: one pure Rust core (`trustgraph-core`) with thin
 wrappers: the `trust` CLI, a WebAssembly package and a native Node module.
-Read `README.md`, `doc/architecture.md` and the roadmap in `doc/plan/README.md`.
+Read `README.md`, `docs/architecture.md` and the roadmap in `docs/plan/README.md`.
 
 ## Build and test
 

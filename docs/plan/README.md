@@ -90,7 +90,7 @@ Everything below this line is supporting detail.
 | **v1 data format locked**: [protocol spec](../protocol.md), strict VC 2.0 credential profile, JSON-LD context and vocabulary, JSON Schemas, golden [test vectors](../../test-vectors) ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
 | CIDv1 IDs (`bafkrei…`), atom ID vs credential ID, legacy `Qm…` read everywhere; `replaces` supersession ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
 | Interop: `@digitalbazaar/vc` verifies `trust` credentials and `trust` verifies theirs, byte-identical, in CI ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
-| Secondary formats: `application/vc+jwt` (VC-JOSE-COSE, `Ed25519`) sign/verify, CAIP-261 import/export, `i,j,v` CSV, AT Protocol and Nostr labels, schema.org ([`doc/formats/`](../formats), [PR #27](https://github.com/trustgraph/trustgraph/commit/37aa587fc30e120a270d1d06ddd9d8cac58cfa27)) | ✅ |
+| Secondary formats: `application/vc+jwt` (VC-JOSE-COSE, `Ed25519`) sign/verify, CAIP-261 import/export, `i,j,v` CSV, AT Protocol and Nostr labels, schema.org ([`docs/formats/`](../formats), [PR #27](https://github.com/trustgraph/trustgraph/commit/37aa587fc30e120a270d1d06ddd9d8cac58cfa27)) | ✅ |
 | Context and schemas hosted at `trustgraph.net` | Files ready in [`schema/`](../../schema); hosting to do |
 | Values: exact decimals in `-1..=1`, rounded to nine significant figures | ✅ |
 | `did:key` Ed25519 identities, keystore (`0600`) | ✅ |
@@ -111,8 +111,8 @@ Everything below this line is supporting detail.
 | CI: purity check, WebAssembly size budget, native addon on 3 OSes, latest Node LTS plus Node 22 ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | `did:webvh` (DIF v1.0): pure log verification (passes the DIF test suite), create, key rotation with pre-rotation, historical resolution; `did:web`; HTTPS resolver with cache and `--offline`; feeds owned by `did:web` / `did:webvh`, verified across key rotations; `verifyFeedWith` in JS ([identity](../identity.md#publishing-a-feed-as-a-didweb-or-didwebvh)) | ✅ |
 | Release pipeline: dist binaries and installers, release-plz, npm publishing (native + WebAssembly), cargo-deny, coverage ([PR #24](https://github.com/trustgraph/trustgraph/commit/5a539ad6dbb5def7ebc46b1f848e34ec363a8f28)) | ✅ ready; first release waits on secrets ([releasing](../releasing.md)) |
-| Signed static feeds: `trust publish` (incl. `.well-known/trust/`), `follow` / `unfollow` / `following` / `pull` over HTTPS with ETags, owner pinning and rollback protection; `buildFeed` / `verifyFeed` in JS ([doc/feeds.md](../feeds.md)) | ✅ (IPFS still to do) |
-| Old repos imported with full history: protocol README → `doc/protocol/`, 2017 JSON-LD → `schema/legacy-2017/` | ✅ |
+| Signed static feeds: `trust publish` (incl. `.well-known/trust/`), `follow` / `unfollow` / `following` / `pull` over HTTPS with ETags, owner pinning and rollback protection; `buildFeed` / `verifyFeed` in JS ([docs/feeds.md](../feeds.md)) | ✅ (IPFS still to do) |
+| Old repos imported with full history: protocol README → `docs/protocol/`, 2017 JSON-LD → `schema/legacy-2017/` | ✅ |
 
 ## Design principles
 
@@ -152,13 +152,13 @@ the imported files. What remains is manual, on GitHub.
 
 | Was | Now in this repo | Still to do (owner, on GitHub) |
 |---|---|---|
-| [`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph) (protocol README) | ✅ [`doc/protocol/`](../protocol/README.md), with history, marked historical. Updating it to the current formats is part of Phase 1 | Done: this monorepo was merged into `trustgraph/trustgraph` |
+| [`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph) (protocol README) | ✅ [`docs/protocol/`](../protocol/README.md), with history, marked historical. Updating it to the current formats is part of Phase 1 | Done: this monorepo was merged into `trustgraph/trustgraph` |
 | [`trustgraph/trustgraph-schema`](https://github.com/trustgraph/trustgraph-schema) (2017 JSON-LD, served by GitHub Pages at `schema.trustgraph.io` and referenced as `raw.githubusercontent.com/trustgraph/trustgraph-schema/gh-pages/TrustClaim.jsonld`) | ✅ [`schema/legacy-2017/`](../../schema/legacy-2017), with history. The new v1 context goes in `schema/v1/` (Phase 1) | Archive it (archived repos keep serving GitHub Pages and raw URLs, so old links keep working), point its README here; optionally redirect `schema.trustgraph.io` to `trustgraph.net` |
 | [`trustgraph/js-trustgraph-cli`](https://github.com/trustgraph/js-trustgraph-cli) | Nothing to import: `trust` replaces it, and its history up to March 2017 is shared with the protocol repo, so it came in with that import | Nothing: already archived |
 | The standalone `trust` CLI repository | ✅ Merged into `trustgraph/trustgraph` with its full history | Done: archived |
 
 - Layout (done): Rust crates in `crates/*` (one Cargo workspace), TypeScript
-  packages in `packages/*` (one pnpm workspace), docs in `doc/`, JSON-LD in
+  packages in `packages/*` (one pnpm workspace), docs in `docs/`, JSON-LD in
   `schema/`. TypeScript calls the core through the WebAssembly or native
   package and never re-implements protocol logic.
 - **Acceptance:** one `cargo test` and one CI run cover everything in the

@@ -51,7 +51,7 @@ fn vectors() -> BTreeMap<String, String> {
         })),
     );
 
-    // 1. The example from the standards review (doc/research/2026-10-standards.md, §9.2),
+    // 1. The example from the standards review (docs/research/2026-10-standards.md, §9.2),
     //    signed there by an independent script: we must reproduce its signature.
     let basic = TrustAtom::new(&did, "did:web:alice.example")
         .with_content("rust code review")

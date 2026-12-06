@@ -1,6 +1,6 @@
 //! Exports to (and, where it makes sense, imports from) other trust and
 //! reputation formats. Each submodule documents its mapping and cites the
-//! format's specification; `doc/formats/` has the user-facing versions.
+//! format's specification; `docs/formats/` has the user-facing versions.
 //!
 //! - [`caip261`]: CAIP-261 `PeerTrustCredential` (Web of Trust Primitives),
 //!   both ways.

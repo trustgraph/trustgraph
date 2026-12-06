@@ -1,0 +1,114 @@
+# Testing
+
+Every test command and rule. CI (`.github/workflows/ci.yml`) is the reference:
+a local check mirrors a CI step.
+
+## Which command
+
+| suite | command | tree | CI check |
+| :--- | :--- | :--- | :--- |
+| format | `cargo fmt --all --check` | all Rust | `lint` |
+| lint | `cargo clippy --workspace --all-targets --locked` | all Rust | `lint` |
+| core alone | `cargo clippy -p trustgraph-core --all-targets --locked` | `crates/trustgraph-core` | `lint` |
+| rustdoc | `cargo doc --workspace --no-deps --locked` | all Rust | `lint` |
+| core purity | `scripts/check-core-purity.sh` | `crates/trustgraph-core` | `lint` |
+| shell | `shellcheck install.sh scripts/*.sh` | `install.sh`, `scripts/` | `lint` |
+| Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
+| one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
+| one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
+| licenses | `cargo deny check` | `Cargo.lock`, `deny.toml` | `deny` |
+| WebAssembly | `scripts/build-wasm-package.sh`, then `node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs` | `crates/trustgraph-wasm`, `tests/js/` | `wasm` |
+| JS interop | `node tests/js/interop.mjs <build>` | `tests/js/interop.mjs` | `wasm`, `node-<os>` |
+| types | `pnpm run typecheck` | `bindings/`, `tests/js/types.ts` | `wasm` |
+| native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
+| provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
+| pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
+
+The JS suites need Node (`.nvmrc`, latest LTS) and pnpm (`packageManager` in
+`package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
+target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
+
+## Running a suite
+
+- Run from the worktree root. Cargo picks its own job count; do not pass
+  `-j` unless the machine is shared with another build.
+- `cargo test` prints `test result:` per binary; a failure prints the test's
+  name and panic. Re-run one test with `cargo test -p <crate> <name>`.
+- To watch a long run, run it in the background with output to a scratch
+  file (see Scratchpad) and read its tail.
+
+## Checks before a push
+
+Before each push, run the narrowest checks that cover the change:
+
+1. Always: `cargo fmt --all --check` and
+   `cargo clippy --workspace --all-targets --locked`.
+2. Rust code changed: `cargo test` for each crate you touched.
+3. `trustgraph-core` changed: also `scripts/check-core-purity.sh`, and
+   `cargo test -p trustgraph-cli` (the CLI's end-to-end tests use the core).
+4. Bindings, `bindings/` or `tests/js/` changed: the WebAssembly or native
+   addon row above.
+5. Shell scripts changed: `shellcheck`.
+6. Docs only: nothing.
+
+## Full suite and merge gates
+
+The full suite is the CI run: every check in `AOS_CI_CHECKS_DEFAULT`
+(`.aos-pr-skills.env`). The merger starts it with the `ci-signoff` label.
+`coverage` is informational and not required.
+
+There are no owner gates (`--gate`) and no owner-only CI labels.
+
+## Reporting a run
+
+- Quote the command, the sha it ran on, and the `test result:` lines (or the
+  CI check names and their conclusions). Never paste a whole log.
+- For a red CI run: `gh run view <run> --log-failed | tail -60`, then name
+  the failing test or step. Steps named `Suite: …` tested the code; any other
+  failed step is setup.
+
+## Test tiers
+
+- Pure protocol logic: a unit test in the core module, or an integration test
+  in `crates/trustgraph-core/tests/`.
+- Properties: `crates/trustgraph-core/tests/properties.rs` (proptest).
+- Format and interop: golden files in `test-vectors/` are checked by
+  `crates/trustgraph-core/tests/vectors.rs`; changing a golden file is a
+  protocol change (`AGENTS.md`).
+- CLI behavior: `crates/trustgraph-cli/tests/cli.rs` (assert_cmd, with the
+  `Env` helper for an isolated `TRUST_HOME`).
+- JS surface: `tests/js/smoke.mjs` (both JS builds), `tests/js/interop.mjs`.
+
+## Coverage
+
+- A new test must fail without the change: run it once on the base, or break
+  the code by hand, and say so in the PR.
+- Coverage: `cargo llvm-cov --workspace --exclude trustgraph-wasm --exclude trustgraph-node`.
+- Mutation testing: `cargo mutants` (config template in
+  `.agents/skills/trust-cli-conventions/templates/mutants.toml`). Optional;
+  zero missed mutants is the target for `trustgraph-core`.
+
+## Move and rename PRs
+
+Show the test count is unchanged: run `cargo test --workspace --locked -- --list 2>/dev/null | grep -c ': test$'`
+on the base and on the head, and quote both numbers.
+
+## Scratchpad
+
+Seats write scratch files under the worktree's `tmp/` (gitignored), named
+`<seat-signature-id>-<purpose>.<ext>`, for example `imp-a1-test.log`. Never
+write scratch files elsewhere in the tree.
+
+## Test economy
+
+- Per push: "Checks before a push", nothing wider.
+- Each PR's test plan (the coordinator writes it in the PR body):
+
+| review class | P0 | P1 / P2 / none |
+| :--- | :--- | :--- |
+| docs | none | none |
+| standard | checks before a push, plus `cargo test --workspace --locked` on the final head | checks before a push |
+| security | `cargo test --workspace --locked` and the JS suites on the final head | same |
+| performance | the touched crate's tests, plus `node tests/js/bench.mjs` before and after | same |
+
+CI at landing runs the full suite in every case.

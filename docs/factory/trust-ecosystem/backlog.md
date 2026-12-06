@@ -84,7 +84,7 @@ for anything that signs with another key or touches the network).
   big integration and mandates eddsa-jcs-2022. `didwebvh-rs` 0.8.5 (Apache-2.0, DIF,
   very active) is the obvious dependency, but the research did not inspect its
   dependency tree.
-- **Scope:** time-boxed investigation, output is an ADR in `doc/`, no product code.
+- **Scope:** time-boxed investigation, output is an ADR in `docs/`, no product code.
   Questions: does it bring its own JCS/eddsa-jcs-2022, depend on `ssi` or Affinidi
   crates, pull an async runtime/HTTP client; can log validation run without I/O;
   licenses under `cargo deny`; build size impact; does it validate a log written by

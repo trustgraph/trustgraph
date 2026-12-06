@@ -1,6 +1,6 @@
 # Trust Graph schemas
 
-The published, machine-readable side of the [Trust Graph protocol](../doc/protocol.md).
+The published, machine-readable side of the [Trust Graph protocol](../docs/protocol.md).
 
 | File | Served at | Media type | What |
 |---|---|---|---|

@@ -137,7 +137,7 @@ export interface LensEntry {
 /** Graph formats for `renderLens`. */
 export type GraphFormat = "dot" | "mermaid";
 
-/** A feed's signed index (`index.json`): a v1 `TrustFeedCredential`. See doc/feeds.md. */
+/** A feed's signed index (`index.json`): a v1 `TrustFeedCredential`. See docs/feeds.md. */
 export interface FeedIndex {
   "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"];
   type: ["VerifiableCredential", "TrustFeedCredential"];

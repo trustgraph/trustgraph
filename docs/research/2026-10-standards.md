@@ -1,7 +1,7 @@
 # Trust Graph data formats: standards review and recommendations (as of 2026-10-08)
 
 > **How v1 used this review.** This report informed the v1 data format,
-> specified in [`doc/protocol.md`](../protocol.md). It is kept as written
+> specified in [`docs/protocol.md`](../protocol.md). It is kept as written
 > (lightly edited for the repository), with these notes:
 >
 > - **Adopted:** the context and vocabulary of §9.3 byte for byte (its

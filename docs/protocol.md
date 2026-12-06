@@ -470,9 +470,9 @@ Establishment.
 
 Securing the same v1 credential as `application/vc+jwt` (VC-JOSE-COSE) is
 not a format change: the JWT payload is exactly the unsecured credential of
-§4, held to the same profile ([doc/formats/vc-jwt.md](formats/vc-jwt.md)).
+§4, held to the same profile ([docs/formats/vc-jwt.md](formats/vc-jwt.md)).
 Conversions to other formats (RFC 7071 reputons, CAIP-261, `i,j,v` CSV, AT
-Protocol and Nostr labels, schema.org) live in [doc/formats/](formats/) and
+Protocol and Nostr labels, schema.org) live in [docs/formats/](formats/) and
 do not change the v1 format either.
 
 ## Appendix: history

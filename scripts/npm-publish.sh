@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes one npm package directory with pnpm, with provenance. Used by
-# .github/workflows/npm.yml; see doc/releasing.md.
+# .github/workflows/npm.yml; see docs/releasing.md.
 #
 #   scripts/npm-publish.sh DIR [--dry-run]
 #

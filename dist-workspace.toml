@@ -2,7 +2,7 @@
 members = ["cargo:."]
 
 # Config for 'dist' (prebuilt `trust` binaries and installers).
-# See doc/releasing.md and https://axodotdev.github.io/cargo-dist/book/.
+# See docs/releasing.md and https://axodotdev.github.io/cargo-dist/book/.
 # After editing, run `dist generate` to update .github/workflows/release.yml.
 [dist]
 # The preferred dist version to use in CI (Cargo.toml SemVer syntax)

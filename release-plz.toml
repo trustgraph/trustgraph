@@ -1,6 +1,6 @@
 # release-plz: opens a release PR (version bump + CHANGELOG.md) on every push
 # to main, and publishes to crates.io when that PR is merged.
-# See doc/releasing.md and https://release-plz.dev/docs/config.
+# See docs/releasing.md and https://release-plz.dev/docs/config.
 #
 # Every crate shares one version (workspace.package.version), and a release
 # is one tag, `vX.Y.Z`. Pushing that tag starts the binary build (dist,

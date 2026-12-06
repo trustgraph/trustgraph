@@ -1,4 +1,4 @@
-# npm packages. See doc/releasing.md.
+# npm packages. See docs/releasing.md.
 #
 #   @trustgraph/trustgraph       native addon (napi-rs): one small package per
 #                                platform plus a root package that picks the

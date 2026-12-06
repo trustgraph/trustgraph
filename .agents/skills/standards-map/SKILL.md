@@ -33,7 +33,7 @@ Keep the in-house JCS signer: **spruceid `ssi` does not implement
 
 **Build order vs value order.** Point the factory at **#2 first**: small,
 additive, easy to verify, so it calibrates the pipeline. Then #1 with the full
-verification stack (L0–L5) in place. Ready-to-file drafts: `doc/factory/trust-ecosystem/backlog.md`.
+verification stack (L0–L5) in place. Ready-to-file drafts: `docs/factory/trust-ecosystem/backlog.md`.
 
 **Command naming note (from the code, not the research).** The research proposes
 `trust id create --method webvh`, but `trust id [FILE]` already exists and prints

@@ -1,6 +1,6 @@
 # Trust Graph test vectors
 
-Golden files for the [v1 format](../doc/protocol.md). Any implementation
+Golden files for the [v1 format](../docs/protocol.md). Any implementation
 should reproduce them byte for byte. `cargo test` regenerates every file
 ([`crates/trustgraph-core/tests/vectors.rs`](../crates/trustgraph-core/tests/vectors.rs))
 and fails if one byte differs; CI also verifies them with Digital Bazaar's VC
@@ -31,11 +31,11 @@ Each of `v1/basic/`, `v1/minimal/` and `v1/replaces/` has:
 
 | Vector | What it covers |
 |---|---|
-| `basic` | Content, value, `extra`. The example in the [standards review](../doc/research/2026-10-standards.md) §9.2, signed there by an independent script: same signature, same IDs |
+| `basic` | Content, value, `extra`. The example in the [standards review](../docs/research/2026-10-standards.md) §9.2, signed there by an independent script: same signature, same IDs |
 | `minimal` | Only what a signed atom needs: source, target, timestamp |
 | `replaces` | A negative value, a URI as content, and `replaces` pointing at `basic`'s credential ID |
 
-[`v1/feed/`](v1/feed) is a [feed](../doc/feeds.md) of the three signed
+[`v1/feed/`](v1/feed) is a [feed](../docs/feeds.md) of the three signed
 credentials: `atoms.ndjson` (exact bytes, one credential per line) and
 `index.json`, its signed `TrustFeedCredential`, whose `atomsDigest` is the
 CIDv1 of `atoms.ndjson`.
@@ -56,7 +56,7 @@ each secondary format makes of it: [`vc-jwt.txt`](exports/vc-jwt.txt) (one
 [`atproto-labels.ndjson`](exports/atproto-labels.ndjson),
 [`nostr-labels.ndjson`](exports/nostr-labels.ndjson) and
 [`schema-org.jsonld`](exports/schema-org.jsonld). The mappings are in
-[`doc/formats/`](../doc/formats); [`crates/trustgraph-core/tests/exports.rs`](../crates/trustgraph-core/tests/exports.rs)
+[`docs/formats/`](../docs/formats); [`crates/trustgraph-core/tests/exports.rs`](../crates/trustgraph-core/tests/exports.rs)
 regenerates them, and CI verifies the JWTs with the `jose` library.
 
 ## Regenerating

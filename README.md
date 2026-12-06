@@ -18,7 +18,7 @@ Everything rests on one pure Rust core, shipped as a command line tool
 - **Trust Atoms.** Every rating, vouch or review is one small statement:
   *source* trusts *target*, about *content*, this much (`-1` to `1`).
 - **Self-sovereign.** You sign with your own key: a `did:key`, or a
-  [`did:webvh`](doc/identity.md) on your own domain if you want to rotate keys
+  [`did:webvh`](docs/identity.md) on your own domain if you want to rotate keys
   or sign as an organization. Signed
   atoms are standard [W3C Verifiable Credentials 2.0](https://www.w3.org/TR/vc-data-model-2.0/)
   using the [`eddsa-jcs-2022`](https://www.w3.org/TR/vc-di-eddsa/) cryptosuite,
@@ -34,11 +34,11 @@ Everything rests on one pure Rust core, shipped as a command line tool
   people's (see [Sharing](#sharing)).
 - **Runs everywhere.** The same core runs on the command line, in browsers,
   Cloudflare Workers, Deno, Node, and inside reactive database queries such as
-  Convex's. See [architecture](doc/architecture.md).
+  Convex's. See [architecture](docs/architecture.md).
 
 > Status: early but solid. The **v1 data format is locked**: see the
-> [protocol](doc/protocol.md). The tools and APIs may still change before 1.0;
-> see the [roadmap](doc/plan/README.md).
+> [protocol](docs/protocol.md). The tools and APIs may still change before 1.0;
+> see the [roadmap](docs/plan/README.md).
 
 ## Install
 
@@ -72,8 +72,8 @@ Or from a checkout: `cargo install --path crates/trustgraph-cli`.
 The JavaScript packages are `@trustgraph/trustgraph-wasm` (WebAssembly) and
 `@trustgraph/trustgraph` (native, prebuilt for Linux and macOS, plus
 experimental Windows builds) on npm: `pnpm add @trustgraph/trustgraph-wasm`.
-To build them locally, see [architecture](doc/architecture.md#building).
-Releases are cut as described in [doc/releasing.md](doc/releasing.md); until
+To build them locally, see [architecture](docs/architecture.md#building).
+Releases are cut as described in [docs/releasing.md](docs/releasing.md); until
 the first one, the prebuilt binaries, crates.io and npm routes are not live
 yet and the script builds from source.
 
@@ -142,7 +142,7 @@ at a time, for scripts that want the pieces.
 | `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
 | `trust following [--format]` / `trust unfollow FEED` | List or stop following feeds |
 | `trust did resolve DID` | Resolve a `did:key`, `did:web` or `did:webvh` to its DID document |
-| `trust did webvh create --domain D [--path P]` / `rotate` | Sign as a `did:webvh` on your domain, and rotate its key ([identity](doc/identity.md)) |
+| `trust did webvh create --domain D [--path P]` / `rotate` | Sign as a `did:webvh` on your domain, and rotate its key ([identity](docs/identity.md)) |
 | `trust did web create --domain D` / `trust did show` | Sign as a `did:web`; show which DID a key signs as |
 | `trust info` | Show where keys and data live |
 | `trust completions SHELL` | Shell completions |
@@ -177,7 +177,7 @@ Share your ratings by publishing them as a **feed**: two static files
 (`index.json`, signed by you, and `atoms.ndjson`, your signed atoms) that any
 web host can serve. Followers verify every signature before storing
 anything, so the host doesn't need to be trusted. Details in
-[doc/feeds.md](doc/feeds.md).
+[docs/feeds.md](docs/feeds.md).
 
 With GitHub Pages, in a repository called `trust`:
 
@@ -208,27 +208,27 @@ of a URL, which is handy for testing or for sharing over a synced folder.
 
 To publish as your domain rather than as a `did:key`, give the key a
 `did:webvh` (or `did:web`) identity first; the feed is then that DID's, and
-survives key rotation ([identity](doc/identity.md#publishing-a-feed-as-a-didweb-or-didwebvh)).
+survives key rotation ([identity](docs/identity.md#publishing-a-feed-as-a-didweb-or-didwebvh)).
 
 ### Other formats
 
 `trust convert` reads and writes formats other systems understand. Exports
 start from the current atoms (signed ones verified, superseded ones left
-out); each format's mapping and its sources are in [`doc/formats/`](doc/formats).
+out); each format's mapping and its sources are in [`docs/formats/`](docs/formats).
 
 | `--to` | `--from` | Format |
 |---|---|---|
 | `atom`, `credential`, `canonical` | `atom` | Trust Graph itself |
 | `reputon` | `reputon` | [IETF reputons (RFC 7071)](#reputons) |
-| `vc-jwt` | `vc-jwt` | [`application/vc+jwt`](doc/formats/vc-jwt.md) (W3C VC-JOSE-COSE, `alg: Ed25519`): signed with `--key` (as its `did:web` or `did:webvh` identity, if it has one), verified strictly; `trust verify` checks them too, resolving `did:web` and `did:webvh` issuers |
-| `caip-261` | `caip-261` | [CAIP-261 `PeerTrustCredential`](doc/formats/caip-261.md), one per source and target |
-| `ijv-csv` | | [OpenRank / EigenTrust `i,j,v` CSV](doc/formats/ijv-csv.md) (`--topic`, `--negative drop\|keep`) |
-| `atproto-label`, `nostr-label` | | [AT Protocol labels and Nostr NIP-32 events](doc/formats/labels.md), unsigned |
-| `schema-org` | | [schema.org `Review` JSON-LD](doc/formats/schema-org.md), for web pages |
+| `vc-jwt` | `vc-jwt` | [`application/vc+jwt`](docs/formats/vc-jwt.md) (W3C VC-JOSE-COSE, `alg: Ed25519`): signed with `--key` (as its `did:web` or `did:webvh` identity, if it has one), verified strictly; `trust verify` checks them too, resolving `did:web` and `did:webvh` issuers |
+| `caip-261` | `caip-261` | [CAIP-261 `PeerTrustCredential`](docs/formats/caip-261.md), one per source and target |
+| `ijv-csv` | | [OpenRank / EigenTrust `i,j,v` CSV](docs/formats/ijv-csv.md) (`--topic`, `--negative drop\|keep`) |
+| `atproto-label`, `nostr-label` | | [AT Protocol labels and Nostr NIP-32 events](docs/formats/labels.md), unsigned |
+| `schema-org` | | [schema.org `Review` JSON-LD](docs/formats/schema-org.md), for web pages |
 
 ## Data model
 
-The v1 format is specified in [`doc/protocol.md`](doc/protocol.md), with a
+The v1 format is specified in [`docs/protocol.md`](docs/protocol.md), with a
 [JSON-LD context](schema/v1/context.jsonld), [vocabulary](schema/v1/index.html),
 [JSON Schemas](schema) and [golden test vectors](test-vectors). A Trust Atom:
 
@@ -284,7 +284,7 @@ trust convert --from reputon ratings.json | trust add
 The source is the `rater`, the target is `rated`, the content is the
 `assertion` (`trust` if there is none), and the value maps linearly onto the
 `0..1` rating: `rating = (value + 1) / 2`. Round trips are lossless apart from
-a few documented edge cases. See [doc/formats/reputon.md](doc/formats/reputon.md).
+a few documented edge cases. See [docs/formats/reputon.md](docs/formats/reputon.md).
 
 ### How the lens works
 
@@ -362,7 +362,7 @@ tg.renderLens([credential], me.did, "mermaid", { topic: "sushi" }); // or "dot"
 | [`schema/`](schema) | JSON-LD, JSON Schema | The published [v1](schema/v1) context, vocabulary and schemas; [`legacy-2017/`](schema/legacy-2017), the 2017 `TrustClaim` context (historical) |
 | [`test-vectors/`](test-vectors) | JSON | Golden atoms, credentials and IDs |
 | [`scripts/`](scripts) | Shell | Core purity check, WebAssembly packaging |
-| [`doc/`](doc) | | [Protocol](doc/protocol.md), [architecture](doc/architecture.md), [identity (DIDs)](doc/identity.md), [feeds](doc/feeds.md), [roadmap](doc/plan/README.md), [research](doc/research), and the [original protocol text](doc/protocol/README.md) (historical) |
+| [`docs/`](docs) | | [Protocol](docs/protocol.md), [architecture](docs/architecture.md), [identity (DIDs)](docs/identity.md), [feeds](docs/feeds.md), [roadmap](docs/plan/README.md), [research](docs/research), and the [original protocol text](docs/protocol/README.md) (historical) |
 
 New projects go in this repo:
 

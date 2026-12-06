@@ -26,7 +26,7 @@
   "title": "Trust Graph vocabulary",
   "description": "Terms for Trust Atoms: signed statements that a source trusts a target, about some content, to a degree between -1 and 1, and for the feeds that publish them. Used through the JSON-LD context https://trustgraph.net/ns/v1.",
   "versionInfo": "1",
-  "seeAlso": ["https://trustgraph.net/ns/v1", "https://github.com/trustgraph/trustgraph/blob/main/doc/protocol.md"],
+  "seeAlso": ["https://trustgraph.net/ns/v1", "https://github.com/trustgraph/trustgraph/blob/main/docs/protocol.md"],
   "defines": [
     {
       "id": "tg:TrustAtomCredential",

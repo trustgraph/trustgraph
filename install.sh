@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
 #
 # This is a stable entry point that defers to the installer `dist` attaches to
-# each GitHub release (trustgraph-cli-installer.sh, see doc/releasing.md). That
+# each GitHub release (trustgraph-cli-installer.sh, see docs/releasing.md). That
 # installer picks the right prebuilt binary (glibc or musl on Linux, Intel or
 # Apple silicon on macOS), checks its SHA-256 and adds it to your PATH. When
 # there is no release yet, or none for your platform, this builds from source

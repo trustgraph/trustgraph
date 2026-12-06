@@ -1,9 +1,14 @@
 name: CI
 
+# Job names are the check names the PR fleet waits on (AOS_CI_CHECKS_DEFAULT in
+# .aos-pr-skills.env): keep them free of spaces. Steps that test the code are
+# named "Suite: ..." (AOS_SUITE_STEP_PREFIX); a red elsewhere is setup, and the
+# merger re-runs it once. A label event runs CI only for `ci-signoff`.
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 
 permissions:
   contents: read
@@ -15,7 +20,8 @@ env:
 
 jobs:
   lint:
-    name: Format, Clippy, Docs & Purity
+    name: lint
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -23,18 +29,22 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked
-      - name: Core alone, default features (no randomness)
+      - name: "Suite: rustfmt"
+        run: cargo fmt --all --check
+      - name: "Suite: clippy"
+        run: cargo clippy --workspace --all-targets --locked
+      - name: "Suite: clippy, core alone, default features (no randomness)"
         run: cargo clippy -p trustgraph-core --all-targets --locked
-      - run: cargo doc --workspace --no-deps --locked
-      - name: trustgraph-core does no I/O
+      - name: "Suite: rustdoc"
+        run: cargo doc --workspace --no-deps --locked
+      - name: "Suite: trustgraph-core does no I/O"
         run: scripts/check-core-purity.sh
-      - name: Shellcheck
+      - name: "Suite: shellcheck"
         run: shellcheck install.sh scripts/*.sh
 
   test:
-    name: Test (${{ matrix.os }})
+    name: test-${{ matrix.os }}
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -44,19 +54,23 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - name: "Suite: cargo test"
+        run: cargo test --workspace --locked
 
   deny:
-    name: Licenses & advisories (cargo-deny)
+    name: deny
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - name: "Suite: cargo deny"
+        uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check  # deny.toml: licenses, advisories, bans, sources
 
   coverage:
-    name: Coverage
+    name: coverage
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,7 +82,8 @@ jobs:
         with:
           tool: cargo-llvm-cov
       # The wasm and node wrappers are tested from JavaScript (jobs below).
-      - run: cargo llvm-cov --workspace --exclude trustgraph-wasm --exclude trustgraph-node --locked --lcov --output-path lcov.info
+      - name: "Suite: coverage"
+        run: cargo llvm-cov --workspace --exclude trustgraph-wasm --exclude trustgraph-node --locked --lcov --output-path lcov.info
       - run: cargo llvm-cov report --html --output-dir coverage
       - name: Summary
         run: |
@@ -86,16 +101,19 @@ jobs:
             coverage/html/
 
   msrv:
-    name: MSRV (1.85)
+    name: msrv
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - name: "Suite: cargo test"
+        run: cargo test --workspace --locked
 
   wasm:
-    name: WebAssembly package
+    name: wasm
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -115,19 +133,24 @@ jobs:
           node-version-file: .nvmrc  # latest LTS
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: cargo clippy --target wasm32-unknown-unknown -p trustgraph-core -p trustgraph-wasm --locked
-      - run: scripts/build-wasm-package.sh
-      - run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
-      - run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/web/trustgraph_wasm.js
-      - name: Interop with @digitalbazaar/vc (eddsa-jcs-2022, JSON-LD safe mode, JSON Schema)
+      - name: "Suite: clippy (wasm32)"
+        run: cargo clippy --target wasm32-unknown-unknown -p trustgraph-core -p trustgraph-wasm --locked
+      - name: "Suite: build the WebAssembly package (size budget)"
+        run: scripts/build-wasm-package.sh
+      - name: "Suite: smoke test (node build)"
+        run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
+      - name: "Suite: smoke test (web build)"
+        run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/web/trustgraph_wasm.js
+      - name: "Suite: interop with @digitalbazaar/vc (eddsa-jcs-2022, JSON-LD safe mode, JSON Schema)"
         run: node tests/js/interop.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
-      - name: TypeScript types
+      - name: "Suite: TypeScript types"
         run: pnpm run typecheck
       - name: Benchmark (informational)
         run: node tests/js/bench.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 
   node:
-    name: Native Node addon (${{ matrix.os }})
+    name: node-${{ matrix.os }}
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -143,10 +166,12 @@ jobs:
           node-version-file: .nvmrc  # latest LTS
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build:node
-      - run: pnpm run test:node
-      - name: Interop with @digitalbazaar/vc
+      - name: "Suite: build the native addon"
+        run: pnpm run build:node
+      - name: "Suite: native addon tests"
+        run: pnpm run test:node
+      - name: "Suite: interop with @digitalbazaar/vc"
         run: node tests/js/interop.mjs crates/trustgraph-node/index.js
-      - name: Oldest supported Node (22)
+      - name: "Suite: oldest supported Node (22)"
         if: runner.os == 'Linux'
         run: npx -y node@22 tests/js/smoke.mjs crates/trustgraph-node/index.js
