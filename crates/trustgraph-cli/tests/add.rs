@@ -61,7 +61,8 @@ fn a_forged_item_stores_nothing() {
         .code(1)
         .stdout("")
         .stderr(predicate::str::contains("item 2").and(predicate::str::contains("verification failed")));
-    assert!(env.targets().is_empty());
+    let targets = env.targets();
+    assert!(targets.is_empty(), "{targets:?}");
 }
 
 #[test]
