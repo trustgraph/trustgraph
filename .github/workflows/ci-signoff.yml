@@ -1,0 +1,29 @@
+name: ci-signoff
+
+# The `ci-signoff` label starts the full CI run (ci.yml) on the PR's head, under
+# the check names the PR fleet polls. ci.yml itself never triggers on a label:
+# every label event would post skipped runs under those names (#48). This
+# workflow's one check, `ci-signoff-dispatch`, is not one of them, so its
+# skipped runs on other labels replace nothing the fleet reads.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: ci-signoff-dispatch
+    # Branches in this repo only: a fork's branch is not a ref here.
+    if: >-
+      github.event.label.name == 'ci-signoff'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start ci.yml on the PR's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"

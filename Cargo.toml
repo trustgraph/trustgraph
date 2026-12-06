@@ -29,6 +29,7 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 serde_json_canonicalizer = "0.4"
 sha2 = "0.11"
 serde-wasm-bindgen = "0.6"
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 napi = { version = "3", default-features = false, features = ["napi6", "serde-json"] }
 napi-derive = "3"
