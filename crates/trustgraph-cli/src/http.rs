@@ -2,22 +2,121 @@
 //!
 //! Blocking `ureq` with rustls; proxies are taken from the usual
 //! environment variables (`HTTPS_PROXY`, `NO_PROXY`, ...).
+//!
+//! Every fetch has three limits:
+//!
+//! - **connect**: [`CONNECT_TIMEOUT`] to open the connection, TLS included;
+//! - **stall**: [`STALL_TIMEOUT`] (or [`STALL_TIMEOUT_ENV`]) for any single
+//!   wait on the server, whether for the response headers, the next bytes
+//!   of the body, or a write. A server that goes quiet fails then, however
+//!   much of the total remains;
+//! - **total**: the `timeout` the caller passes to [`agent`], from the DNS
+//!   lookup to the last byte of the body.
 
+use std::ffi::OsStr;
 use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
 
 /// The `User-Agent` of every request.
 const USER_AGENT: &str = concat!("trust/", env!("CARGO_PKG_VERSION"), " (+https://trustgraph.net)");
 
+/// The longest a fetch waits to connect (TCP, proxy and TLS handshake).
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The longest a fetch waits for the server to send (or take) anything.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Overrides [`STALL_TIMEOUT`]: a whole number of seconds, at least 1.
+pub const STALL_TIMEOUT_ENV: &str = "TRUST_HTTP_TIMEOUT";
+
 /// An agent that reports every HTTP status as a response (callers decide
-/// what a 304 or 404 means), and gives up after `timeout` in total.
-/// `https_only` refuses plain `http://` URLs.
-pub fn agent(timeout: Duration, https_only: bool) -> ureq::Agent {
-    ureq::Agent::config_builder()
+/// what a 304 or 404 means), and gives up after `timeout` in total, or
+/// when the server stalls (see the module docs). `https_only` refuses plain
+/// `http://` URLs.
+///
+/// # Errors
+///
+/// If [`STALL_TIMEOUT_ENV`] is set to anything but a whole number of
+/// seconds, at least 1.
+pub fn agent(timeout: Duration, https_only: bool) -> Result<ureq::Agent> {
+    let stall = stall_timeout()?;
+    Ok(ureq::Agent::config_builder()
         .https_only(https_only)
         .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_per_read(Some(stall))
+        .timeout_per_write(Some(stall))
         .timeout_global(Some(timeout))
         .user_agent(USER_AGENT)
         .build()
-        .into()
+        .new_agent())
+}
+
+/// [`STALL_TIMEOUT`], or [`STALL_TIMEOUT_ENV`] if it is set.
+fn stall_timeout() -> Result<Duration> {
+    parse_stall_timeout(std::env::var_os(STALL_TIMEOUT_ENV).as_deref())
+}
+
+/// Reads a [`STALL_TIMEOUT_ENV`] value: unset or empty means
+/// [`STALL_TIMEOUT`]; otherwise a whole number of seconds, at least 1, as
+/// Rust parses a `u64` (spaces around it are ignored, a leading `+` is
+/// allowed).
+fn parse_stall_timeout(value: Option<&OsStr>) -> Result<Duration> {
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
+        return Ok(STALL_TIMEOUT);
+    };
+    match value.to_str().and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
+        _ => bail!("{STALL_TIMEOUT_ENV} must be a whole number of seconds, at least 1"),
+    }
+}
+
+/// Turns a `ureq` error into one for people: a stall reads `timed out (the
+/// server stalled for <n> s)`, a spent total `timed out (the whole fetch
+/// took too long)`, and any other spent `ureq` budget `timed out (<the
+/// step's name>)`.
+pub fn error(err: ureq::Error) -> anyhow::Error {
+    match err {
+        ureq::Error::Timeout(ureq::Timeout::PerRead | ureq::Timeout::PerWrite) => {
+            // `agent` already refused a bad override, so this is the value it used.
+            let stall = stall_timeout().unwrap_or(STALL_TIMEOUT);
+            anyhow!("timed out (the server stalled for {} s)", stall.as_secs())
+        }
+        ureq::Error::Timeout(ureq::Timeout::Global) => anyhow!("timed out (the whole fetch took too long)"),
+        ureq::Error::Timeout(reason) => anyhow!("timed out ({reason})"),
+        other => anyhow::Error::new(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(value: Option<&str>) -> Result<Duration> {
+        parse_stall_timeout(value.map(OsStr::new))
+    }
+
+    #[test]
+    fn unset_or_empty_means_the_default() {
+        assert_eq!(parse(None).ok(), Some(STALL_TIMEOUT));
+        assert_eq!(parse(Some("")).ok(), Some(STALL_TIMEOUT));
+    }
+
+    #[test]
+    fn whole_seconds_parse_like_a_u64() {
+        assert_eq!(parse(Some("5")).ok(), Some(Duration::from_secs(5)));
+        assert_eq!(parse(Some(" 5 ")).ok(), Some(Duration::from_secs(5)));
+        assert_eq!(parse(Some("+5")).ok(), Some(Duration::from_secs(5)));
+        assert_eq!(parse(Some(&u64::MAX.to_string())).ok(), Some(Duration::from_secs(u64::MAX)));
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        let too_big = format!("{}0", u64::MAX);
+        for value in ["0", " ", "-5", "1.5", "5s", "soon", too_big.as_str()] {
+            let err = parse(Some(value)).expect_err(value).to_string();
+            assert!(err.contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"), "{value}: {err}");
+        }
+    }
 }
