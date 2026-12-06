@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "lib": ["es2022", "dom"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "paths": { "@trustgraph/trustgraph-wasm": ["../../target/npm/trustgraph-wasm"] }
+  },
+  "files": ["types-wasm.ts"]
+}

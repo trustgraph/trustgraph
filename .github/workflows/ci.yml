@@ -142,6 +142,10 @@ jobs:
         run: node tests/js/interop.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
       - name: "Suite: TypeScript types"
         run: pnpm run typecheck
+      - name: "Suite: exports match bindings/trustgraph.d.ts (node and web builds)"
+        run: node tests/js/exports.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs target/npm/trustgraph-wasm/web/trustgraph_wasm.js
+      - name: "Suite: TypeScript types of the WebAssembly package (init, initSync)"
+        run: pnpm run typecheck:wasm
       - name: Benchmark (informational)
         run: node tests/js/bench.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 
@@ -166,6 +170,8 @@ jobs:
         run: pnpm run build:node
       - name: "Suite: native addon tests"
         run: pnpm run test:node
+      - name: "Suite: exports match bindings/trustgraph.d.ts"
+        run: node tests/js/exports.mjs crates/trustgraph-node/index.js
       - name: "Suite: interop with @digitalbazaar/vc"
         run: node tests/js/interop.mjs crates/trustgraph-node/index.js
       - name: "Suite: oldest supported Node (22)"

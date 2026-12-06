@@ -105,7 +105,11 @@ between them:
 | `toSchemaOrg(items)` | schema.org `Review` JSON-LD |
 
 The CLI calls the same functions for `verify` and `convert`. TypeScript types
-for both npm packages are in [`bindings/trustgraph.d.ts`](../bindings/trustgraph.d.ts).
+for both npm packages are in [`bindings/trustgraph.d.ts`](../bindings/trustgraph.d.ts);
+the WebAssembly web build adds its initializers (`init`, `initSync`) in
+[`bindings/trustgraph-wasm.d.ts`](../bindings/trustgraph-wasm.d.ts).
+[`tests/js/exports.mjs`](../tests/js/exports.mjs) fails when a build's exports
+and the declared functions differ.
 A single smoke test ([`tests/js/smoke.mjs`](../tests/js/smoke.mjs)) runs against
 the native addon, the WebAssembly Node build and the WebAssembly web build, so
 the packages are proven to behave identically.

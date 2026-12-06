@@ -339,7 +339,10 @@ fn main() -> Result<(), trustgraph_core::Error> {
 
 ### JavaScript and TypeScript
 
-Both npm packages have the same API ([types](bindings/trustgraph.d.ts)):
+Both npm packages have the same API ([types](bindings/trustgraph.d.ts)). The
+WebAssembly package's web build also exports its initializers, `init` (the
+default export) and `initSync`, typed in
+[`bindings/trustgraph-wasm.d.ts`](bindings/trustgraph-wasm.d.ts):
 
 ```ts
 import * as tg from "@trustgraph/trustgraph-wasm"; // or "@trustgraph/trustgraph" (native)
@@ -404,6 +407,7 @@ pnpm install
 pnpm run build:node && pnpm run test:node   # native addon
 scripts/build-wasm-package.sh             # WebAssembly package → target/npm/trustgraph-wasm
 pnpm run typecheck
+pnpm run typecheck:wasm                   # after the WebAssembly build
 ```
 
 The signing code is checked against the W3C `eddsa-jcs-2022` test vectors

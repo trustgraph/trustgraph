@@ -20,6 +20,8 @@ a local check mirrors a CI step.
 | WebAssembly | `scripts/build-wasm-package.sh`, then `node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs` | `crates/trustgraph-wasm`, `tests/js/` | `wasm` |
 | JS interop | `node tests/js/interop.mjs <build>` | `tests/js/interop.mjs` | `wasm`, `node-<os>` |
 | types | `pnpm run typecheck` | `bindings/`, `tests/js/types.ts` | `wasm` |
+| wasm package types | `pnpm run typecheck:wasm` (after the WebAssembly build) | `bindings/trustgraph-wasm.d.ts`, `crates/trustgraph-wasm/package.json`, `tests/js/types-wasm.ts` | `wasm` |
+| export parity | `node tests/js/exports.mjs <build>…` (after a build): each build's exports match `bindings/trustgraph.d.ts`, and `tests/js/types.ts` calls every function | `bindings/trustgraph.d.ts`, `tests/js/types.ts`, the bindings' exports | `wasm` (both builds), `node-<os>` |
 | native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
@@ -47,7 +49,7 @@ Before each push, run the narrowest checks that cover the change:
 3. `trustgraph-core` changed: also `scripts/check-core-purity.sh`, and
    `cargo test -p trustgraph-cli` (the CLI's end-to-end tests use the core).
 4. Bindings, `bindings/` or `tests/js/` changed: the WebAssembly or native
-   addon row above.
+   addon row above, and the export parity row on that build.
 5. Shell scripts changed: `shellcheck`.
 6. Docs only: nothing.
 
@@ -85,6 +87,8 @@ There are no owner gates (`--gate`) and no owner-only CI labels.
 - CLI behavior: `crates/trustgraph-cli/tests/cli.rs` (assert_cmd, with the
   `Env` helper for an isolated `TRUST_HOME`).
 - JS surface: `tests/js/smoke.mjs` (both JS builds), `tests/js/interop.mjs`.
+  A new binding function: declare it in `bindings/trustgraph.d.ts` and call it
+  in `tests/js/types.ts`, or `tests/js/exports.mjs` fails.
 
 ## Coverage
 
