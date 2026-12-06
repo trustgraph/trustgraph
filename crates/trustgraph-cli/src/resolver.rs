@@ -10,7 +10,7 @@
 //! checked again ([`Resolver::with_resolved`]), so a key rotation shows up
 //! as soon as it is used, not when the cache expires.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -51,7 +51,9 @@ pub struct Resolver {
     cache_dir: PathBuf,
     offline: bool,
     origin_override: Option<String>,
-    agent: ureq::Agent,
+    /// Built on the first fetch, so a run that never fetches (offline, or
+    /// `did:key` only) never reads the HTTP settings.
+    agent: OnceCell<ureq::Agent>,
     /// DIDs fetched over the network in this run (or attempted).
     fetched: RefCell<HashSet<String>>,
     /// DIDs whose next resolution skips the cache.
@@ -67,12 +69,11 @@ impl Resolver {
                 bail!("{ORIGIN_OVERRIDE_ENV} must be a loopback http:// origin (it is for tests)");
             }
         }
-        let agent = crate::http::agent(Duration::from_secs(20), origin_override.is_none())?;
         Ok(Self {
             cache_dir: home.cache_dir().join("did"),
             offline,
             origin_override,
-            agent,
+            agent: OnceCell::new(),
             fetched: RefCell::default(),
             bypass_cache: RefCell::default(),
         })
@@ -203,6 +204,15 @@ impl Resolver {
         }
     }
 
+    /// The HTTP agent, built on first use.
+    fn agent(&self) -> Result<&ureq::Agent> {
+        if let Some(agent) = self.agent.get() {
+            return Ok(agent);
+        }
+        let agent = crate::http::agent(Duration::from_secs(20), self.origin_override.is_none())?;
+        Ok(self.agent.get_or_init(|| agent))
+    }
+
     /// GETs `url`. `Ok(None)` if it does not exist (404 or 410).
     fn fetch(&self, url: &str) -> Result<Option<String>> {
         if self.offline {
@@ -217,7 +227,7 @@ impl Resolver {
             None => url.to_owned(),
         };
         let mut response =
-            self.agent.get(&target).call().map_err(crate::http::error).with_context(|| format!("fetching {url}"))?;
+            self.agent()?.get(&target).call().map_err(crate::http::error).with_context(|| format!("fetching {url}"))?;
         let status = response.status().as_u16();
         if status == 404 || status == 410 {
             return Ok(None);

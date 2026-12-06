@@ -648,11 +648,11 @@ fn stalled_feeds_time_out_and_pull_goes_on() {
     assert_eq!(reports[1]["added"], 1, "{reports:?}");
     assert_eq!(bob.targets(), ["https://sushi.example"]);
 
-    // The override must be a whole number of seconds.
+    // The override must be a whole number of seconds (read when a fetch starts).
     for value in ["0", "soon", "1.5"] {
         bob.cmd()
             .env("TRUST_HTTP_TIMEOUT", value)
-            .args(["follow", &format!("{}/index.json", good.url)])
+            .args(["pull", &format!("{}/index.json", good.url)])
             .assert()
             .code(1)
             .stderr(predicate::str::contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"));
@@ -673,4 +673,30 @@ fn a_slow_but_steady_feed_is_not_a_stall() {
         &bob.cmd().env("TRUST_HTTP_TIMEOUT", "1").args(["follow", &format!("{bad}/slow/")]).assert().success();
     let report: Json = serde_json::from_slice(&followed.get_output().stdout).unwrap();
     assert_eq!(report["added"], 1, "{report:?}");
+}
+
+#[test]
+fn a_bad_http_timeout_only_matters_when_fetching() {
+    let (alice, bob) = (User::new(), User::new());
+    let signed = alice.run(&["atom", "-t", "https://sushi.example", "-c", "sushi", "-v", "0.9", "--sign"]);
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &[]);
+    let local = site.path().to_str().unwrap();
+
+    // Nothing here makes an HTTP request, so the setting is never read.
+    for args in [&["verify"][..], &["--offline", "verify"]] {
+        bob.cmd().env("TRUST_HTTP_TIMEOUT", "0").args(args).write_stdin(signed.clone()).assert().success();
+    }
+    bob.cmd().env("TRUST_HTTP_TIMEOUT", "0").args(["--offline", "pull", local]).assert().success();
+    bob.cmd().env("TRUST_HTTP_TIMEOUT", "").args(["follow", local]).assert().success();
+
+    // A fetch reads it, and refuses it.
+    let bad = serve_badly(site.path().to_path_buf());
+    bob.cmd()
+        .env("TRUST_HTTP_TIMEOUT", "0")
+        .args(["pull", &format!("{bad}/slow/index.json")])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"));
 }

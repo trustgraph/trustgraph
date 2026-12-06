@@ -13,6 +13,7 @@
 //! - **total**: the `timeout` the caller passes to [`agent`], from the DNS
 //!   lookup to the last byte of the body.
 
+use std::ffi::OsStr;
 use std::io;
 use std::time::Duration;
 
@@ -57,7 +58,15 @@ pub fn agent(timeout: Duration, https_only: bool) -> Result<ureq::Agent> {
 
 /// [`STALL_TIMEOUT`], or [`STALL_TIMEOUT_ENV`] if it is set.
 fn stall_timeout() -> Result<Duration> {
-    let Some(value) = std::env::var_os(STALL_TIMEOUT_ENV) else {
+    parse_stall_timeout(std::env::var_os(STALL_TIMEOUT_ENV).as_deref())
+}
+
+/// Reads a [`STALL_TIMEOUT_ENV`] value: unset or empty means
+/// [`STALL_TIMEOUT`]; otherwise a whole number of seconds, at least 1, as
+/// Rust parses a `u64` (spaces around it are ignored, a leading `+` is
+/// allowed).
+fn parse_stall_timeout(value: Option<&OsStr>) -> Result<Duration> {
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
         return Ok(STALL_TIMEOUT);
     };
     match value.to_str().and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -149,5 +158,37 @@ impl Transport for Stalling {
 
     fn is_tls(&self) -> bool {
         self.inner.is_tls()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(value: Option<&str>) -> Result<Duration> {
+        parse_stall_timeout(value.map(OsStr::new))
+    }
+
+    #[test]
+    fn unset_or_empty_means_the_default() {
+        assert_eq!(parse(None).ok(), Some(STALL_TIMEOUT));
+        assert_eq!(parse(Some("")).ok(), Some(STALL_TIMEOUT));
+    }
+
+    #[test]
+    fn whole_seconds_parse_like_a_u64() {
+        assert_eq!(parse(Some("5")).ok(), Some(Duration::from_secs(5)));
+        assert_eq!(parse(Some(" 5 ")).ok(), Some(Duration::from_secs(5)));
+        assert_eq!(parse(Some("+5")).ok(), Some(Duration::from_secs(5)));
+        assert_eq!(parse(Some(&u64::MAX.to_string())).ok(), Some(Duration::from_secs(u64::MAX)));
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        let too_big = format!("{}0", u64::MAX);
+        for value in ["0", " ", "-5", "1.5", "5s", "soon", too_big.as_str()] {
+            let err = parse(Some(value)).expect_err(value).to_string();
+            assert!(err.contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"), "{value}: {err}");
+        }
     }
 }
