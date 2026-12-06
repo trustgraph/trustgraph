@@ -8,44 +8,78 @@
 //! I/O: other callers keep records wherever suits them.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use trustgraph_core::{ContentId, Query, Record};
 
 /// An append-only NDJSON file of [`Record`]s.
+///
+/// Opening never fails on the file's contents: a line that is not valid
+/// UTF-8 or not a valid record is skipped with a warning on stderr that names
+/// the file and line, and the good records load. A final line with no
+/// newline (what a crash mid-append leaves) is skipped the same way when it
+/// does not parse, and the next [`Store::add`] starts on a fresh line.
 #[derive(Debug)]
 pub struct Store {
     path: PathBuf,
     records: Vec<Record>,
     ids: HashSet<ContentId>,
+    /// One message per skipped line, as printed on stderr.
+    warnings: Vec<String>,
+    /// The file ends without a newline, so the next append must add one first.
+    unterminated: bool,
 }
 
 impl Store {
     /// Opens the store at `path`. A missing file is an empty store.
+    ///
+    /// Fails only when the file cannot be read. Bad lines are skipped with a
+    /// warning on stderr (see [`Store`]).
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let mut store = Self { path, records: Vec::new(), ids: HashSet::new() };
-        match File::open(&store.path) {
-            Ok(file) => {
-                for (n, line) in BufReader::new(file).lines().enumerate() {
-                    let line = line?;
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    let record: Record = serde_json::from_str(&line)
-                        .with_context(|| format!("{}:{}: not a valid record", store.path.display(), n + 1))?;
-                    if store.ids.insert(record.id) {
-                        store.records.push(record);
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        let mut store =
+            Self { path, records: Vec::new(), ids: HashSet::new(), warnings: Vec::new(), unterminated: false };
+        let bytes = match fs::read(&store.path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
             Err(e) => return Err(e).with_context(|| format!("opening {}", store.path.display())),
+        };
+        store.unterminated = bytes.last().is_some_and(|&b| b != b'\n');
+        let line_count = bytes.split(|&b| b == b'\n').count();
+        for (n, line) in bytes.split(|&b| b == b'\n').enumerate() {
+            let last_unterminated = store.unterminated && n + 1 == line_count;
+            if let Err(problem) = store.load_line(line) {
+                let problem =
+                    if last_unterminated { format!("{problem} (incomplete final line, no newline)") } else { problem };
+                let warning = format!("{}:{}: {problem}; line skipped", store.path.display(), n + 1);
+                eprintln!("warning: {warning}");
+                store.warnings.push(warning);
+            }
         }
         Ok(store)
+    }
+
+    /// Parses one line and keeps its record. Blank lines are fine.
+    fn load_line(&mut self, line: &[u8]) -> std::result::Result<(), String> {
+        let line = std::str::from_utf8(line).map_err(|_| "not valid UTF-8".to_owned())?;
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+        let record: Record = serde_json::from_str(line).map_err(|e| format!("not a valid record: {e}"))?;
+        if self.ids.insert(record.id) {
+            self.records.push(record);
+        }
+        Ok(())
+    }
+
+    /// The warnings for lines skipped when the store was opened, each naming
+    /// the file and line (`path:line: problem`). Callers see them on stderr.
+    #[cfg(test)]
+    fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Adds a record. Returns `false` (and writes nothing) if an atom with
@@ -57,7 +91,10 @@ impl Store {
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let mut line = serde_json::to_string(&record)?;
+        // After a crash mid-append the file ends in a partial line: start
+        // on a fresh line so the new record is not glued to it.
+        let mut line = if self.unterminated { "\n".to_owned() } else { String::new() };
+        line.push_str(&serde_json::to_string(&record)?);
         line.push('\n');
         OpenOptions::new()
             .create(true)
@@ -65,6 +102,7 @@ impl Store {
             .open(&self.path)
             .and_then(|mut f| f.write_all(line.as_bytes()))
             .with_context(|| format!("writing {}", self.path.display()))?;
+        self.unterminated = false;
         self.ids.insert(record.id);
         self.records.push(record);
         Ok(true)
@@ -113,7 +151,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.ndjson");
         fs::write(&path, "\n{not json}\n").unwrap();
-        let err = format!("{:#}", Store::open(&path).unwrap_err());
+        // Opening succeeds; the bad line is skipped with a warning naming it.
+        let store = Store::open(&path).unwrap();
+        let err = store.warnings().join("\n");
         assert!(err.contains("s.ndjson:2"), "{err}");
+        assert_eq!(store.warnings().len(), 1, "{err}");
+        // Every good record in the fixture loads (it has none).
+        assert_eq!(store.len(), 0);
     }
 }

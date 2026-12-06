@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 
 const path = resolve(process.argv[2]);
 let tg;
+const wasm = path.includes("trustgraph_wasm");
 if (path.endsWith(".js") && path.includes("/web/")) {
   // The web build: initialize from bytes, as a Worker or Convex query would (no fetch).
   tg = await import(pathToFileURL(path).href);
@@ -179,5 +180,68 @@ assert.match(tg.verifyWith(items[0], { didLog: webvhLog }).error, /webvh/);
 assert.deepEqual(tg.verifyVcJwtWith(jwt, aliceDoc), jwtCheck);
 assert.match(tg.verifyVcJwtWith(jwt, tg.resolveDidKey(bob.did)).error, /issuer/);
 assert.match(tg.verifyVcJwtWith(jwt, { didLog: webvhLog }).error, /webvh/);
+
+// Bad input throws a clean error, and the module stays usable afterwards.
+const nest = (depth) => {
+  let o = {};
+  for (let i = 0; i < depth; i++) o = { a: o };
+  return o;
+};
+const cyclic = {};
+cyclic.a = cyclic;
+assert.throws(() => tg.verify(nest(100000)), /credential: input nested too deeply/);
+assert.throws(() => tg.verify(nest(3000)), /credential: input nested too deeply/);
+assert.throws(() => tg.lens([nest(3000)], alice.did), /items: input nested too deeply/);
+assert.throws(() => tg.verify(cyclic), /credential: cyclic input/);
+assert.throws(() => tg.verifyWith(items[0], [cyclic]), /resolved: cyclic input/);
+assert.equal(tg.verify(nest(127)).valid, false, "127 levels below the root are allowed");
+assert.throws(() => tg.verify(nest(128)), /credential: input nested too deeply/, "128 levels below the root are not");
+assert.equal(tg.verify(items[0]).valid, true);
+for (const call of [
+  () => tg.normalizeId(5),
+  () => tg.normalizeId(null),
+  () => tg.normalizeId(),
+  () => tg.verifyVcJwt(1),
+  () => tg.didDocumentUrl(42),
+  () => tg.signAtom(items[0], 123, now),
+  () => tg.signAtom(items[0], alice.secretKeyMultibase, new Date()),
+  () => tg.lens(items, 5),
+  () => tg.verifyFeed(feed.index, undefined),
+]) {
+  // Same code in both builds; the WebAssembly build also names the argument.
+  assert.throws(call, wasm ? { code: "StringExpected", name: "TypeError" } : { code: "StringExpected" });
+}
+if (wasm) assert.throws(() => tg.signAtom(items[0], 123, now), /^TypeError: signAtom: secretKeyMultibase must be a string, got number$/);
+assert.throws(() => tg.keypairFromSeed("a".repeat(32)), { code: "InvalidArg" });
+assert.match(tg.version(), /^\d+\.\d+\.\d+/);
+
+// Non-JSON input: one rule in both builds (#72). NaN and Infinity throw, never
+// become null; an `undefined` field is left out, as JSON.stringify does;
+// `undefined` anywhere else (a missing argument, an array element) throws.
+const nanAtom = { source: alice.did, target: bob.did, content: "sushi", value: NaN };
+assert.throws(() => tg.signAtom(nanAtom, alice.secretKeyMultibase, now), /^Error: atom: NaN at \/value is not valid JSON$/);
+assert.throws(() => tg.atomId({ ...nanAtom, value: Infinity }), /atom: Infinity at \/value is not valid JSON/);
+assert.throws(() => tg.toReputons([{ source: "urn:a", target: "urn:b", value: -Infinity }]), /items: -Infinity at \/0\/value is not valid JSON/);
+assert.throws(() => tg.lens(items, alice.did, { decay: NaN }), /options: NaN at \/decay is not valid JSON/);
+assert.throws(() => tg.verify({ ...items[0], extra: NaN }), /credential: NaN at \/extra is not valid JSON/);
+assert.equal(tg.verify({ ...items[0], extra: undefined }).valid, true);
+const plainAtom = { source: alice.did, target: bob.did, content: "sushi", value: 1 };
+assert.equal(tg.atomId({ ...plainAtom, expires: undefined }), tg.atomId(plainAtom));
+assert.throws(() => tg.verify(), /^Error: credential is required$/);
+assert.equal(tg.verify(null).valid, false);
+assert.throws(() => tg.lens([items[0], undefined], alice.did), /items: undefined at \/1 is not valid JSON/);
+assert.throws(() => tg.parseAtom({ source: "urn:a", target: "urn:b", f() {} }), /atom: a function at \/f is not valid JSON/);
+// A BigInt is an integer when it fits i64 or u64, and throws otherwise (never
+// a string). Only own enumerable string keys are read, as JSON.stringify does.
+assert.equal(tg.canonicalAtom({ ...plainAtom, value: 1n }), tg.canonicalAtom(plainAtom));
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, value: 2n ** 64n - 1n }), /^Error: (?!atom: a BigInt)/);
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, value: -(2n ** 63n) }), /^Error: (?!atom: a BigInt)/);
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, value: 2n ** 64n }), /atom: a BigInt outside i64::MIN..u64::MAX at \/value is not valid JSON/);
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, extra: { k: 2n ** 70n } }), /atom: a BigInt outside i64::MIN..u64::MAX at \/extra\/k is not valid JSON/);
+const bare = { source: "urn:a", target: "urn:b" };
+const inherited = Object.assign(Object.create({ content: "inherited" }), bare);
+assert.equal(tg.canonicalAtom(inherited), tg.canonicalAtom(bare));
+const hidden = Object.defineProperty({ ...plainAtom, [Symbol("s")]: 1 }, "hidden", { value: 1, enumerable: false });
+assert.equal(tg.canonicalAtom(hidden), tg.canonicalAtom(plainAtom));
 
 console.log(`smoke test passed: ${process.argv[2]}`);
