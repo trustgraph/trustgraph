@@ -1211,7 +1211,7 @@ mod tests {
         let late = dids::sign_atom_as(&atom, &k1, &first, t("2026-03-01T00:00:00Z")).unwrap();
 
         // The index signed with the old key after the rotation.
-        let feed = feed::build_as(&[old.clone()], &k1, &stale, t("2026-03-02T00:00:00Z")).unwrap();
+        let feed = feed::build_as(std::slice::from_ref(&old), &k1, &stale, t("2026-03-02T00:00:00Z")).unwrap();
         assert!(verify_feed_with(&feed.index, &feed.atoms, &first.to_json()).valid, "valid against the old document");
         let result = verify_feed_with(&feed.index, &feed.atoms, &resolved);
         assert!(result.error.unwrap().contains("did not sign"), "the index");
