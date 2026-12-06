@@ -2,6 +2,17 @@
 //
 // `@trustgraph/trustgraph` (native, napi-rs) and `@trustgraph/trustgraph-wasm`
 // (WebAssembly) share this API exactly: both wrap `trustgraph_core::api`.
+//
+// Inputs are read as JSON, with the same rules and messages in both packages.
+// As `JSON.stringify` does, only an object's own enumerable string keys are
+// read, and a field set to `undefined` is left out. A BigInt becomes an
+// integer when it fits a signed or unsigned 64-bit integer. `NaN`, `Infinity`,
+// a larger BigInt, functions, symbols and `undefined` anywhere else (a missing
+// argument, an array element) throw, e.g. "atom: NaN at /value is not valid
+// JSON" or "credential is required". An optional argument may be `undefined`
+// or `null`. Both also throw on JSON input nested over 128 levels deep or
+// cyclic, and on a non-string where a string is expected
+// (`code: "StringExpected"`).
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {

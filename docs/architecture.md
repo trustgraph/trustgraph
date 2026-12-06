@@ -110,6 +110,14 @@ A single smoke test ([`tests/js/smoke.mjs`](../tests/js/smoke.mjs)) runs against
 the native addon, the WebAssembly Node build and the WebAssembly web build, so
 the packages are proven to behave identically.
 
+Both packages check arguments before converting them. A JSON argument nested
+more than 128 levels deep throws `<argument>: input nested too deeply`, and one
+that contains itself throws `<argument>: cyclic input`; the module or process
+stays usable. A non-string where a string is expected throws an error with
+`code: "StringExpected"` (in the WebAssembly build, a `TypeError` naming the
+function and argument), and `keypairFromSeed` takes only a `Uint8Array`
+(`code: "InvalidArg"` otherwise).
+
 ## Where each build fits
 
 | Need | Use | Why |

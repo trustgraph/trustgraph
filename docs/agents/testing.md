@@ -57,6 +57,13 @@ The full suite is the CI run: every check in `AOS_CI_CHECKS_DEFAULT`
 (`.aos-pr-skills.env`). The merger starts it with the `ci-signoff` label.
 `coverage` is informational and not required.
 
+`ci.yml` never runs on a label event, so no other label replaces those
+checks' results (#48). The `ci-signoff` label runs `ci-signoff.yml`, which
+starts `ci.yml` by `workflow_dispatch` on the PR's head branch. That run's
+checks are on the head commit's check runs
+(`gh api repos/<repo>/commits/<sha>/check-runs`), which the merge gate reads;
+`gh pr checks` does not list them.
+
 There are no owner gates (`--gate`) and no owner-only CI labels.
 
 ## Reporting a run

@@ -173,6 +173,13 @@ Plain `http://` URLs are accepted too, since signatures, not TLS, protect the
 content; bare domains always use HTTPS. Proxies are taken from the usual
 `HTTPS_PROXY` / `NO_PROXY` environment variables.
 
+**Timeouts.** A feed fetch fails (`… URL: timed out (…)`, exit code 1) when the host takes more than 15 s to connect, or
+stalls: sends nothing, and takes nothing, for 30 s at a time. A slow host
+that keeps sending is not a stall: each file has up to 5 minutes in all.
+Set `TRUST_HTTP_TIMEOUT` to a whole number of seconds to change the 30 s
+(it applies to DID fetches too, which have 20 s in all). `trust pull`
+reports a feed that timed out and goes on to the next one.
+
 `trust` keeps what it learns about each feed in `following.json` in its home
 directory (`trust info` shows where):
 
