@@ -1,6 +1,6 @@
 //! What each subcommand does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -313,6 +313,10 @@ fn record(resolver: &Resolver, json: Json) -> Result<Record> {
 /// stored credential is checked again rather than trusted; each record that
 /// fails is skipped with a warning on stderr. Without `--signed-only`, every
 /// matching record.
+///
+/// Each `did:web` or `did:webvh` issuer is resolved at most once per run
+/// before its records are checked: a failure is remembered, so an
+/// unreachable issuer costs one lookup, not one per record.
 fn checked<'a>(
     home: &Home,
     offline: bool,
@@ -323,15 +327,27 @@ fn checked<'a>(
         return Ok(records.collect());
     }
     let resolver = Resolver::new(home, offline)?;
+    // Issuer → why it does not resolve (`None`: it resolves).
+    let mut issuers: HashMap<String, Option<String>> = HashMap::new();
     Ok(records
         .filter(|stored| {
             let Some(credential) = &stored.credential else { return false };
-            match record(&resolver, credential.clone()) {
-                Ok(verified)
-                    if verified.credential.is_some() && verified.id == stored.id && verified.atom == stored.atom =>
-                {
-                    true
+            let issuer = credential::from_credential(credential).ok().map(|atom| atom.source);
+            if let Some(issuer) = issuer.filter(|i| !i.starts_with("did:key:")) {
+                let failure = issuers
+                    .entry(issuer)
+                    .or_insert_with_key(|issuer| resolver.resolve(issuer).err().map(|err| format!("{err:#}")));
+                if let Some(failure) = failure {
+                    eprintln!("warning: skipped stored atom {}: its issuer does not resolve: {failure}", stored.id);
+                    return false;
                 }
+            }
+            match record(&resolver, credential.clone()) {
+                Ok(verified) if verified.credential.is_none() => {
+                    eprintln!("warning: skipped stored atom {}: its credential is not signed", stored.id);
+                    false
+                }
+                Ok(verified) if verified.id == stored.id && verified.atom == stored.atom => true,
                 Ok(_) => {
                     eprintln!("warning: skipped stored atom {}: it does not match its credential", stored.id);
                     false
