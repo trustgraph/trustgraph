@@ -14,8 +14,13 @@
 
 use std::collections::BTreeMap;
 
-use napi::bindgen_prelude::Uint8Array;
+use napi::bindgen_prelude::{
+    Array, BigInt, FromNapiValue, JsObjectValue, KeyCollectionMode, KeyConversion, KeyFilter, Object, Uint8Array,
+    Unknown,
+};
+use napi::{JsValue, ValueType};
 use napi_derive::napi;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trustgraph_core::api::{self, LensRequest, WebvhOptions};
 use trustgraph_core::export::ijv::CsvOptions;
@@ -30,11 +35,124 @@ fn json<T: serde::Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
-fn request(options: Option<Value>) -> Result<LensRequest> {
-    match options {
-        None | Some(Value::Null) => Ok(LensRequest::default()),
-        Some(value) => serde_json::from_value(value).map_err(|e| napi::Error::from_reason(format!("options: {e}"))),
+fn reason(message: String) -> napi::Error {
+    napi::Error::from_reason(message)
+}
+
+/// Reads a JavaScript argument as JSON, then as `T`.
+///
+/// The same rules as the WebAssembly package (`crates/trustgraph-wasm`), with
+/// the same messages: an `undefined` object field is left out, as
+/// `JSON.stringify` does; `undefined` anywhere else (a missing argument, an
+/// array element), `NaN`, `Infinity`, functions and symbols throw.
+fn from_js<T: DeserializeOwned>(value: Unknown<'_>, what: &str) -> Result<T> {
+    if value.get_type()? == ValueType::Undefined {
+        return Err(reason(format!("{what} is required")));
     }
+    let json = to_json(value, &mut String::new()).map_err(|e| reason(format!("{what}: {e}")))?;
+    serde_json::from_value(json).map_err(|e| reason(format!("{what}: {e}")))
+}
+
+/// [`from_js`] for an optional argument: `undefined` or `null` is `None`.
+fn optional<T: DeserializeOwned>(value: Option<Unknown<'_>>, what: &str) -> Result<Option<T>> {
+    value.map(|value| from_js(value, what)).transpose()
+}
+
+/// Converts a JavaScript value to JSON. `path` is the JSON Pointer of
+/// `value`, for error messages.
+fn to_json(value: Unknown<'_>, path: &mut String) -> std::result::Result<Value, String> {
+    let napi = |e: napi::Error| e.reason.clone();
+    Ok(match value.get_type().map_err(napi)? {
+        ValueType::Null => Value::Null,
+        ValueType::Boolean => Value::Bool(bool::from_unknown(value).map_err(napi)?),
+        ValueType::Number => {
+            let n = f64::from_unknown(value).map_err(napi)?;
+            if !n.is_finite() {
+                return Err(not_json(&non_finite(n), path));
+            }
+            Value::Number(serde_json::Number::from_unknown(value).map_err(napi)?)
+        }
+        ValueType::String => Value::String(String::from_unknown(value).map_err(napi)?),
+        ValueType::BigInt => bigint(&BigInt::from_unknown(value).map_err(napi)?)
+            .ok_or_else(|| not_json("a BigInt outside i64::MIN..u64::MAX", path))?,
+        ValueType::Undefined => return Err(not_json("undefined", path)),
+        ValueType::Function => return Err(not_json("a function", path)),
+        ValueType::Object if value.is_array().map_err(napi)? => {
+            let array = Array::from_unknown(value).map_err(napi)?;
+            let mut items = Vec::new();
+            for i in 0..array.len() {
+                let Some(item) = array.get::<Unknown<'_>>(i).map_err(napi)? else { break };
+                let len = path.len();
+                path.push('/');
+                path.push_str(&i.to_string());
+                items.push(to_json(item, path)?);
+                path.truncate(len);
+            }
+            Value::Array(items)
+        }
+        ValueType::Object => {
+            let object = Object::from_unknown(value).map_err(napi)?;
+            let mut map = serde_json::Map::new();
+            for key in own_keys(&object).map_err(napi)? {
+                let Some(item) = object.get::<Unknown<'_>>(&key).map_err(napi)? else { continue };
+                let len = path.len();
+                path.push('/');
+                path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                map.insert(key, to_json(item, path)?);
+                path.truncate(len);
+            }
+            Value::Object(map)
+        }
+        _ => return Err(not_json("a symbol", path)),
+    })
+}
+
+/// A `BigInt` as a JSON integer, when it fits `i64` or `u64` (as the
+/// WebAssembly package reads it).
+fn bigint(n: &BigInt) -> Option<Value> {
+    let (i, lossless) = n.get_i64();
+    if lossless {
+        return Some(Value::from(i));
+    }
+    let (_, u, lossless) = n.get_u64();
+    lossless.then(|| Value::from(u))
+}
+
+/// The object's own enumerable string keys, as `Object.keys` and
+/// `JSON.stringify` read them: no inherited keys, no symbols.
+fn own_keys(object: &Object<'_>) -> Result<Vec<String>> {
+    let names = object.get_all_property_names(
+        KeyCollectionMode::OwnOnly,
+        KeyFilter::Enumerable,
+        KeyConversion::NumbersToStrings,
+    )?;
+    let names = Array::from_unknown(names.to_unknown())?;
+    let mut keys = Vec::new();
+    for i in 0..names.len() {
+        let Some(name) = names.get::<Unknown<'_>>(i)? else { continue };
+        if name.get_type()? == ValueType::String {
+            keys.push(String::from_unknown(name)?);
+        }
+    }
+    Ok(keys)
+}
+
+fn non_finite(n: f64) -> String {
+    if n.is_nan() {
+        "NaN".to_owned()
+    } else if n > 0.0 {
+        "Infinity".to_owned()
+    } else {
+        "-Infinity".to_owned()
+    }
+}
+
+fn not_json(what: &str, path: &str) -> String {
+    if path.is_empty() { format!("{what} is not valid JSON") } else { format!("{what} at {path} is not valid JSON") }
+}
+
+fn request(options: Option<Unknown<'_>>) -> Result<LensRequest> {
+    Ok(optional::<LensRequest>(options, "options")?.unwrap_or_default())
 }
 
 /// The library version.
@@ -58,19 +176,22 @@ pub fn generate_keypair() -> Result<Value> {
 
 /// Validates an atom (or extracts it from a credential) and returns it.
 #[napi]
-pub fn parse_atom(input: Value) -> Result<Value> {
+pub fn parse_atom(input: Unknown<'_>) -> Result<Value> {
+    let input: Value = from_js(input, "atom")?;
     json(&core(api::parse_atom(input))?)
 }
 
 /// The atom ID (`bafkrei…`) of an atom, or of the atom in a credential.
 #[napi]
-pub fn atom_id(input: Value) -> Result<String> {
+pub fn atom_id(input: Unknown<'_>) -> Result<String> {
+    let input: Value = from_js(input, "atom")?;
     core(api::atom_id(input))
 }
 
 /// The credential ID (`bafkrei…`) of a credential, proof included.
 #[napi]
-pub fn credential_id(credential: Value) -> Result<String> {
+pub fn credential_id(credential: Unknown<'_>) -> Result<String> {
+    let credential: Value = from_js(credential, "credential")?;
     core(api::credential_id(&credential))
 }
 
@@ -82,57 +203,67 @@ pub fn normalize_id(id: String) -> Result<String> {
 
 /// The canonical JSON (RFC 8785) of an atom, exactly as hashed.
 #[napi]
-pub fn canonical_atom(input: Value) -> Result<String> {
+pub fn canonical_atom(input: Unknown<'_>) -> Result<String> {
+    let input: Value = from_js(input, "atom")?;
     core(api::canonical_atom(input))
 }
 
 /// Converts an atom into an unsigned Verifiable Credential.
 #[napi]
-pub fn to_credential(atom: Value) -> Result<Value> {
+pub fn to_credential(atom: Unknown<'_>) -> Result<Value> {
+    let atom: Value = from_js(atom, "atom")?;
     core(api::to_credential(atom))
 }
 
 /// Signs an atom at time `created` (RFC 3339).
 #[napi]
-pub fn sign_atom(atom: Value, secret_key_multibase: String, created: String) -> Result<Value> {
+pub fn sign_atom(atom: Unknown<'_>, secret_key_multibase: String, created: String) -> Result<Value> {
+    let atom: Value = from_js(atom, "atom")?;
     core(api::sign_atom(atom, &secret_key_multibase, &created))
 }
 
 /// Verifies a signed credential: `{valid, id?, credentialId?, issuer?, atom?, error?}`.
 #[napi]
-pub fn verify(credential: Value) -> Result<Value> {
+pub fn verify(credential: Unknown<'_>) -> Result<Value> {
+    let credential: Value = from_js(credential, "credential")?;
     json(&api::verify(&credential))
 }
 
 /// Builds a feed, `{index, atoms}`, from credentials signed by the key's
 /// owner, stamped `updated` (RFC 3339).
 #[napi]
-pub fn build_feed(credentials: Vec<Value>, secret_key_multibase: String, updated: String) -> Result<Value> {
+pub fn build_feed(credentials: Unknown<'_>, secret_key_multibase: String, updated: String) -> Result<Value> {
+    let credentials: Vec<Value> = from_js(credentials, "credentials")?;
     json(&core(api::build_feed(&credentials, &secret_key_multibase, &updated))?)
 }
 
 /// Verifies a feed owned by a did:key: `{valid, owner?, updated?, ids?, atoms?, error?}`.
 #[napi]
-pub fn verify_feed(index: Value, atoms: String) -> Result<Value> {
+pub fn verify_feed(index: Unknown<'_>, atoms: String) -> Result<Value> {
+    let index: Value = from_js(index, "index")?;
     json(&api::verify_feed(&index, &atoms))
 }
 
 /// Verifies a feed against its owner's resolved DID (a DID document, or
 /// `{didLog, didWitness?}` for a did:webvh owner).
 #[napi]
-pub fn verify_feed_with(index: Value, atoms: String, resolved: Value) -> Result<Value> {
+pub fn verify_feed_with(index: Unknown<'_>, atoms: String, resolved: Unknown<'_>) -> Result<Value> {
+    let index: Value = from_js(index, "index")?;
+    let resolved: Value = from_js(resolved, "resolved")?;
     json(&api::verify_feed_with(&index, &atoms, &resolved))
 }
 
 /// The Agent Lens for `root` over `items`, best first.
 #[napi]
-pub fn lens(items: Vec<Value>, root: String, options: Option<Value>) -> Result<Value> {
+pub fn lens(items: Unknown<'_>, root: String, options: Option<Unknown<'_>>) -> Result<Value> {
+    let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::lens(items, &root, &request(options)?))?)
 }
 
 /// Rollup atoms (unsigned) for `root`'s lens, timestamped `at` (RFC 3339).
 #[napi]
-pub fn rollup(items: Vec<Value>, root: String, options: Option<Value>, at: String) -> Result<Value> {
+pub fn rollup(items: Unknown<'_>, root: String, options: Option<Unknown<'_>>, at: String) -> Result<Value> {
+    let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::rollup(items, &root, &request(options)?, &at))?)
 }
 
@@ -150,52 +281,52 @@ pub fn resolve_did_key(did: String) -> Result<Value> {
 
 /// Verifies a `did:webvh` log and resolves the DID.
 #[napi]
-pub fn resolve_did_webvh(did: String, did_log: String, options: Option<Value>) -> Result<Value> {
-    let options: WebvhOptions = match options {
-        None | Some(Value::Null) => WebvhOptions::default(),
-        Some(value) => serde_json::from_value(value).map_err(|e| napi::Error::from_reason(format!("options: {e}")))?,
-    };
+pub fn resolve_did_webvh(did: String, did_log: String, options: Option<Unknown<'_>>) -> Result<Value> {
+    let options = optional::<WebvhOptions>(options, "options")?.unwrap_or_default();
     json(&core(api::resolve_did_webvh(&did, &did_log, &options))?)
 }
 
 /// Verifies a credential against its issuer's resolved DID.
 #[napi]
-pub fn verify_with(credential: Value, resolved: Value) -> Result<Value> {
+pub fn verify_with(credential: Unknown<'_>, resolved: Unknown<'_>) -> Result<Value> {
+    let credential: Value = from_js(credential, "credential")?;
+    let resolved: Value = from_js(resolved, "resolved")?;
     json(&api::verify_with(&credential, &resolved))
 }
 
 /// Converts atoms, credentials or rollups to one IETF reputation response
 /// (RFC 7071, `application/reputon+json`).
 #[napi]
-pub fn to_reputons(items: Vec<Value>) -> Result<Value> {
+pub fn to_reputons(items: Unknown<'_>) -> Result<Value> {
+    let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::to_reputons(items))?)
 }
 
 /// Converts an IETF reputation response (RFC 7071) to atoms.
 #[napi]
-pub fn from_reputons(response: Value) -> Result<Value> {
+pub fn from_reputons(response: Unknown<'_>) -> Result<Value> {
+    let response: Value = from_js(response, "response")?;
     json(&core(api::from_reputons(response))?)
 }
 
 /// Draws `root`'s lens as a graph: `format` is `"dot"` or `"mermaid"`.
 #[napi]
 pub fn render_lens(
-    items: Vec<Value>,
+    items: Unknown<'_>,
     root: String,
     format: String,
-    options: Option<Value>,
-    labels: Option<Value>,
+    options: Option<Unknown<'_>>,
+    labels: Option<Unknown<'_>>,
 ) -> Result<String> {
-    let labels: BTreeMap<String, String> = match labels {
-        None | Some(Value::Null) => BTreeMap::new(),
-        Some(value) => serde_json::from_value(value).map_err(|e| napi::Error::from_reason(format!("labels: {e}")))?,
-    };
+    let items: Vec<Value> = from_js(items, "items")?;
+    let labels = optional::<BTreeMap<String, String>>(labels, "labels")?.unwrap_or_default();
     core(api::render_lens(items, &root, &format, &request(options)?, labels))
 }
 
 /// Signs an atom as an `application/vc+jwt` (VC-JOSE-COSE, `alg: Ed25519`).
 #[napi]
-pub fn sign_vc_jwt(atom: Value, secret_key_multibase: String, created: String) -> Result<String> {
+pub fn sign_vc_jwt(atom: Unknown<'_>, secret_key_multibase: String, created: String) -> Result<String> {
+    let atom: Value = from_js(atom, "atom")?;
     core(api::sign_vc_jwt(atom, &secret_key_multibase, &created))
 }
 
@@ -207,46 +338,50 @@ pub fn verify_vc_jwt(jwt: String) -> Result<Value> {
 
 /// Verifies an `application/vc+jwt` against its issuer's resolved DID (as for `verifyWith`).
 #[napi]
-pub fn verify_vc_jwt_with(jwt: String, resolved: Value) -> Result<Value> {
+pub fn verify_vc_jwt_with(jwt: String, resolved: Unknown<'_>) -> Result<Value> {
+    let resolved: Value = from_js(resolved, "resolved")?;
     json(&api::verify_vc_jwt_with(&jwt, &resolved))
 }
 
 /// Current atoms in `items` as unsigned CAIP-261 `PeerTrustCredential`s.
 #[napi]
-pub fn to_peer_trust(items: Vec<Value>) -> Result<Value> {
+pub fn to_peer_trust(items: Unknown<'_>) -> Result<Value> {
+    let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::to_peer_trust(items))?)
 }
 
 /// The atoms in a CAIP-261 `PeerTrustCredential` (its proof is not checked).
 #[napi]
-pub fn from_peer_trust(credential: Value) -> Result<Value> {
+pub fn from_peer_trust(credential: Unknown<'_>) -> Result<Value> {
+    let credential: Value = from_js(credential, "credential")?;
     json(&core(api::from_peer_trust(&credential))?)
 }
 
 /// Current atoms in `items` as an OpenRank / EigenTrust `i,j,v` CSV.
 #[napi]
-pub fn to_ijv_csv(items: Vec<Value>, options: Option<Value>) -> Result<String> {
-    let options: CsvOptions = match options {
-        None | Some(Value::Null) => CsvOptions::default(),
-        Some(value) => serde_json::from_value(value).map_err(|e| napi::Error::from_reason(format!("options: {e}")))?,
-    };
+pub fn to_ijv_csv(items: Unknown<'_>, options: Option<Unknown<'_>>) -> Result<String> {
+    let items: Vec<Value> = from_js(items, "items")?;
+    let options = optional::<CsvOptions>(options, "options")?.unwrap_or_default();
     core(api::to_ijv_csv(items, &options))
 }
 
 /// Current atoms in `items` as unsigned AT Protocol labels.
 #[napi]
-pub fn to_atproto_labels(items: Vec<Value>) -> Result<Value> {
+pub fn to_atproto_labels(items: Unknown<'_>) -> Result<Value> {
+    let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::to_atproto_labels(items))?)
 }
 
 /// Current atoms in `items` as unsigned Nostr NIP-32 label events.
 #[napi]
-pub fn to_nostr_labels(items: Vec<Value>) -> Result<Value> {
+pub fn to_nostr_labels(items: Unknown<'_>) -> Result<Value> {
+    let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::to_nostr_labels(items))?)
 }
 
 /// Current atoms in `items` as one schema.org JSON-LD document of `Review`s.
 #[napi]
-pub fn to_schema_org(items: Vec<Value>) -> Result<Value> {
+pub fn to_schema_org(items: Unknown<'_>) -> Result<Value> {
+    let items: Vec<Value> = from_js(items, "items")?;
     core(api::to_schema_org(items))
 }
