@@ -1088,4 +1088,157 @@ mod tests {
         assert!(mermaid.contains("flowchart LR"));
         assert!(render_lens(items, &alice().did, "png", &LensRequest::default(), BTreeMap::new()).is_err());
     }
+
+    /// A `did:web` DID document for `did:web:example.com` whose `key-1` holds
+    /// `key`, listed under `assertionMethod` if `asserts`.
+    fn web_doc(key: &KeyInfo, asserts: bool) -> Json {
+        let id = "did:web:example.com";
+        let method = json!({
+            "id": format!("{id}#key-1"),
+            "type": "Multikey",
+            "controller": id,
+            "publicKeyMultibase": key.public_key_multibase,
+        });
+        let relationship = if asserts { "assertionMethod" } else { "authentication" };
+        json!({ "id": id, "verificationMethod": [method], relationship: ["#key-1"] })
+    }
+
+    #[test]
+    fn render_lens_rejects_bad_options_and_items() {
+        let items = vec![json!({ "source": alice().did, "target": "urn:x", "value": "1" })];
+        let render =
+            |items: Vec<Json>, request: &LensRequest| render_lens(items, &alice().did, "dot", request, BTreeMap::new());
+        assert!(render(items.clone(), &LensRequest::default()).is_ok());
+        let bad_requests = [
+            LensRequest { depth: 0, ..LensRequest::default() },
+            LensRequest { depth: 11, ..LensRequest::default() },
+            LensRequest { decay: 1.5, ..LensRequest::default() },
+            LensRequest { min_value: Some(-2.0), ..LensRequest::default() },
+            LensRequest { min_value: Some(0.5), max_value: Some(0.0), ..LensRequest::default() },
+        ];
+        for request in &bad_requests {
+            assert!(render(items.clone(), request).is_err(), "{request:?}");
+        }
+        let mut bad_items = items.clone();
+        bad_items.push(json!({ "source": alice().did }));
+        let err = render(bad_items, &LensRequest::default()).unwrap_err();
+        assert!(err.to_string().contains("item 2"), "{err}");
+        let mut forged = signed("urn:x", "0.9");
+        forged["credentialSubject"]["value"] = json!("-1");
+        assert!(render(vec![forged], &LensRequest::default()).is_err(), "signed items are verified");
+        let err = render_lens(items, &alice().did, "svg", &LensRequest::default(), BTreeMap::new()).unwrap_err();
+        assert!(err.to_string().contains("svg"), "{err}");
+    }
+
+    #[test]
+    fn verify_with_rejects_a_wrong_resolved_document() {
+        let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        let alice_key = Keypair::from_seed(&[1; 32]);
+        let bob = keypair_from_seed(&[2; 32]).unwrap();
+        let doc = web_doc(&alice(), true);
+        let parsed = DidDocument::from_json(&doc).unwrap();
+        let atom = TrustAtom::new("did:web:example.com", "https://sushi.example").with_value("0.5".parse().unwrap());
+        let credential = dids::sign_atom_as(&atom, &alice_key, &parsed, t("2026-01-02T00:00:00Z")).unwrap();
+        let jwt = jose::sign_atom_as(
+            &atom.clone().with_timestamp(t("2026-01-02T00:00:00Z")),
+            &alice_key,
+            &parsed,
+            t("2026-01-02T00:00:00Z"),
+        )
+        .unwrap();
+        assert!(verify_with(&credential, &doc).valid);
+        assert!(verify_vc_jwt_with(&jwt, &doc).valid);
+
+        // The right DID, but its key is someone else's.
+        let swapped = verify_with(&credential, &web_doc(&bob, true));
+        assert!(swapped.error.as_deref().unwrap().contains("signature"), "{swapped:?}");
+        assert!(!verify_vc_jwt_with(&jwt, &web_doc(&bob, true)).valid);
+        // The right key, but not one the DID may assert with.
+        let not_asserting = verify_with(&credential, &web_doc(&alice(), false));
+        assert!(not_asserting.error.as_deref().unwrap().contains("assertionMethod"), "{not_asserting:?}");
+        assert!(!verify_vc_jwt_with(&jwt, &web_doc(&alice(), false)).valid);
+        // Not a DID document at all.
+        assert!(!verify_with(&credential, &json!({ "id": "not a did" })).valid);
+        assert!(!verify_vc_jwt_with(&jwt, &json!([])).valid);
+    }
+
+    #[test]
+    fn verify_feed_with_rejects_mismatched_and_forged_owners() {
+        let items = vec![signed("https://a.example", "0.5")];
+        let feed = build_feed(&items, &alice().secret_key_multibase, "2026-01-01T00:00:00Z").unwrap();
+        let bob = keypair_from_seed(&[2; 32]).unwrap();
+
+        // Another DID's document.
+        let other = verify_feed_with(&feed.index, &feed.atoms, &resolve_did_key(&bob.did).unwrap());
+        assert!(!other.valid);
+        assert!(other.error.unwrap().contains("owned by"));
+        // The owner's DID, but someone else's key.
+        let mut forged = resolve_did_key(&alice().did).unwrap();
+        forged["verificationMethod"][0]["publicKeyMultibase"] = json!(bob.public_key_multibase);
+        let forged = verify_feed_with(&feed.index, &feed.atoms, &forged);
+        assert!(forged.error.unwrap().contains("did not sign"), "the index is checked against the document");
+        // Not a DID document, or another DID's log.
+        assert!(!verify_feed_with(&feed.index, &feed.atoms, &json!({ "id": 5 })).valid);
+        assert!(!verify_feed_with(&feed.index, &feed.atoms, &json!({ "didLog": "" })).valid);
+
+        // A did:web owner: the document's key must be an assertion key.
+        let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        let key = Keypair::from_seed(&[1; 32]);
+        let doc = web_doc(&alice(), true);
+        let owner = dids::Resolved::Document(Box::new(DidDocument::from_json(&doc).unwrap()));
+        let atom = TrustAtom::new("did:web:example.com", "https://sushi.example").with_value("0.5".parse().unwrap());
+        let credential =
+            dids::sign_atom_as(&atom, &key, &DidDocument::from_json(&doc).unwrap(), t("2026-01-02T00:00:00Z")).unwrap();
+        let web = feed::build_as(&[credential], &key, &owner, t("2026-01-03T00:00:00Z")).unwrap();
+        assert!(verify_feed_with(&web.index, &web.atoms, &doc).valid);
+        assert!(!verify_feed_with(&web.index, &web.atoms, &web_doc(&alice(), false)).valid);
+        assert!(!verify_feed_with(&web.index, &web.atoms, &web_doc(&bob, true)).valid);
+    }
+
+    #[test]
+    fn verify_feed_with_rejects_rotated_out_keys() {
+        let k1 = Keypair::from_seed(&[1; 32]);
+        let k2 = Keypair::from_seed(&[2; 32]);
+        let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        let (did, log) = webvh::create_identity("example.com", &k1, &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let atom = TrustAtom::new(did.clone(), "https://sushi.example").with_value("0.5".parse().unwrap());
+        let old = dids::sign_atom_as(&atom, &k1, &first, t("2026-01-02T00:00:00Z")).unwrap();
+        let log = webvh::rotate_identity(&did, &log, &k1, &k2, None, t("2026-02-01T00:00:00Z")).unwrap();
+        let resolved = json!({ "didLog": log });
+        // The rotated-out key, used after the rotation, as if it still counted.
+        let stale = dids::Resolved::Document(Box::new(first.clone()));
+        let late = dids::sign_atom_as(&atom, &k1, &first, t("2026-03-01T00:00:00Z")).unwrap();
+
+        // The index signed with the old key after the rotation.
+        let feed = feed::build_as(&[old.clone()], &k1, &stale, t("2026-03-02T00:00:00Z")).unwrap();
+        assert!(verify_feed_with(&feed.index, &feed.atoms, &first.to_json()).valid, "valid against the old document");
+        let result = verify_feed_with(&feed.index, &feed.atoms, &resolved);
+        assert!(result.error.unwrap().contains("did not sign"), "the index");
+
+        // A valid index (signed before the rotation), but an atom signed with the old key after it.
+        let feed = feed::build_as(&[old, late], &k1, &stale, t("2026-01-15T00:00:00Z")).unwrap();
+        assert!(verify_feed_with(&feed.index, &feed.atoms, &first.to_json()).valid, "valid against the old document");
+        let result = verify_feed_with(&feed.index, &feed.atoms, &resolved);
+        assert!(result.error.unwrap().contains("line 2"), "the second atom");
+    }
+
+    #[test]
+    fn did_document_url_rejects_non_web_dids() {
+        assert_eq!(
+            did_document_url("did:web:example.com%3A8443").unwrap(),
+            "https://example.com:8443/.well-known/did.json"
+        );
+        assert_eq!(did_document_url("did:web:example.com#key-1").unwrap(), "https://example.com/.well-known/did.json");
+        for bad in [
+            "",
+            "example.com",
+            "https://example.com/did.json",
+            "did:web:",
+            "did:web:example.com%3A99999",
+            "did:example:123",
+        ] {
+            assert!(did_document_url(bad).is_err(), "{bad}");
+        }
+    }
 }
