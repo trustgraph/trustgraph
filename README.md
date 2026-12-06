@@ -332,10 +332,14 @@ fn main() -> Result<(), trustgraph_core::Error> {
 
 ### JavaScript and TypeScript
 
-Both npm packages have the same API ([types](bindings/trustgraph.d.ts)):
+Both npm packages have the same API ([types](bindings/trustgraph.d.ts)). In a
+browser, the WebAssembly package loads its `.wasm` first with `await init()`;
+Node and the native package need no init. Bundler and plain-ESM setups:
+[the wasm quickstart](crates/trustgraph-wasm/README.md#browser-quickstart).
 
 ```ts
-import * as tg from "@trustgraph/trustgraph-wasm"; // or "@trustgraph/trustgraph" (native)
+import init, * as tg from "@trustgraph/trustgraph-wasm";
+await init(); // browsers; Node and the native "@trustgraph/trustgraph" (import * as tg) need none
 
 const me = tg.generateKeypair(); // or tg.keypairFromSeed(yourOwn32Bytes)
 const credential = tg.signAtom(
