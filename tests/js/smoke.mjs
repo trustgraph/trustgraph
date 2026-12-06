@@ -195,6 +195,7 @@ assert.throws(() => tg.lens([nest(3000)], alice.did), /items: input nested too d
 assert.throws(() => tg.verify(cyclic), /credential: cyclic input/);
 assert.throws(() => tg.verifyWith(items[0], [cyclic]), /resolved: cyclic input/);
 assert.equal(tg.verify(nest(127)).valid, false, "127 levels below the root are allowed");
+assert.throws(() => tg.verify(nest(128)), /credential: input nested too deeply/, "128 levels below the root are not");
 assert.equal(tg.verify(items[0]).valid, true);
 for (const call of [
   () => tg.normalizeId(5),
