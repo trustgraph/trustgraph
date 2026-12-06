@@ -231,5 +231,17 @@ assert.throws(() => tg.verify(), /^Error: credential is required$/);
 assert.equal(tg.verify(null).valid, false);
 assert.throws(() => tg.lens([items[0], undefined], alice.did), /items: undefined at \/1 is not valid JSON/);
 assert.throws(() => tg.parseAtom({ source: "urn:a", target: "urn:b", f() {} }), /atom: a function at \/f is not valid JSON/);
+// A BigInt is an integer when it fits i64 or u64, and throws otherwise (never
+// a string). Only own enumerable string keys are read, as JSON.stringify does.
+assert.equal(tg.canonicalAtom({ ...plainAtom, value: 1n }), tg.canonicalAtom(plainAtom));
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, value: 2n ** 64n - 1n }), /^Error: (?!atom: a BigInt)/);
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, value: -(2n ** 63n) }), /^Error: (?!atom: a BigInt)/);
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, value: 2n ** 64n }), /atom: a BigInt outside i64::MIN..u64::MAX at \/value is not valid JSON/);
+assert.throws(() => tg.canonicalAtom({ ...plainAtom, extra: { k: 2n ** 70n } }), /atom: a BigInt outside i64::MIN..u64::MAX at \/extra\/k is not valid JSON/);
+const bare = { source: "urn:a", target: "urn:b" };
+const inherited = Object.assign(Object.create({ content: "inherited" }), bare);
+assert.equal(tg.canonicalAtom(inherited), tg.canonicalAtom(bare));
+const hidden = Object.defineProperty({ ...plainAtom, [Symbol("s")]: 1 }, "hidden", { value: 1, enumerable: false });
+assert.equal(tg.canonicalAtom(hidden), tg.canonicalAtom(plainAtom));
 
 console.log(`smoke test passed: ${process.argv[2]}`);
