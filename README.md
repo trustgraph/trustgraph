@@ -7,9 +7,7 @@ The [Trust Graph](https://trustgraph.net) monorepo: the protocol's reference
 implementation and every project built on it. Trust Graph is an open protocol
 for sourcing and rendering trust relationships.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
-```
+To try it, see [Install](#install).
 
 Everything rests on one pure Rust core, shipped as a command line tool
 (`trust`), a WebAssembly package and a native Node.js module. See
@@ -42,40 +40,49 @@ Everything rests on one pure Rust core, shipped as a command line tool
 
 ## Install
 
+There is no release yet. Until the first one, build from source (needs
+[Rust](https://rustup.rs) 1.85 or newer). Each route below says whether it
+works today.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
 ```
 
-This puts `trust` in `~/.local/bin` (set `TRUST_INSTALL_DIR` to change it). It
-runs the installer from the latest [release](https://github.com/trustgraph/trustgraph/releases),
-which picks the prebuilt binary for your platform (Linux glibc or musl, macOS,
-on x86_64 or Arm), checks its SHA-256 and adds `~/.local/bin` to your PATH
-(`| sh -s -- --no-modify-path` skips that). With no release for your platform it
-builds from source, which needs [Rust](https://rustup.rs) 1.85 or newer.
-[Read the script](install.sh) before you run it if you like.
+**Install script: live once the code lands on `main`.** The code is on the
+`next` branch today, and this URL reads `main`, so it works once `next` merges
+into `main` ([#46](https://github.com/trustgraph/trustgraph/pull/46)). The
+script puts `trust` in `~/.local/bin` (set `TRUST_INSTALL_DIR` to change it).
+It tries the installer from the latest
+[release](https://github.com/trustgraph/trustgraph/releases); with no release,
+or none for your platform, it builds from source with cargo. With a release,
+the installer picks the prebuilt binary for your platform, checks its SHA-256
+and adds `~/.local/bin` to your PATH (`| sh -s -- --no-modify-path` skips
+that). [Read the script](install.sh) before you run it if you like.
 
-Windows support is experimental: releases include a Windows binary and a
-PowerShell installer (`trustgraph-cli-installer.ps1` on the
-[release page](https://github.com/trustgraph/trustgraph/releases)), but we
-have not tested them on Windows yet. If you try them, please
+**Prebuilt binaries: pending the first release.** Linux (glibc or musl) and
+macOS, on x86_64 or Arm, on the
+[release page](https://github.com/trustgraph/trustgraph/releases).
+
+**Windows: experimental.** Releases are set up to include a Windows binary and
+a PowerShell installer (`trustgraph-cli-installer.ps1`), but none has been
+published or tested on Windows yet. If you try one, please
 [tell us how it went](https://github.com/trustgraph/trustgraph/issues).
 
-Or install with cargo:
+With cargo:
 
 ```sh
-cargo install trustgraph-cli        # from crates.io
-cargo install --git https://github.com/trustgraph/trustgraph trustgraph-cli   # latest main
+cargo install --path crates/trustgraph-cli   # from a checkout: live
+cargo install --git https://github.com/trustgraph/trustgraph trustgraph-cli   # latest main: live once #46 merges
+cargo install trustgraph-cli                 # from crates.io: pending the first release
 ```
 
-Or from a checkout: `cargo install --path crates/trustgraph-cli`.
+**JavaScript packages: pending the first release.** On npm they will be
+`@trustgraph/trustgraph-wasm` (WebAssembly) and `@trustgraph/trustgraph`
+(native, prebuilt for Linux and macOS, plus experimental Windows builds):
+`pnpm add @trustgraph/trustgraph-wasm`. To build them locally today, see
+[architecture](docs/architecture.md#building).
 
-The JavaScript packages are `@trustgraph/trustgraph-wasm` (WebAssembly) and
-`@trustgraph/trustgraph` (native, prebuilt for Linux and macOS, plus
-experimental Windows builds) on npm: `pnpm add @trustgraph/trustgraph-wasm`.
-To build them locally, see [architecture](docs/architecture.md#building).
-Releases are cut as described in [docs/releasing.md](docs/releasing.md); until
-the first one, the prebuilt binaries, crates.io and npm routes are not live
-yet and the script builds from source.
+Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## Quick start
 
