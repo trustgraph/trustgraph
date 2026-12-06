@@ -14,7 +14,10 @@
 
 use std::collections::BTreeMap;
 
-use napi::bindgen_prelude::{Array, FromNapiValue, Object, Uint8Array, Unknown};
+use napi::bindgen_prelude::{
+    Array, BigInt, FromNapiValue, JsObjectValue, KeyCollectionMode, KeyConversion, KeyFilter, Object, Uint8Array,
+    Unknown,
+};
 use napi::{JsValue, ValueType};
 use napi_derive::napi;
 use serde::de::DeserializeOwned;
@@ -70,7 +73,8 @@ fn to_json(value: Unknown<'_>, path: &mut String) -> std::result::Result<Value, 
             Value::Number(serde_json::Number::from_unknown(value).map_err(napi)?)
         }
         ValueType::String => Value::String(String::from_unknown(value).map_err(napi)?),
-        ValueType::BigInt => Value::from_unknown(value).map_err(napi)?,
+        ValueType::BigInt => bigint(&BigInt::from_unknown(value).map_err(napi)?)
+            .ok_or_else(|| not_json("a BigInt outside i64::MIN..u64::MAX", path))?,
         ValueType::Undefined => return Err(not_json("undefined", path)),
         ValueType::Function => return Err(not_json("a function", path)),
         ValueType::Object if value.is_array().map_err(napi)? => {
@@ -89,7 +93,7 @@ fn to_json(value: Unknown<'_>, path: &mut String) -> std::result::Result<Value, 
         ValueType::Object => {
             let object = Object::from_unknown(value).map_err(napi)?;
             let mut map = serde_json::Map::new();
-            for key in Object::keys(&object).map_err(napi)? {
+            for key in own_keys(&object).map_err(napi)? {
                 let Some(item) = object.get::<Unknown<'_>>(&key).map_err(napi)? else { continue };
                 let len = path.len();
                 path.push('/');
@@ -101,6 +105,36 @@ fn to_json(value: Unknown<'_>, path: &mut String) -> std::result::Result<Value, 
         }
         _ => return Err(not_json("a symbol", path)),
     })
+}
+
+/// A `BigInt` as a JSON integer, when it fits `i64` or `u64` (as the
+/// WebAssembly package reads it).
+fn bigint(n: &BigInt) -> Option<Value> {
+    let (i, lossless) = n.get_i64();
+    if lossless {
+        return Some(Value::from(i));
+    }
+    let (_, u, lossless) = n.get_u64();
+    lossless.then(|| Value::from(u))
+}
+
+/// The object's own enumerable string keys, as `Object.keys` and
+/// `JSON.stringify` read them: no inherited keys, no symbols.
+fn own_keys(object: &Object<'_>) -> Result<Vec<String>> {
+    let names = object.get_all_property_names(
+        KeyCollectionMode::OwnOnly,
+        KeyFilter::Enumerable,
+        KeyConversion::NumbersToStrings,
+    )?;
+    let names = Array::from_unknown(names.to_unknown())?;
+    let mut keys = Vec::new();
+    for i in 0..names.len() {
+        let Some(name) = names.get::<Unknown<'_>>(i)? else { continue };
+        if name.get_type()? == ValueType::String {
+            keys.push(String::from_unknown(name)?);
+        }
+    }
+    Ok(keys)
 }
 
 fn non_finite(n: f64) -> String {
