@@ -239,8 +239,8 @@
 #      with the head to merge again (#37). STOP unless it reads `ahead` or
 #      `identical`, or the narrow rule passes what the base gained since that
 #      head's merge base (#52).
-#   6. `lib/closing-links.sh` first, on both paths: when the base is
-#      AOS_BASE_BRANCH, every issue the body closes must be in the forge's
+#   6. `lib/closing-links.sh` first, on both paths: when the base is the
+#      repo's default branch, every issue the body closes must be in the forge's
 #      `closingIssuesReferences`. A retarget (a stack's lower PR merged) can
 #      drop one; one re-save of the body restores it. Still missing is a STOP
 #      with nothing merged; a broken read is INSTRUMENT. Then
@@ -1180,7 +1180,11 @@ fi
 # ── 6. merge ─────────────────────────────────────────────────────────────────
 # The closing links first: a retarget can drop one, and the merge is the last
 # moment a dropped link can be restored rather than found as an open issue.
-"$CLOSING" "$PR" "${AOS_BASE_BRANCH:-main}" >"$TD/links" 2>"$TD/links.err"; cl=$?
+# The repo's default branch, not AOS_BASE_BRANCH: GitHub links closing issues
+# only on a PR into the default branch, and a fleet base like `next` is not it.
+DEFAULT_BRANCH="$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>"$TD/default.err")" && [ -n "$DEFAULT_BRANCH" ] \
+  || instrument "cannot read the repo's default branch before the merge: $(head -n 1 "$TD/default.err")"
+"$CLOSING" "$PR" "$DEFAULT_BRANCH" >"$TD/links" 2>"$TD/links.err"; cl=$?
 sed 's/^/        /' "$TD/links"
 case "$cl" in
   0) : ;;
