@@ -221,7 +221,10 @@ otherwise its `did:key`. The index is signed with the key's current
 `assertionMethod` entry. For a `did:webvh`, publish the DID's log
 (`did.jsonl`) next to the feed, for example both on the same GitHub Pages
 site, and republish the log after `trust did webvh rotate`. Unsigned atoms
-are skipped (with a note on stderr). With
+are skipped (with a note on stderr). The store is a plain file, so each
+stored credential is verified again first, against the key's own DID
+document (no network): if one fails or no longer matches its stored atom,
+`trust publish` names it in an `error:`, writes no feed and exits 1. With
 `--well-known` it also creates an empty `.nojekyll` at the site root, because
 GitHub Pages (Jekyll) does not serve directories that start with a dot.
 
