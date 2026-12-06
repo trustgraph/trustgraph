@@ -27,6 +27,19 @@ use crate::{
     export, jose,
 };
 
+/// The deepest nesting of arrays and objects the JavaScript bindings accept
+/// in one argument. Both bindings check it before converting a JS value, so
+/// deep or cyclic input throws an error instead of overflowing the stack.
+pub const MAX_INPUT_DEPTH: usize = 128;
+
+/// The error both JavaScript bindings throw for input nested deeper than
+/// [`MAX_INPUT_DEPTH`], prefixed with the argument's name.
+pub const INPUT_TOO_DEEP: &str = "input nested too deeply";
+
+/// The error both JavaScript bindings throw for an argument that contains
+/// itself, prefixed with the argument's name.
+pub const CYCLIC_INPUT: &str = "cyclic input";
+
 /// The core's version.
 #[must_use]
 pub fn version() -> &'static str {
