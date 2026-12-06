@@ -1,3 +1,7 @@
 /target
 node_modules/
 /tmp/
+
+# pr-skills
+__pycache__/
+.pytest_cache/

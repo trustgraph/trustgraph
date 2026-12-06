@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PR Report</title>
+<style>
+.viz-root{
+  color-scheme:light;
+  --page:#f9f9f9; --surface-1:#ffffff; --text-primary:#191919; --text-secondary:#666666;
+  --grid:#e7e7e7; --axis:#c2c2c2; --border:rgba(11,11,11,.10); --wash:rgba(11,11,11,.05); --sel:rgba(37,125,224,.10);
+  --shadow:0 6px 24px rgba(0,0,0,.14);
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac;
+  --good:#0aac23; --warning:#fbb315; --critical:#dc3c3d; --warning-wash:rgba(251,179,21,.18);
+  --up-good:#006c10; --down-bad:#b4282a;
+}
+@media (prefers-color-scheme:dark){
+  :root:where(:not([data-theme="light"])) .viz-root{
+    color-scheme:dark;
+    --page:#0b0b0b; --surface-1:#191919; --text-primary:#efefef; --text-secondary:#9c9c9c;
+    --grid:#303030; --axis:#474747; --border:rgba(255,255,255,.12); --wash:rgba(255,255,255,.06); --sel:rgba(51,140,237,.16);
+    --shadow:0 6px 24px rgba(0,0,0,.6);
+    --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b;
+    --up-good:#53c556; --down-bad:#eb6263;
+  }
+}
+:root[data-theme="dark"] .viz-root{
+  color-scheme:dark;
+  --page:#0b0b0b; --surface-1:#191919; --text-primary:#efefef; --text-secondary:#9c9c9c;
+  --grid:#303030; --axis:#474747; --border:rgba(255,255,255,.12); --wash:rgba(255,255,255,.06); --sel:rgba(51,140,237,.16);
+  --shadow:0 6px 24px rgba(0,0,0,.6);
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b;
+  --up-good:#53c556; --down-bad:#eb6263;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.viz-root{background:var(--page);color:var(--text-primary);padding:24px 28px 48px}
+.wrap{max-width:1180px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;gap:16px;justify-content:space-between;margin-bottom:14px}
+h1{font-size:20px;margin:0 0 4px;font-weight:650}
+.sub{color:var(--text-secondary);font-size:13px}
+.controls{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+select,button{font:inherit;font-size:13px;color:var(--text-primary);background:var(--surface-1);border:1px solid var(--border);border-radius:8px;padding:6px 10px;cursor:pointer}
+button:hover,select:hover{background:var(--wash)}
+label.ctl{font-size:12px;color:var(--text-secondary);display:flex;flex-direction:column;gap:3px}
+
+/* Day navigator */
+.daynav{position:sticky;top:0;z-index:5;background:var(--page);padding:8px 0 12px;margin-bottom:2px;display:flex;align-items:stretch;gap:6px}
+.daynav .arrow{width:36px;padding:0;font-size:16px;display:flex;align-items:center;justify-content:center}
+.daynav .arrow:disabled{opacity:.35;cursor:default;background:var(--surface-1)}
+.chips{display:grid;grid-auto-flow:column;grid-template-columns:150px;grid-auto-columns:minmax(98px,1fr);gap:6px;flex:1;overflow-x:auto;scrollbar-width:thin}
+.chip .dd,.chip .dm,.chip .dw{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.chips.compact{grid-auto-columns:minmax(74px,1fr)}
+.chips.compact .chip{padding:5px 8px}
+.chip.partial{border-style:dashed}
+.warn{display:inline-block;font-size:11px;color:var(--text-primary);background:var(--warning-wash);border-radius:6px;padding:1px 6px;margin-left:4px;font-weight:500}
+.notice{font-size:12.5px;background:var(--warning-wash);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin:0 0 14px}
+.chip{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;padding:6px 10px;border-radius:10px;line-height:1.25}
+.chip .dw{font-size:11px;color:var(--text-secondary)}
+.chip .dd{font-size:13px;font-weight:600}
+.chip .dm{font-size:11px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.chip[aria-pressed="true"]{border-color:var(--s1);box-shadow:inset 0 0 0 1px var(--s1);background:var(--sel)}
+.chip .spark{display:flex;gap:2px;align-items:flex-end;height:12px;margin-top:2px}
+.chip .spark i{display:block;width:5px;border-radius:2px 2px 0 0;background:var(--s3)}
+.hint{font-size:11px;color:var(--text-secondary);margin:0 0 14px}
+kbd{font-family:inherit;font-size:10.5px;border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px}
+
+.card{background:var(--surface-1);border:1px solid var(--border);border-radius:12px;padding:16px 18px}
+.card h2{font-size:14px;margin:0 0 2px;font-weight:600}
+.card .note{font-size:12px;color:var(--text-secondary);margin:0 0 12px}
+.grid{display:grid;gap:14px}
+.kpis{grid-template-columns:repeat(4,1fr);margin-bottom:14px}
+.kpi{padding:12px 16px}
+.kpi .label{font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:6px}
+.kpi .value{font-size:26px;font-weight:600;margin:4px 0 2px;white-space:nowrap}
+.kpi .value small{font-size:15px;font-weight:500;color:var(--text-secondary)}
+.kpi .delta{font-size:12px;color:var(--text-secondary)}
+.delta .up-good{color:var(--up-good)} .delta .down-bad{color:var(--down-bad)} .delta .flat{color:var(--text-secondary)}
+.info{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;border:1.3px solid var(--text-secondary);color:var(--text-secondary);font-size:10px;font-weight:700;font-style:normal;cursor:help;font-family:Georgia,serif;line-height:1}
+.info:hover,.info:focus{border-color:var(--s1);color:var(--s1);outline:none}
+.two{grid-template-columns:1fr 1fr;margin-bottom:14px}
+.wide{grid-template-columns:2fr 1fr;margin-bottom:14px}
+@media (max-width:900px){.two,.wide{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}}
+.summary ul{margin:6px 0 0;padding-left:18px;font-size:13.5px;line-height:1.55}
+.summary li{margin-bottom:4px}
+.summary h3{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--text-secondary);margin:14px 0 2px;font-weight:600}
+.summary h3:first-of-type{margin-top:4px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--text-secondary);margin-bottom:6px}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.sw{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+svg{display:block;width:100%;height:auto;overflow:visible}
+svg text{font-family:inherit;font-size:11px;fill:var(--text-secondary)}
+svg .lbl{fill:var(--text-primary)}
+svg .seltxt{fill:var(--text-primary);font-weight:600}
+.hit{fill:transparent;cursor:pointer}
+.hit:hover{fill:var(--wash)}
+.dim{opacity:.28;transition:opacity .15s}
+.empty{font-size:13px;color:var(--text-secondary);padding:30px 0;text-align:center}
+
+/* Tooltip: lives inside .viz-root so it gets the theme variables */
+#tip{position:fixed;pointer-events:none;background:var(--surface-1);color:var(--text-primary);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;box-shadow:var(--shadow);display:none;z-index:20;min-width:150px;max-width:300px;line-height:1.45}
+#tip .t{font-weight:600;margin-bottom:4px}
+#tip .r{display:flex;justify-content:space-between;gap:14px;font-variant-numeric:tabular-nums}
+#tip .r span{display:inline-flex;align-items:center;gap:6px}
+#tip p{margin:0 0 6px} #tip p:last-child{margin:0}
+
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font-weight:600;text-align:left;color:var(--text-secondary);font-size:12px;border-bottom:1px solid var(--axis);padding:6px 8px;white-space:nowrap}
+td{padding:7px 8px;border-bottom:1px solid var(--grid);font-variant-numeric:tabular-nums;vertical-align:middle}
+td.num,th.num{text-align:right}
+tr:hover td{background:var(--wash)}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--border);white-space:nowrap}
+.pill .dot{width:7px;height:7px;border-radius:50%}
+.ev{font-size:11px;color:var(--text-secondary);white-space:nowrap}
+.inbar{height:8px;border-radius:0 4px 4px 0;background:var(--s1);display:inline-block;vertical-align:middle;margin-right:8px}
+.tbl-toggle{font-size:12px;padding:3px 8px;float:right;margin-top:-4px}
+.datatable{display:none;margin-top:10px}
+.datatable.on{display:table}
+a{color:var(--s1)}
+td.title{max-width:420px}
+.machine{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);border:1px solid var(--border);border-radius:999px;padding:2px 10px;margin-top:6px;background:var(--surface-1)}
+.machine b{color:var(--text-primary);font-weight:600}
+svg a text.lbl{fill:var(--s1)}
+svg a:hover text.lbl{text-decoration:underline}
+svg .ptitle{fill:var(--text-primary);font-weight:600;font-size:11.5px}
+.more{margin-top:10px}
+footer{margin-top:22px;font-size:12px;color:var(--text-secondary);line-height:1.6}
+code{font-size:12px}
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+
+<header>
+  <div>
+    <h1>PR Report · <span id="repo"></span></h1>
+    <div class="sub" id="subtitle"></div>
+    <div class="machine" id="machine"></div>
+  </div>
+  <div class="controls">
+    <label class="ctl">Report <select id="past" aria-label="Open another report"></select></label>
+    <label class="ctl">Theme <button id="theme">Auto</button></label>
+  </div>
+</header>
+
+<nav class="daynav" aria-label="Choose a column">
+  <button class="arrow" id="prev" aria-label="Previous">‹</button>
+  <div class="chips" id="chips"></div>
+  <button class="arrow" id="next" aria-label="Next">›</button>
+</nav>
+<div class="hint">Click a column, or a bar in any chart. Keys: <kbd>←</kbd> <kbd>→</kbd> step, <kbd>Esc</kbd> back to all.</div>
+<div class="notice" id="notice" hidden></div>
+
+<section class="grid kpis" id="kpis"></section>
+
+<section class="grid wide">
+  <div class="card">
+    <h2>Throughput per <span class="u">day</span> <button class="tbl-toggle" data-t="t-pr">Table</button></h2>
+    <p class="note">PRs merged, issues created (up) and closed (down), and the median time from PR open to merge.</p>
+    <div class="legend" id="lg-pr"></div>
+    <div id="c-pr"></div>
+    <table class="datatable" id="t-pr"></table>
+  </div>
+  <div class="card summary">
+    <h2 id="sum-title">Summary</h2>
+    <div id="summary"></div>
+  </div>
+</section>
+
+<section class="grid two">
+  <div class="card">
+    <h2>Open issues at the end of each <span class="u">day</span> <button class="tbl-toggle" data-t="t-iss">Table</button></h2>
+    <p class="note">Open issues in the repo, counted back from today's total.</p>
+    <div id="c-iss"></div>
+    <table class="datatable" id="t-iss"></table>
+  </div>
+  <div class="card">
+    <h2>Tokens per <span class="u">day</span>, by role <button class="tbl-toggle" data-t="t-tok">Table</button></h2>
+    <p class="note">Millions of tokens (input + output + cache).</p>
+    <div class="legend" id="lg-tok"></div>
+    <div id="c-tok"></div>
+    <table class="datatable" id="t-tok"></table>
+  </div>
+</section>
+
+<section class="grid two">
+  <div class="card">
+    <h2 id="ppr-title">Tokens per PR · top 10</h2>
+    <p class="note" id="ppr-note"></p>
+    <div id="c-ppr"></div>
+  </div>
+  <div class="card">
+    <h2 id="ttm-title">Time to merge</h2>
+    <p class="note">Merged PRs, counted by hours from open to merge.</p>
+    <div id="c-ttm"></div>
+  </div>
+</section>
+
+<section class="card" style="margin-bottom:14px">
+  <h2 id="prs-title">Pull requests</h2>
+  <p class="note" id="prs-note"></p>
+  <table id="t-prs"></table>
+  <button class="more" id="prs-more" hidden></button>
+</section>
+
+<footer id="footer"></footer>
+</div>
+<div id="tip" role="tooltip"></div>
+</div>
+
+<script src="manifest.js"></script>
+<script>
+const D = __DATA__;
+const BK = D.buckets, N = BK.length, U = D.unit;
+const S = ["var(--s1)","var(--s2)","var(--s3)","var(--s4)","var(--s5)"];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const short = i => BK[i].short, long = i => BK[i].long;
+const ON = U==='day' ? 'on this day' : `in this ${U}`;
+const sum = a => a.reduce((x,y) => x+y, 0);
+const median = a => { if(!a.length) return null; const s=[...a].sort((x,y)=>x-y), m=s.length>>1; return s.length%2 ? s[m] : (s[m-1]+s[m])/2; };
+const pct = (a,p) => { if(!a.length) return null; const s=[...a].sort((x,y)=>x-y); return s[Math.min(s.length-1, Math.ceil(p*s.length)-1)]; };
+const fM = v => v == null ? '—' : v >= 1000 ? (v/1000).toFixed(v >= 10000 ? 1 : 2)+' B' : v >= 100 ? Math.round(v)+' M' : v >= 1 ? v.toFixed(1)+' M' : v >= 0.001 ? Math.round(v*1000)+' K' : '0';
+const fH = v => v == null ? '—' : v < 10 ? v.toFixed(1)+' h' : Math.round(v)+' h';
+const fUsd = v => v == null ? '—' : v >= 100 ? '$'+Math.round(v).toLocaleString('en-US') : '$'+v.toFixed(v >= 10 ? 0 : 2);
+const SPLIT = (() => { const l=Math.round(D.linkedShare*100), o=Math.round((D.overheadShare||0)*100); return `${l} % linked to a PR, ${o} % fleet overhead (coordinator), ${Math.max(0,100-l-o)} % not linked`; })();
+const RANGE = D.rangeText;
+const PRIOR = `prior ${D.rangeLabel}`;
+const TOKS_OK = !D.priorTokPartial;
+const labelEvery = Math.max(1, Math.ceil(N/10));
+
+/* ---------- derived per-day series (all from the PR list) ---------- */
+const daily = { opened:[], merged:[], closedNm:[] };
+for (let i=0;i<N;i++){
+  daily.opened.push(D.prs.filter(p=>p.opened===i).length);
+  daily.merged.push(D.prs.filter(p=>p.state==='merged'&&p.end===i).length);
+  daily.closedNm.push(D.prs.filter(p=>p.state==='closed'&&p.end===i).length);
+}
+const tokDay = D.tok.map(r => sum(r));
+const inRange = sel => i => sel==null || i===sel;
+const prTok = (p,sel) => sel==null ? sum(p.tok) : p.tok[sel];
+const prCost = (p,sel) => { const t=sum(p.tok); return sel==null ? p.cost : t ? p.cost*p.tok[sel]/t : 0; };
+
+/* ---------- metrics for a selection (null = all days) ---------- */
+function metrics(sel){
+  const days = sel==null ? [...Array(N).keys()] : [sel];
+  const has = i => days.includes(i);
+  const mergedPrs = D.prs.filter(p=>p.state==='merged'&&has(p.end));
+  const touched = D.prs.filter(p=>days.some(i=>p.tok[i]>0));
+  const prT = sum(touched.map(p=>sum(days.map(i=>p.tok[i]))));
+  return {
+    opened: sum(days.map(i=>daily.opened[i])),
+    merged: mergedPrs.length,
+    closedNm: sum(days.map(i=>daily.closedNm[i])),
+    ttm: median(mergedPrs.map(p=>p.ttm)), ttm90: pct(mergedPrs.map(p=>p.ttm), .9),
+    issuesPerPr: mergedPrs.length ? sum(mergedPrs.map(p=>p.issues))/mergedPrs.length : null,
+    filed: sum(days.map(i=>D.filed[i])),
+    issClosed: sum(days.map(i=>D.issClosed[i])),
+    openNow: D.openEnd[days.at(-1)],
+    openBefore: days[0]===0 ? D.openStart : D.openEnd[days[0]-1],
+    tok: sum(days.map(i=>tokDay[i])),
+    cost: sum(days.map(i=>D.cost[i])),
+    roleTok: D.roles.map((_,j)=>sum(days.map(i=>D.tok[i][j]))),
+    tokPerPr: touched.length ? prT/touched.length : null,
+    touched: touched.length,
+  };
+}
+const ALL = metrics(null);
+const AVG = { opened:ALL.opened/N, merged:ALL.merged/N, closedNm:ALL.closedNm/N, filed:ALL.filed/N, issClosed:ALL.issClosed/N, tok:ALL.tok/N, cost:ALL.cost/N };
+
+/* ---------- tooltip ---------- */
+const tip = document.getElementById('tip');
+function placeTip(e){
+  tip.style.display='block';
+  const x=Math.min(e.clientX+14, innerWidth-tip.offsetWidth-8), y=Math.min(e.clientY+14, innerHeight-tip.offsetHeight-8);
+  tip.style.left=x+'px'; tip.style.top=y+'px';
+}
+function showTip(e,title,rows){
+  tip.innerHTML = `<div class="t">${esc(title)}</div>`+rows.map(([k,v,c])=>`<div class="r"><span>${c?`<span class="sw" style="background:${c}"></span>`:''}${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+  placeTip(e);
+}
+function showText(e,html){ tip.innerHTML = html; placeTip(e); }
+function hideTip(){ tip.style.display='none'; }
+function wireInfo(root){
+  root.querySelectorAll('.info').forEach(el=>{
+    el.onmouseenter = el.onmousemove = e => showText(e, INFO[el.dataset.k]);
+    el.onmouseleave = hideTip;
+    el.onfocus = () => { const r=el.getBoundingClientRect(); showText({clientX:r.right, clientY:r.bottom}, INFO[el.dataset.k]); };
+    el.onblur = hideTip;
+  });
+}
+
+/* ---------- small helpers ---------- */
+function legend(id,items){document.getElementById(id).innerHTML=items.map(([n,c])=>`<span><span class="sw" style="background:${c}"></span>${esc(n)}</span>`).join('')}
+function niceFine(max){const p=Math.pow(10,Math.floor(Math.log10(max||1)));for(const m of [1,1.5,2,2.5,3,4,5,6,8,10]) if(m*p>=max) return m*p;}
+function nice(max){const p=Math.pow(10,Math.floor(Math.log10(max||1)));for(const m of [1,2,2.5,5,10]) if(m*p>=max) return m*p;}
+function ticks(max,n=4){const t=nice(max||1)/n;return Array.from({length:n+1},(_,i)=>+(i*t).toFixed(2))}
+function intTicks(max){const st=Math.max(1,Math.ceil(nice(Math.max(4,max))/4));return [0,1,2,3,4].map(k=>k*st)}
+function bar(x,y,w,h,fill,cls='',down=false){
+  if(h<=0) return ''; const r=Math.min(4,h,w/2);
+  return down
+   ? `<path class="${cls}" d="M${x},${y}V${y+h-r}Q${x},${y+h} ${x+r},${y+h}H${x+w-r}Q${x+w},${y+h} ${x+w},${y+h-r}V${y}Z" fill="${fill}"/>`
+   : `<path class="${cls}" d="M${x},${y+h}V${y+r}Q${x},${y} ${x+r},${y}H${x+w-r}Q${x+w},${y} ${x+w},${y+r}V${y+h}Z" fill="${fill}"/>`;
+}
+function table(id,head,rows){document.getElementById(id).innerHTML=`<thead><tr>${head.map((h,i)=>`<th class="${i?'num':''}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map((c,i)=>`<td class="${i?'num':''}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>`}
+function dayAxis(g,sel,X,y){ for(let i=0;i<N;i++) if(i%labelEvery===0||sel===i) g.push(`<text class="${sel===i?'seltxt':''}" x="${X(i)}" y="${y}" text-anchor="middle">${short(i)}</text>`); }
+function selBand(g,sel,x,w,top,h){ if(sel!=null) g.push(`<rect x="${x}" y="${top}" width="${w}" height="${h}" rx="6" fill="var(--sel)"/>`); }
+function wireHits(el,tipFn){
+  el.querySelectorAll('.hit').forEach(r=>{
+    const i=+r.dataset.i;
+    r.onmousemove=e=>tipFn(e,i); r.onmouseleave=hideTip;
+    r.onclick=()=>select(state.sel===i?null:i);
+  });
+}
+const PR_URL = Object.fromEntries(D.prs.map(p=>[p.n,p.url]));
+const prUrl = n => PR_URL[n] || `${D.repoUrl}/pull/${n}`;
+const issueUrl = n => `${D.repoUrl}/issues/${n}`;
+const aPr = n => `<a href="${esc(prUrl(n))}" target="_blank" rel="noopener">#${n}</a>`;
+const aIssue = n => `<a href="${esc(issueUrl(n))}" target="_blank" rel="noopener">#${n}</a>`;
+function list(nums, cap=8, link=aPr){ const s=nums.slice(0,cap).map(link).join(', '); return nums.length>cap ? `${s} and ${nums.length-cap} more` : s; }
+
+/* ---------- state ---------- */
+const state = { sel:null, allPrs:false };
+function select(i){
+  state.sel = i; state.allPrs = false;
+  history.replaceState(null,'', i==null ? location.pathname : '#at='+BK[i].start.slice(0,16));
+  render();
+}
+
+/* ---------- report picker ---------- */
+function renderPicker(){
+  const rows = (window.PR_REPORTS && window.PR_REPORTS.length) ? window.PR_REPORTS : [{id:D.id, file:D.id+'.html', since:D.since, until:D.until, label:D.rangeLabel}];
+  const d = s => s.slice(0,10);
+  const el = document.getElementById('past');
+  el.innerHTML = rows.map(r=>`<option value="${esc(r.file)}" ${r.id===D.id?'selected':''}>${esc(r.id)} · ${esc(r.label||'')} (${esc(d(r.since))} → ${esc(d(r.until))})</option>`).join('');
+  el.onchange = () => { location.href = el.value; };
+}
+
+/* ---------- day navigator ---------- */
+function renderNav(){
+  const compact = N > 10;
+  const chip = (i,label,sub,meta,cls='') => `<button class="chip ${cls}" data-i="${i}" aria-pressed="${i==='all'?state.sel==null:state.sel===i}"><span class="dw">${label}</span><span class="dd">${sub}</span><span class="dm">${meta}</span></button>`;
+  let h = chip('all',`All ${N} ${U}s`,D.rangeLabel,`${ALL.merged} merged · ${fM(ALL.tok)}`,'all');
+  for(let i=0;i<N;i++) h += chip(i, BK[i].top, BK[i].mid, compact ? `${daily.merged[i]} merged` : `${daily.merged[i]} merged · ${fM(tokDay[i])}`, BK[i].partial?'partial':'');
+  const el=document.getElementById('chips'); el.innerHTML=h; el.classList.toggle('compact', compact);
+  el.querySelectorAll('.chip').forEach(b=>{ const i=b.dataset.i; if(i!=='all') b.title=BK[+i].long; });
+  el.querySelectorAll('.chip').forEach(b=>{ b.onclick=()=>select(b.dataset.i==='all'?null:+b.dataset.i); });
+  const on = el.querySelector('[aria-pressed="true"]'); if(on && state.sel!=null) on.scrollIntoView({block:'nearest',inline:'nearest'});
+  document.getElementById('prev').disabled = state.sel===0;
+  document.getElementById('next').disabled = state.sel===N-1;
+}
+
+/* ---------- KPIs ---------- */
+function delta(cur,ref,{lowerIsBetter=false,neutral=false,fmt=v=>String(v),pctMode=false}={}){
+  if(cur==null||ref==null) return '<span class="flat">—</span>';
+  const d=cur-ref; if(Math.abs(d)<1e-9) return '<span class="flat">● no change</span>';
+  const good = lowerIsBetter ? d<0 : d>0;
+  const txt = pctMode && ref ? `${d>0?'+':'−'}${Math.round(Math.abs(d)/ref*100)} %` : `${d>0?'+':'−'}${fmt(Math.abs(d))}`;
+  return `<span class="${neutral?'flat':good?'up-good':'down-bad'}">${d>0?'▲':'▼'} ${txt}</span>`;
+}
+const INFO = {
+  merged: `<p><b>Merged:</b> the PR's changes went into the base branch.</p><p><b>Closed without merge</b> (small number): the PR was closed and its changes were dropped. For example, a newer PR replaced it, or the work went out of scope.</p><p>Counted by the day the PR merged or closed.</p>`,
+  ttm: `<p>For each PR that merged in this range: the time from when the PR was opened to when it merged.</p><p>The big number is the median: half of the PRs merged faster than this. The small number is p90: 9 of 10 PRs merged faster than this.</p><p>Draft time counts. The clock does not stop at night.</p>`,
+  ipr: `<p>The average number of issues that each merged PR closed.</p><p>A PR closes an issue when its body says <code>Closes #N</code> and it merges. A value above 1 means some PRs closed more than one issue.</p>`,
+  newi: `<p><b>Big number:</b> issues filed in this range.</p><p><b>Small number:</b> all open issues in the repo at the end of the range (or of the column you picked).</p>`,
+  tok: `<p><b>Big number:</b> all tokens that Claude Code sessions on <b>${esc(D.machine)}</b> used in this repo: input, output, cache writes and cache reads. Other machines, and other agents (not Claude Code), are not counted.</p><p><b>Small number:</b> tokens linked to PRs, divided by the PRs that used tokens.</p><p>A message is linked to a PR by its branch, a number in its branch, worktree or title${D.commandLinking?', the PR its session\'s commands named last (<code>gh pr view N</code>, <code>pr-merge-land.sh N</code>), or, for a subagent, its parent session\'s PR':''}. Coordinator sessions are fleet overhead and are not linked.</p>`,
+  cost: `<p>Claude Code on <b>${esc(D.machine)}</b> only. The list price of those tokens, per model (the price table in pr-session-analyze's <code>cost_whatif.py</code>).</p><p>A subscription does not bill per token, so this is what the same work would cost through the API.</p>`,
+};
+function renderKpis(){
+  const sel=state.sel, m=metrics(sel);
+  const ref = sel==null ? D.prior : AVG, vs = sel==null ? `vs ${PRIOR}` : `vs avg per ${U}`;
+  const rng = sel==null ? D.prior : ALL, vsRng = sel==null ? `vs ${PRIOR}` : `vs all ${U}s`;
+  const k = (label,info,value,dl) => `<div class="card kpi"><div class="label">${label}${info?` <span class="info" tabindex="0" role="button" aria-label="About ${label.replace(/<[^>]*>/g,'')}" data-k="${info}">i</span>`:''}</div><div class="value">${value}</div><div class="delta">${dl}</div></div>`;
+  const n1 = v => +v.toFixed(1);
+  document.getElementById('kpis').innerHTML = [
+    k('PRs opened','', m.opened, delta(m.opened, ref.opened, {fmt:n1})+' '+vs),
+    k('Merged / closed','merged', `${m.merged} <small>/ ${m.closedNm}</small>`, delta(m.merged, ref.merged, {fmt:n1})+' merged '+vs),
+    k('Time to merge','ttm', `${fH(m.ttm)} <small>p90 ${fH(m.ttm90)}</small>`, delta(m.ttm, rng.ttm, {lowerIsBetter:true, fmt:v=>v.toFixed(1)+' h'})+' '+vsRng),
+    k('Issues per PR','ipr', m.issuesPerPr==null?'—':m.issuesPerPr.toFixed(2), delta(m.issuesPerPr, rng.issuesPerPr, {neutral:true, fmt:v=>v.toFixed(2)})+' '+vsRng),
+    k('New issues','newi', `${m.filed} <small>/ ${m.openNow} open</small>`, delta(m.filed, ref.filed, {neutral:true, fmt:n1})+' '+vs),
+    k('Issues closed','', m.issClosed, delta(m.issClosed, ref.issClosed, {fmt:n1})+' '+vs),
+    k(`Tokens · ${esc(D.machine)}${D.tokPartial?' <span class="warn">incomplete</span>':''}`,'tok', `${fM(m.tok)} <small>${fM(m.tokPerPr)} per PR</small>`, (sel!=null||TOKS_OK ? delta(m.tok, ref.tok, {lowerIsBetter:true, pctMode:true})+' '+vs : `<span class="flat">— no transcripts for the ${PRIOR}</span>`)),
+    k(`Est. cost · ${esc(D.machine)}${D.tokPartial?' <span class="warn">incomplete</span>':''}`,'cost', fUsd(m.cost), (sel!=null||TOKS_OK ? delta(m.cost, ref.cost, {lowerIsBetter:true, pctMode:true})+' '+vs : `<span class="flat">— no transcripts for the ${PRIOR}</span>`)),
+  ].join('');
+  wireInfo(document.getElementById('kpis'));
+}
+
+/* ---------- summary ---------- */
+function renderSummary(){
+  const sel=state.sel, m=metrics(sel), days = sel==null?[...Array(N).keys()]:[sel], has=i=>days.includes(i);
+  const top = [...D.prs].map(p=>({p,t:prTok(p,sel)})).sort((a,b)=>b.t-a.t)[0];
+  const cnm = D.prs.filter(p=>p.state==='closed'&&has(p.end)).map(p=>p.n);
+  const endMs = Date.parse(sel==null ? D.until : BK[sel].end);
+  const stale = D.prs.filter(p=>p.state==='open' && !p.draft && endMs-Date.parse(p.openedAt) >= 2*86400000).map(p=>p.n);
+  const share = j => m.tok ? Math.round(m.roleTok[j]/m.tok*100) : 0;
+  const where = sel==null ? 'in this range' : ON;
+  document.getElementById('sum-title').textContent = sel==null ? 'Summary' : `Summary · ${long(sel)}`;
+  const prog = [];
+  if(sel==null){
+    const d=m.merged-(D.prior.merged??m.merged);
+    prog.push(`<li>${m.merged} PRs merged. That is ${d===0?'the same as':d>0?d+' more than':(-d)+' fewer than'} the ${PRIOR}.</li>`);
+  } else prog.push(`<li>${m.merged} PRs merged. The average per ${U} is ${AVG.merged.toFixed(1)}.</li>`);
+  prog.push(`<li>Open issues went ${m.openNow<=m.openBefore?'down':'up'} from ${m.openBefore} to ${m.openNow}. ${m.issClosed} were closed and ${m.filed} were filed.</li>`);
+  if(m.ttm!=null) prog.push(`<li>Median time from PR open to merge: ${fH(m.ttm)}${sel==null?(D.prior.ttm!=null?` (${PRIOR}: ${fH(D.prior.ttm)})`:''):` (all ${U}s: ${fH(ALL.ttm)})`}.</li>`);
+  const att = [];
+  if(top && top.t>0) att.push(`<li><b>${aPr(top.p.n)}</b> used ${fM(top.t)} tokens (${fUsd(prCost(top.p,sel))})${top.p.rounds?` and ${top.p.rounds} review round${top.p.rounds>1?'s':''}`:''}. It is the most costly PR ${where}.</li>`);
+  if(cnm.length) att.push(`<li><b>${cnm.length} PR${cnm.length>1?'s':''}</b> closed without merge: ${list(cnm)}.</li>`);
+  if(stale.length) att.push(`<li><b>${stale.length} PR${stale.length>1?'s':''}</b> (not draft) open for 2 days or more: ${list(stale,6)}.</li>`);
+  if(sel==null && D.parked.length) att.push(`<li><b>${D.parked.length} issue${D.parked.length>1?'s':''}</b> wait on you (label <code>${esc(D.parkedLabels.join(', '))}</code>): ${D.parked.slice(0,6).map(i=>`${aIssue(i[0])} (${i[2]} d)`).join(', ')}${D.parked.length>6?' …':''}.</li>`);
+  const cost = [`<li>On ${esc(D.machine)}: ${fM(m.tok)} tokens, about ${fUsd(m.cost)} at list price.${sel==null?` ${Math.round(D.cacheShare*100)} % were cache reads.`:''}</li>`,
+    `<li>Implementers used ${share(0)} % of tokens. Reviewers used ${share(1)} %. Coordinators used ${share(3)} %.</li>`];
+  if(sel==null) cost.push(`<li>Tokens: ${SPLIT}.</li>`);
+  if(sel==null && (D.tokPartial||D.priorTokPartial)) cost.push(`<li><b>Incomplete:</b> ${esc(D.machine)} keeps transcripts ${D.keepDays} days, so tokens before ${esc(D.tokensFrom.slice(0,10))} are missing${D.tokPartial?' from this range':' from the '+PRIOR}.</li>`);
+  document.getElementById('summary').innerHTML = `<h3>Progress</h3><ul>${prog.join('')}</ul><h3>Needs attention</h3><ul>${att.join('')||'<li>Nothing.</li>'}</ul><h3>Cost</h3><ul>${cost.join('')}</ul>`;
+}
+
+/* ---------- charts ---------- */
+const ttmDay = [...Array(N).keys()].map(i=>D.prs.filter(p=>p.state==='merged'&&p.end===i).map(p=>p.ttm));
+const ttmMed = ttmDay.map(median), ttm90 = ttmDay.map(v=>pct(v,.9));
+function renderThroughput(){
+  const sel=state.sel, W=640, m={l:40,r:10}, iw=W-m.l-m.r, gw=iw/N, X=i=>m.l+gw*i+gw/2, bw=Math.max(3,Math.min(26,gw*.5));
+  const C_M=S[0], C_UP=S[3], C_DN=S[2], C_T=S[1];
+  legend('lg-pr',[["PRs merged",C_M],["Issues created",C_UP],["Issues closed",C_DN],["Median time to merge",C_T]]);
+  const g=[]; let y=0;
+  const grid=(y0,h,tk,max,fmt=v=>v)=>tk.forEach(t=>{const yy=y0+h-t/max*h;g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/><text x="${m.l-6}" y="${yy+4}" text-anchor="end">${fmt(t)}</text>`)});
+  const title=(t,y0)=>g.push(`<text class="ptitle" x="${m.l-34}" y="${y0}">${t}</text>`);
+  const dimC = i => inRange(sel)(i)?'':'dim';
+  const top=0, H1=84, T2=H1+38, H2=124, T3=T2+H2+38, H3=78, AX=T3+H3+18, H=AX+4;
+  selBand(g,sel,m.l+(sel??0)*gw+2,gw-4,0,H);
+  // Panel 1: PRs merged
+  title('PRs merged',top+10);
+  const max1=Math.max(2,Math.ceil(niceFine(Math.max(1,...daily.merged))/2)*2), p1=top+18, h1=H1-18;
+  grid(p1,h1,[0,max1/2,max1],max1);
+  for(let i=0;i<N;i++){const h=daily.merged[i]/max1*h1; g.push(bar(X(i)-bw/2,p1+h1-h,bw,h,C_M,dimC(i)));}
+  g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${p1+h1}" y2="${p1+h1}" stroke="var(--axis)"/>`);
+  // Panel 2: issues created (up) / closed (down)
+  title('Issues',T2+10);
+  const max2=Math.max(2,Math.ceil(niceFine(Math.max(1,...D.filed,...D.issClosed))/2)*2), p2=T2+18, half=(H2-18)/2, mid=p2+half;
+  [[max2,-1],[max2/2,-1],[0,1],[max2/2,1],[max2,1]].forEach(([t,sg])=>{const yy=mid+sg*t/max2*half;g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/><text x="${m.l-6}" y="${yy+4}" text-anchor="end">${+t.toFixed(1)}</text>`)});
+  for(let i=0;i<N;i++){
+    const hu=D.filed[i]/max2*half, hd=D.issClosed[i]/max2*half;
+    g.push(bar(X(i)-bw/2,mid-hu-1,bw,hu,C_UP,dimC(i)));
+    g.push(bar(X(i)-bw/2,mid+1,bw,hd,C_DN,dimC(i),true));
+  }
+  g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${mid}" y2="${mid}" stroke="var(--axis)"/>`);
+  g.push(`<text x="${W-m.r}" y="${p2-4}" text-anchor="end">▲ created</text><text x="${W-m.r}" y="${p2+H2-14}" text-anchor="end">▼ closed</text>`);
+  // Panel 3: median time to merge
+  title('Time to PR merge',T3+10);
+  const vals=ttmMed.filter(v=>v!=null), max3=niceFine(Math.max(1,...vals)), p3=T3+18, h3=H3-18, Y3=v=>p3+h3-v/max3*h3;
+  grid(p3,h3,[0,max3/2,max3],max3,v=>fH(v));
+  let path='', pen=false;
+  for(let i=0;i<N;i++){ const v=ttmMed[i]; if(v==null){pen=false;continue;} path+=(pen?'L':'M')+X(i)+','+Y3(v); pen=true; }
+  g.push(`<path d="${path}" fill="none" stroke="${C_T}" stroke-width="2"/>`);
+  for(let i=0;i<N;i++) if(ttmMed[i]!=null) g.push(`<circle class="${dimC(i)}" cx="${X(i)}" cy="${Y3(ttmMed[i])}" r="${sel===i?5.5:N>20?2.5:4}" fill="${C_T}" stroke="var(--surface-1)" stroke-width="2"/>`);
+  if(sel!=null&&ttmMed[sel]!=null) g.push(`<text class="lbl" x="${X(sel)}" y="${Y3(ttmMed[sel])-10}" text-anchor="middle">${fH(ttmMed[sel])}</text>`);
+  g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${p3+h3}" y2="${p3+h3}" stroke="var(--axis)"/>`);
+  dayAxis(g,sel,X,AX);
+  for(let i=0;i<N;i++) g.push(`<rect class="hit" data-i="${i}" x="${m.l+i*gw}" y="0" width="${gw}" height="${H}"/>`);
+  const el=document.getElementById('c-pr');el.innerHTML=`<svg viewBox="${-6} 0 ${W+6} ${H+4}" role="img" aria-label="Throughput per ${U}">${g.join('')}</svg>`;
+  wireHits(el,(e,i)=>showTip(e,long(i),[["PRs merged",daily.merged[i],C_M],["Issues created",D.filed[i],C_UP],["Issues closed",D.issClosed[i],C_DN],["Median time to merge",fH(ttmMed[i]),C_T],["p90 time to merge",fH(ttm90[i])]]));
+  table('t-pr',[U[0].toUpperCase()+U.slice(1),"PRs merged","Issues created","Issues closed","Median time to merge","p90 time to merge"],BK.map((b,i)=>[short(i),daily.merged[i],D.filed[i],D.issClosed[i],fH(ttmMed[i]),fH(ttm90[i])]));
+}
+function renderIssues(){
+  const sel=state.sel, W=520,H=230,m={l:40,r:34,t:22,b:24},iw=W-m.l-m.r, ih=H-m.t-m.b;
+  const all=[D.openStart,...D.openEnd], span=Math.max(10,Math.max(...all)-Math.min(...all)), step=nice(span/3)||1;
+  const lo=Math.max(0,Math.floor((Math.min(...all)-step*.3)/step)*step), hi=Math.ceil((Math.max(...all)+step*.3)/step)*step;
+  const gw=iw/N,X=i=>m.l+gw*i+gw/2,Y=v=>m.t+ih-(v-lo)/(hi-lo)*ih,g=[];
+  selBand(g,sel,m.l+(sel??0)*gw+2,gw-4,m.t-12,ih+m.b+12);
+  for(let t=lo;t<=hi+1e-9;t+=step) g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--grid)"/><text x="${m.l-6}" y="${Y(t)+4}" text-anchor="end">${+t.toFixed(1)}</text>`);
+  g.push(`<path d="${D.openEnd.map((v,i)=>(i?'L':'M')+X(i)+','+Y(v)).join('')}" fill="none" stroke="${S[0]}" stroke-width="2"/>`);
+  D.openEnd.forEach((v,i)=>{g.push(`<circle cx="${X(i)}" cy="${Y(v)}" r="${sel===i?5.5:N>20?2.5:4}" fill="${S[0]}" stroke="var(--surface-1)" stroke-width="2"/>`)});
+  (sel==null ? [...new Set([0,N-1])] : [sel]).forEach(i=>g.push(`<text class="lbl" x="${X(i)}" y="${Y(D.openEnd[i])-11}" text-anchor="middle">${D.openEnd[i]}</text>`));
+  dayAxis(g,sel,X,H-6);
+  for(let i=0;i<N;i++) g.push(`<rect class="hit" data-i="${i}" x="${m.l+i*gw}" y="${m.t-12}" width="${gw}" height="${ih+m.b+12}"/>`);
+  const el=document.getElementById('c-iss');el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Open issues per ${U}">${g.join('')}</svg>`;
+  wireHits(el,(e,i)=>showTip(e,long(i),[[`Open at end of ${U}`,D.openEnd[i],S[0]],["Created",D.filed[i]],["Closed",D.issClosed[i]]]));
+  table('t-iss',[U[0].toUpperCase()+U.slice(1),"Open","Created","Closed"],BK.map((b,i)=>[short(i),D.openEnd[i],D.filed[i],D.issClosed[i]]));
+}
+function renderTokens(){
+  const sel=state.sel, W=520,H=280,m={l:34,r:8,t:8,b:24},iw=W-m.l-m.r,ih=H-m.t-m.b;
+  legend('lg-tok',D.roles.map((r,i)=>[r,S[i]]));
+  const tk=ticks(Math.max(...tokDay)),max=tk.at(-1),gw=iw/N,bw=Math.max(3,Math.min(30,gw*.55)),g=[];
+  tk.forEach(t=>{const y=m.t+ih-t/max*ih;g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${y}" y2="${y}" stroke="var(--grid)"/><text x="${m.l-6}" y="${y+4}" text-anchor="end">${t}</text>`)});
+  selBand(g,sel,m.l+(sel??0)*gw+2,gw-4,m.t,ih+m.b);
+  for(let i=0;i<N;i++){
+    let y=m.t+ih; const x=m.l+i*gw+(gw-bw)/2, cls=inRange(sel)(i)?'':'dim';
+    const nz = D.tok[i].map((v,j)=>v>0?j:-1).filter(j=>j>=0), lastJ = nz.at(-1);
+    D.tok[i].forEach((v,j)=>{const h=v/max*ih; if(h<=0) return;
+      g.push(j===lastJ? bar(x,y-h,bw,h,S[j],cls) : `<rect class="${cls}" x="${x}" y="${y-h}" width="${bw}" height="${Math.max(0,h-2)}" fill="${S[j]}"/>`); y-=h;});
+    if(sel===i) g.push(`<text class="lbl" x="${x+bw/2}" y="${y-6}" text-anchor="middle">${fM(tokDay[i])}</text>`);
+  }
+  dayAxis(g,sel,i=>m.l+i*gw+gw/2,H-6);
+  for(let i=0;i<N;i++) g.push(`<rect class="hit" data-i="${i}" x="${m.l+i*gw}" y="${m.t}" width="${gw}" height="${ih+m.b}"/>`);
+  g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${m.t+ih}" y2="${m.t+ih}" stroke="var(--axis)"/>`);
+  const el=document.getElementById('c-tok');el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Tokens per ${U} by role">${g.join('')}</svg>`;
+  wireHits(el,(e,i)=>showTip(e,`${long(i)} · ${fM(tokDay[i])} · ${fUsd(D.cost[i])}`,D.roles.map((n,j)=>[n,fM(D.tok[i][j]),S[j]]).reverse()));
+  table('t-tok',[U[0].toUpperCase()+U.slice(1),...D.roles,"Total","Est. cost"],BK.map((b,i)=>[short(i),...D.tok[i].map(v=>v.toFixed(2)),tokDay[i].toFixed(2),fUsd(D.cost[i])]));
+}
+function renderPerPr(){
+  const sel=state.sel;
+  document.getElementById('ppr-title').textContent = sel==null ? 'Tokens per PR · top 10' : `Tokens per PR · ${long(sel)} · top 10`;
+  document.getElementById('ppr-note').textContent = `Tokens: ${SPLIT}. Only linked tokens are in this chart.`;
+  const rows=[...D.prs].map(p=>({p,t:prTok(p,sel)})).filter(r=>r.t>0).sort((a,b)=>b.t-a.t).slice(0,10);
+  const W=520,rh=24,m={l:52,r:64,t:4},H=m.t+rows.length*rh,iw=W-m.l-m.r,max=Math.max(...rows.map(r=>r.t)),g=[];
+  rows.forEach((r,i)=>{const y=m.t+i*rh,w=Math.max(3,r.t/max*iw);
+    g.push(`<a href="${esc(prUrl(r.p.n))}" target="_blank" rel="noopener">`);
+    g.push(`<text x="${m.l-8}" y="${y+15}" text-anchor="end" class="lbl">#${r.p.n}</text>`);
+    g.push(`<path d="M${m.l},${y+5}H${m.l+w-4}Q${m.l+w},${y+5} ${m.l+w},${y+9}V${y+15}Q${m.l+w},${y+19} ${m.l+w-4},${y+19}H${m.l}Z" fill="${S[0]}"/>`);
+    g.push(`<text x="${m.l+w+6}" y="${y+15}">${fM(r.t)}</text>`);
+    g.push(`<rect class="hit" data-i="${i}" x="0" y="${y}" width="${W}" height="${rh}"/></a>`);
+  });
+  g.push(`<line x1="${m.l}" x2="${m.l}" y1="${m.t}" y2="${H}" stroke="var(--axis)"/>`);
+  const el=document.getElementById('c-ppr');
+  el.innerHTML = rows.length ? `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Tokens per PR">${g.join('')}</svg>` : `<div class="empty">No PR-linked tokens ${sel==null?'in this range':ON}.</div>`;
+  el.querySelectorAll('.hit').forEach(h=>{const r=rows[+h.dataset.i];h.onmousemove=e=>showTip(e,`#${r.p.n} ${r.p.title}`,[["Tokens"+(sel==null?'':` (this ${U})`),fM(r.t)],["Tokens (whole range)",fM(sum(r.p.tok))],["Est. cost",fUsd(prCost(r.p,sel))],["Review rounds",r.p.rounds],["State",r.p.state],["Click","opens the PR"]]);h.onmouseleave=hideTip});
+}
+function renderTtm(){
+  const sel=state.sel;
+  const vals=D.prs.filter(p=>p.state==='merged'&&p.end!=null&&inRange(sel)(p.end)).map(p=>p.ttm);
+  document.getElementById('ttm-title').textContent = sel==null ? 'Time to merge' : `Time to merge · merged ${long(sel)}`;
+  const bins=[["< 1 h",0,1],["1–2 h",1,2],["2–4 h",2,4],["4–8 h",4,8],["8–24 h",8,24],["1–3 d",24,72],["> 3 d",72,1e9]];
+  const c=bins.map(b=>vals.filter(v=>v>=b[1]&&v<b[2]).length);
+  const W=520,H=240,m={l:30,r:8,t:20,b:24},iw=W-m.l-m.r,ih=H-m.t-m.b,tk=intTicks(Math.max(...c)),max=tk.at(-1),gw=iw/bins.length,bw=gw*.6,g=[];
+  tk.forEach(t=>{const y=m.t+ih-t/max*ih;g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${y}" y2="${y}" stroke="var(--grid)"/><text x="${m.l-6}" y="${y+4}" text-anchor="end">${t}</text>`)});
+  c.forEach((v,i)=>{const h=v/max*ih,x=m.l+i*gw+(gw-bw)/2;
+    g.push(bar(x,m.t+ih-h,bw,h,S[0]));
+    if(v) g.push(`<text class="lbl" x="${x+bw/2}" y="${m.t+ih-h-6}" text-anchor="middle">${v}</text>`);
+    g.push(`<text x="${m.l+i*gw+gw/2}" y="${H-6}" text-anchor="middle">${bins[i][0]}</text>`);
+  });
+  g.push(`<line x1="${m.l}" x2="${W-m.r}" y1="${m.t+ih}" y2="${m.t+ih}" stroke="var(--axis)"/>`);
+  g.push(`<text x="${W-m.r}" y="10" text-anchor="end">${vals.length} merged · median ${fH(median(vals))} · p90 ${fH(pct(vals,.9))}</text>`);
+  document.getElementById('c-ttm').innerHTML = vals.length ? `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Time to merge distribution">${g.join('')}</svg>` : `<div class="empty">No PRs merged ${sel==null?'in this range':ON}.</div>`;
+}
+function renderPrTable(){
+  const sel=state.sel, st={merged:["Merged","var(--good)"],closed:["Closed","var(--critical)"],open:["Open","var(--warning)"]};
+  const when=d=> d==null?'—': d<0 ? 'before range' : `${long(d)}`;
+  let rows=D.prs.map(p=>({p,t:prTok(p,sel)}));
+  if(sel!=null) rows=rows.filter(r=>r.t>0||r.p.opened===sel||r.p.end===sel);
+  rows.sort((a,b)=>b.t-a.t||b.p.n-a.p.n);
+  const max=Math.max(...rows.map(r=>r.t),.001);
+  const ev=p=>{const e=[]; if(p.opened===sel)e.push('opened'); if(p.end===sel)e.push(p.state==='merged'?'merged':'closed'); if(!e.length)e.push('worked on'); return e.join(', ');};
+  document.getElementById('prs-title').textContent = sel==null ? 'Pull requests in this range' : `Pull requests · ${long(sel)}`;
+  const m=metrics(sel);
+  document.getElementById('prs-note').textContent = sel==null
+    ? `${m.opened} opened · ${m.merged} merged · ${m.closedNm} closed without merge · ${D.prs.filter(p=>p.state==='open').length} open at the end. PRs opened, merged, closed or worked on in this range, sorted by tokens.`
+    : `${rows.length} PRs had activity ${ON}: ${m.opened} opened, ${m.merged} merged, ${m.closedNm} closed without merge. Tokens are for this ${U} only.`;
+  const LIMIT=40, shown = state.allPrs ? rows : rows.slice(0,LIMIT);
+  const stateCell = p => `<span class="pill"><span class="dot" style="background:${st[p.state][1]}"></span>${st[p.state][0]}${p.state==='open'&&p.draft?' · draft':''}</span>`;
+  document.getElementById('t-prs').innerHTML=`<thead><tr><th>PR</th><th>Title</th><th>State</th>${sel==null?'<th>Opened</th>':`<th>That ${U}</th>`}<th class="num">Review rounds</th><th class="num">Open → merge</th><th>Tokens${sel==null?'':` (${U})`}</th><th class="num">Est. cost</th></tr></thead><tbody>`+
+    shown.map(({p,t})=>`<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">#${p.n}</a></td><td class="title">${esc(p.title)}</td><td>${stateCell(p)}</td><td class="ev">${sel==null?when(p.opened):ev(p)}</td><td class="num">${p.rounds}</td><td class="num">${fH(p.ttm)}</td><td><span class="inbar" style="width:${Math.max(t>0?2:0,t/max*110)}px"></span>${fM(t)}</td><td class="num">${fUsd(prCost(p,sel))}</td></tr>`).join('')+`</tbody>`;
+  const more=document.getElementById('prs-more');
+  more.hidden = rows.length<=LIMIT;
+  more.textContent = state.allPrs ? 'Show fewer' : `Show all ${rows.length}`;
+  more.onclick = () => { state.allPrs=!state.allPrs; renderPrTable(); };
+}
+function renderFooter(){
+  document.getElementById('footer').innerHTML = `Data: <code>gh</code> (PRs, issues, review-round comments) and ${D.transcripts} Claude Code transcripts on <b>${esc(D.machine)}</b>. Cost is list price per model. Tokens from other machines are not counted. Open issues per ${U} are counted back from today's total; a reopened issue is not counted.<br>PR linking: ${D.commandLinking?'branch and command rules':'branch rules only'}.<br>Window: ${esc(D.since)} → ${esc(D.until)} (${esc(D.tz)}) · generated ${esc(D.generated)} · report <code>${esc(D.id)}</code>`;
+}
+
+function render(){
+  const sel=state.sel;
+  document.title = `PR Report · ${D.repo} · ${RANGE}`;
+  document.getElementById('repo').textContent=D.repo;
+  document.getElementById('subtitle').textContent = (sel==null
+    ? `${RANGE} (${D.rangeLabel}, by ${U}) · compared with the ${D.rangeLabel} before`
+    : `Showing ${long(sel)} · compared with the average per ${U} for ${RANGE}`);
+  hideTip();
+  renderNav(); renderKpis(); renderSummary(); renderThroughput(); renderIssues(); renderTokens(); renderPerPr(); renderTtm(); renderPrTable();
+}
+
+/* ---------- controls ---------- */
+document.getElementById('prev').onclick=()=>select(state.sel==null?N-1:Math.max(0,state.sel-1));
+document.getElementById('next').onclick=()=>select(state.sel==null?0:Math.min(N-1,state.sel+1));
+document.addEventListener('keydown',e=>{
+  if(e.target.closest('select,input,textarea')) return;
+  if(e.key==='ArrowLeft'){e.preventDefault();document.getElementById('prev').click();}
+  if(e.key==='ArrowRight'){e.preventDefault();document.getElementById('next').click();}
+  if(e.key==='Escape') select(null);
+});
+document.querySelectorAll('.tbl-toggle').forEach(b=>b.onclick=()=>document.getElementById(b.dataset.t).classList.toggle('on'));
+const modes=["Auto","Light","Dark"];let mi=0;
+document.getElementById('theme').onclick=e=>{mi=(mi+1)%3;e.target.textContent=modes[mi];
+  if(mi===0) document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme=modes[mi].toLowerCase();};
+const h=location.hash.match(/(?:at|day)=([\dT:-]+)/); if(h){ const k=BK.findIndex(b=>b.start.startsWith(h[1])); if(k>=0) state.sel=k; }
+document.getElementById('machine').innerHTML = `Tokens and cost: Claude Code on <b>${esc(D.machine)}</b> only`;
+document.querySelectorAll('.u').forEach(e=>e.textContent=U);
+if(D.tokPartial||D.priorTokPartial){ const n=document.getElementById('notice'); n.hidden=false;
+  n.innerHTML=`<b>Tokens are incomplete.</b> Claude Code on ${esc(D.machine)} keeps transcripts ${D.keepDays} days (<code>cleanupPeriodDays</code> in its settings.json), so tokens before ${esc(D.tokensFrom.slice(0,10))} are gone. ${D.tokPartial?'This range starts before that: its token and cost numbers are too low.':''} ${D.priorTokPartial?`The ${esc(PRIOR)} starts before that: token and cost changes are not shown.`:''} PR and issue numbers come from GitHub and are complete.`; }
+renderPicker(); renderFooter(); render();
+</script>
+</body>
+</html>
