@@ -36,7 +36,7 @@ napi-derive = "3"
 napi-build = "2"
 thiserror = "2.0"
 # Blocking HTTPS for `trust follow` / `trust pull` (rustls, no async runtime).
-ureq = "3.4"
+ureq = "3.5"
 
 assert_cmd = "2.2"
 hex = "0.4"

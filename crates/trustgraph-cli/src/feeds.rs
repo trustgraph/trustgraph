@@ -150,7 +150,7 @@ pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
             Ok(Fetch::Fetched(Fetched { index, atoms, etag: None }))
         }
         Location::Web(url) => {
-            let agent = crate::http::agent(Duration::from_secs(300), false);
+            let agent = crate::http::agent(Duration::from_secs(300), false)?;
             let etag = cached.and_then(|c| c.etag.as_deref());
             let Some((body, etag)) = get(&agent, url, etag, INDEX_LIMIT)? else {
                 return Ok(Fetch::NotModified);
@@ -190,15 +190,20 @@ fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result
     if let Some(etag) = etag {
         request = request.header("If-None-Match", etag);
     }
-    let mut response = request.call().with_context(|| format!("fetching {url}"))?;
+    let mut response = request.call().map_err(crate::http::error).with_context(|| format!("fetching {url}"))?;
     match response.status().as_u16() {
         200 => {}
         304 if etag.is_some() => return Ok(None),
         status => bail!("fetching {url}: HTTP {status}"),
     }
     let etag = response.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let body =
-        response.body_mut().with_config().limit(limit).read_to_string().with_context(|| format!("reading {url}"))?;
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_string()
+        .map_err(crate::http::error)
+        .with_context(|| format!("reading {url}"))?;
     Ok(Some((body, etag)))
 }
 
