@@ -6,8 +6,13 @@
 //! Cloudflare Workers, Deno, Node, and inside Convex queries and mutations
 //! (where native addons cannot).
 
+// wasm-bindgen passes JavaScript values in as owned `JsValue`s; string
+// arguments are checked and borrowed, so this pedantic lint doesn't apply.
+#![allow(clippy::needless_pass_by_value)]
+
 use std::collections::BTreeMap;
 
+use js_sys::{Array, ArrayBuffer, Map, Object, Reflect, Set, Uint8Array};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -15,14 +20,68 @@ use trustgraph_core::api::{self, LensRequest, WebvhOptions};
 use trustgraph_core::export::ijv::CsvOptions;
 use wasm_bindgen::prelude::*;
 
-type JsResult<T> = Result<T, JsError>;
+type JsResult<T> = Result<T, JsValue>;
+
+fn error(message: &str) -> JsValue {
+    JsError::new(message).into()
+}
+
+/// A `TypeError` carrying the `code` the native addon gives the same mistake.
+fn type_error(message: &str, code: &str) -> JsValue {
+    let error = js_sys::TypeError::new(message);
+    // Setting a property on a fresh error object cannot fail.
+    let _ = Reflect::set(&error, &"code".into(), &code.into());
+    error.into()
+}
+
+fn type_name(value: &JsValue) -> String {
+    if value.is_null() { "null".to_owned() } else { value.js_typeof().as_string().unwrap_or_default() }
+}
+
+/// A string argument. wasm-bindgen's own `&str` conversion reads out of
+/// bounds on a non-string, so every string argument comes in as a `JsValue`.
+fn string(value: &JsValue, function: &str, arg: &str) -> JsResult<String> {
+    value.as_string().ok_or_else(|| {
+        type_error(&format!("{function}: {arg} must be a string, got {}", type_name(value)), "StringExpected")
+    })
+}
+
+/// Fails on input nested deeper than [`api::MAX_INPUT_DEPTH`] or containing
+/// itself, before `serde_wasm_bindgen` recurses into it and overflows the stack.
+fn check_depth(value: &JsValue, path: &mut Vec<JsValue>) -> Result<(), &'static str> {
+    if !value.is_object() || value.is_instance_of::<ArrayBuffer>() || ArrayBuffer::is_view(value) {
+        return Ok(());
+    }
+    if path.iter().any(|seen| Object::is(seen, value)) {
+        return Err(api::CYCLIC_INPUT);
+    }
+    if path.len() == api::MAX_INPUT_DEPTH {
+        return Err(api::INPUT_TOO_DEEP);
+    }
+    let children = if Array::is_array(value) {
+        value.clone().unchecked_into::<Array>()
+    } else if let Some(map) = value.dyn_ref::<Map>() {
+        Array::from(&map.values())
+    } else if let Some(set) = value.dyn_ref::<Set>() {
+        Array::from(set)
+    } else {
+        Object::values(value.unchecked_ref())
+    };
+    path.push(value.clone());
+    for child in children.iter() {
+        check_depth(&child, path)?;
+    }
+    path.pop();
+    Ok(())
+}
 
 fn to_js<T: Serialize>(value: &T) -> JsResult<JsValue> {
-    value.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).map_err(|e| JsError::new(&e.to_string()))
+    value.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).map_err(|e| error(&e.to_string()))
 }
 
 fn from_js<T: DeserializeOwned>(value: JsValue, what: &str) -> JsResult<T> {
-    serde_wasm_bindgen::from_value(value).map_err(|e| JsError::new(&format!("{what}: {e}")))
+    check_depth(&value, &mut Vec::new()).map_err(|e| error(&format!("{what}: {e}")))?;
+    serde_wasm_bindgen::from_value(value).map_err(|e| error(&format!("{what}: {e}")))
 }
 
 fn request(value: JsValue) -> JsResult<LensRequest> {
@@ -30,7 +89,7 @@ fn request(value: JsValue) -> JsResult<LensRequest> {
 }
 
 fn core<T>(result: trustgraph_core::Result<T>) -> JsResult<T> {
-    result.map_err(|e| JsError::new(&e.to_string()))
+    result.map_err(|e| error(&e.to_string()))
 }
 
 /// The library version.
@@ -45,10 +104,13 @@ pub fn version() -> String {
 ///
 /// # Errors
 ///
-/// Throws if the seed is not 32 bytes.
+/// Throws if the seed is not a `Uint8Array` of 32 bytes.
 #[wasm_bindgen(js_name = keypairFromSeed)]
-pub fn keypair_from_seed(seed: &[u8]) -> JsResult<JsValue> {
-    to_js(&core(api::keypair_from_seed(seed))?)
+pub fn keypair_from_seed(seed: JsValue) -> JsResult<JsValue> {
+    let seed = seed.dyn_into::<Uint8Array>().map_err(|seed| {
+        type_error(&format!("keypairFromSeed: seed must be a Uint8Array, got {}", type_name(&seed)), "InvalidArg")
+    })?;
+    to_js(&core(api::keypair_from_seed(&seed.to_vec()))?)
 }
 
 /// Generates a new identity using `crypto.getRandomValues`. Not
@@ -100,7 +162,8 @@ pub fn credential_id(credential: JsValue) -> JsResult<String> {
 ///
 /// Throws if `id` is not a content ID.
 #[wasm_bindgen(js_name = normalizeId)]
-pub fn normalize_id(id: &str) -> JsResult<String> {
+pub fn normalize_id(id: JsValue) -> JsResult<String> {
+    let id = &string(&id, "normalizeId", "id")?;
     core(api::normalize_id(id))
 }
 
@@ -132,7 +195,9 @@ pub fn to_credential(atom: JsValue) -> JsResult<JsValue> {
 /// Throws if the atom, key or time is invalid, or the atom's source is not
 /// the key's DID.
 #[wasm_bindgen(js_name = signAtom)]
-pub fn sign_atom(atom: JsValue, secret_key_multibase: &str, created: &str) -> JsResult<JsValue> {
+pub fn sign_atom(atom: JsValue, secret_key_multibase: JsValue, created: JsValue) -> JsResult<JsValue> {
+    let secret_key_multibase = &string(&secret_key_multibase, "signAtom", "secretKeyMultibase")?;
+    let created = &string(&created, "signAtom", "created")?;
     to_js(&core(api::sign_atom(from_js(atom, "atom")?, secret_key_multibase, created))?)
 }
 
@@ -155,7 +220,9 @@ pub fn verify(credential: JsValue) -> JsResult<JsValue> {
 /// Throws if the key or time is invalid, or a credential does not verify or
 /// was issued by someone else.
 #[wasm_bindgen(js_name = buildFeed)]
-pub fn build_feed(credentials: JsValue, secret_key_multibase: &str, updated: &str) -> JsResult<JsValue> {
+pub fn build_feed(credentials: JsValue, secret_key_multibase: JsValue, updated: JsValue) -> JsResult<JsValue> {
+    let secret_key_multibase = &string(&secret_key_multibase, "buildFeed", "secretKeyMultibase")?;
+    let updated = &string(&updated, "buildFeed", "updated")?;
     let credentials: Vec<Json> = from_js(credentials, "credentials")?;
     to_js(&core(api::build_feed(&credentials, secret_key_multibase, updated))?)
 }
@@ -168,7 +235,8 @@ pub fn build_feed(credentials: JsValue, secret_key_multibase: &str, updated: &st
 ///
 /// Throws only if `index` cannot be read as JSON.
 #[wasm_bindgen(js_name = verifyFeed)]
-pub fn verify_feed(index: JsValue, atoms: &str) -> JsResult<JsValue> {
+pub fn verify_feed(index: JsValue, atoms: JsValue) -> JsResult<JsValue> {
+    let atoms = &string(&atoms, "verifyFeed", "atoms")?;
     to_js(&api::verify_feed(&from_js::<Json>(index, "index")?, atoms))
 }
 
@@ -181,7 +249,8 @@ pub fn verify_feed(index: JsValue, atoms: &str) -> JsResult<JsValue> {
 ///
 /// Throws only if `index` or `resolved` cannot be read as JSON.
 #[wasm_bindgen(js_name = verifyFeedWith)]
-pub fn verify_feed_with(index: JsValue, atoms: &str, resolved: JsValue) -> JsResult<JsValue> {
+pub fn verify_feed_with(index: JsValue, atoms: JsValue, resolved: JsValue) -> JsResult<JsValue> {
+    let atoms = &string(&atoms, "verifyFeedWith", "atoms")?;
     to_js(&api::verify_feed_with(&from_js::<Json>(index, "index")?, atoms, &from_js::<Json>(resolved, "resolved")?))
 }
 
@@ -193,7 +262,8 @@ pub fn verify_feed_with(index: JsValue, atoms: &str, resolved: JsValue) -> JsRes
 ///
 /// Throws if the options are out of range or an item is invalid.
 #[wasm_bindgen]
-pub fn lens(items: JsValue, root: &str, options: JsValue) -> JsResult<JsValue> {
+pub fn lens(items: JsValue, root: JsValue, options: JsValue) -> JsResult<JsValue> {
+    let root = &string(&root, "lens", "root")?;
     to_js(&core(api::lens(from_js(items, "items")?, root, &request(options)?))?)
 }
 
@@ -203,7 +273,9 @@ pub fn lens(items: JsValue, root: &str, options: JsValue) -> JsResult<JsValue> {
 ///
 /// Throws like [`lens`], or if `at` is not an RFC 3339 time.
 #[wasm_bindgen]
-pub fn rollup(items: JsValue, root: &str, options: JsValue, at: &str) -> JsResult<JsValue> {
+pub fn rollup(items: JsValue, root: JsValue, options: JsValue, at: JsValue) -> JsResult<JsValue> {
+    let root = &string(&root, "rollup", "root")?;
+    let at = &string(&at, "rollup", "at")?;
     to_js(&core(api::rollup(from_js(items, "items")?, root, &request(options)?, at))?)
 }
 
@@ -215,7 +287,8 @@ pub fn rollup(items: JsValue, root: &str, options: JsValue, at: &str) -> JsResul
 ///
 /// Throws if `did` is not a valid `did:web` or `did:webvh`.
 #[wasm_bindgen(js_name = didDocumentUrl)]
-pub fn did_document_url(did: &str) -> JsResult<String> {
+pub fn did_document_url(did: JsValue) -> JsResult<String> {
+    let did = &string(&did, "didDocumentUrl", "did")?;
     core(api::did_document_url(did))
 }
 
@@ -225,7 +298,8 @@ pub fn did_document_url(did: &str) -> JsResult<String> {
 ///
 /// Throws if `did` is not an Ed25519 `did:key`.
 #[wasm_bindgen(js_name = resolveDidKey)]
-pub fn resolve_did_key(did: &str) -> JsResult<JsValue> {
+pub fn resolve_did_key(did: JsValue) -> JsResult<JsValue> {
+    let did = &string(&did, "resolveDidKey", "did")?;
     to_js(&core(api::resolve_did_key(did))?)
 }
 
@@ -237,7 +311,9 @@ pub fn resolve_did_key(did: &str) -> JsResult<JsValue> {
 ///
 /// Throws if the log does not verify or the version does not exist.
 #[wasm_bindgen(js_name = resolveDidWebvh)]
-pub fn resolve_did_webvh(did: &str, did_log: &str, options: JsValue) -> JsResult<JsValue> {
+pub fn resolve_did_webvh(did: JsValue, did_log: JsValue, options: JsValue) -> JsResult<JsValue> {
+    let did = &string(&did, "resolveDidWebvh", "did")?;
+    let did_log = &string(&did_log, "resolveDidWebvh", "didLog")?;
     let options = from_js::<Option<WebvhOptions>>(options, "options")?.unwrap_or_default();
     to_js(&core(api::resolve_did_webvh(did, did_log, &options))?)
 }
@@ -283,7 +359,15 @@ pub fn from_reputons(response: JsValue) -> JsResult<JsValue> {
 ///
 /// Throws like [`lens`], or if `format` is unknown.
 #[wasm_bindgen(js_name = renderLens)]
-pub fn render_lens(items: JsValue, root: &str, format: &str, options: JsValue, labels: JsValue) -> JsResult<String> {
+pub fn render_lens(
+    items: JsValue,
+    root: JsValue,
+    format: JsValue,
+    options: JsValue,
+    labels: JsValue,
+) -> JsResult<String> {
+    let root = &string(&root, "renderLens", "root")?;
+    let format = &string(&format, "renderLens", "format")?;
     let labels = from_js::<Option<BTreeMap<String, String>>>(labels, "labels")?.unwrap_or_default();
     core(api::render_lens(from_js(items, "items")?, root, format, &request(options)?, labels))
 }
@@ -295,7 +379,9 @@ pub fn render_lens(items: JsValue, root: &str, format: &str, options: JsValue, l
 ///
 /// Throws like [`sign_atom`].
 #[wasm_bindgen(js_name = signVcJwt)]
-pub fn sign_vc_jwt(atom: JsValue, secret_key_multibase: &str, created: &str) -> JsResult<String> {
+pub fn sign_vc_jwt(atom: JsValue, secret_key_multibase: JsValue, created: JsValue) -> JsResult<String> {
+    let secret_key_multibase = &string(&secret_key_multibase, "signVcJwt", "secretKeyMultibase")?;
+    let created = &string(&created, "signVcJwt", "created")?;
     core(api::sign_vc_jwt(from_js(atom, "atom")?, secret_key_multibase, created))
 }
 
@@ -305,7 +391,8 @@ pub fn sign_vc_jwt(atom: JsValue, secret_key_multibase: &str, created: &str) -> 
 ///
 /// Never throws: an invalid JWT is reported in the result.
 #[wasm_bindgen(js_name = verifyVcJwt)]
-pub fn verify_vc_jwt(jwt: &str) -> JsResult<JsValue> {
+pub fn verify_vc_jwt(jwt: JsValue) -> JsResult<JsValue> {
+    let jwt = &string(&jwt, "verifyVcJwt", "jwt")?;
     to_js(&api::verify_vc_jwt(jwt))
 }
 
@@ -317,7 +404,8 @@ pub fn verify_vc_jwt(jwt: &str) -> JsResult<JsValue> {
 ///
 /// Throws only if `resolved` cannot be read as JSON.
 #[wasm_bindgen(js_name = verifyVcJwtWith)]
-pub fn verify_vc_jwt_with(jwt: &str, resolved: JsValue) -> JsResult<JsValue> {
+pub fn verify_vc_jwt_with(jwt: JsValue, resolved: JsValue) -> JsResult<JsValue> {
+    let jwt = &string(&jwt, "verifyVcJwtWith", "jwt")?;
     to_js(&api::verify_vc_jwt_with(jwt, &from_js::<Json>(resolved, "resolved")?))
 }
 

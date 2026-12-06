@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 
 const path = resolve(process.argv[2]);
 let tg;
+const wasm = path.includes("trustgraph_wasm");
 if (path.endsWith(".js") && path.includes("/web/")) {
   // The web build: initialize from bytes, as a Worker or Convex query would (no fetch).
   tg = await import(pathToFileURL(path).href);
@@ -179,5 +180,38 @@ assert.match(tg.verifyWith(items[0], { didLog: webvhLog }).error, /webvh/);
 assert.deepEqual(tg.verifyVcJwtWith(jwt, aliceDoc), jwtCheck);
 assert.match(tg.verifyVcJwtWith(jwt, tg.resolveDidKey(bob.did)).error, /issuer/);
 assert.match(tg.verifyVcJwtWith(jwt, { didLog: webvhLog }).error, /webvh/);
+
+// Bad input throws a clean error, and the module stays usable afterwards.
+const nest = (depth) => {
+  let o = {};
+  for (let i = 0; i < depth; i++) o = { a: o };
+  return o;
+};
+const cyclic = {};
+cyclic.a = cyclic;
+assert.throws(() => tg.verify(nest(100000)), /credential: input nested too deeply/);
+assert.throws(() => tg.verify(nest(3000)), /credential: input nested too deeply/);
+assert.throws(() => tg.lens([nest(3000)], alice.did), /items: input nested too deeply/);
+assert.throws(() => tg.verify(cyclic), /credential: cyclic input/);
+assert.throws(() => tg.verifyWith(items[0], [cyclic]), /resolved: cyclic input/);
+assert.equal(tg.verify(nest(127)).valid, false, "127 levels below the root are allowed");
+assert.equal(tg.verify(items[0]).valid, true);
+for (const call of [
+  () => tg.normalizeId(5),
+  () => tg.normalizeId(null),
+  () => tg.normalizeId(),
+  () => tg.verifyVcJwt(1),
+  () => tg.didDocumentUrl(42),
+  () => tg.signAtom(items[0], 123, now),
+  () => tg.signAtom(items[0], alice.secretKeyMultibase, new Date()),
+  () => tg.lens(items, 5),
+  () => tg.verifyFeed(feed.index, undefined),
+]) {
+  // Same code in both builds; the WebAssembly build also names the argument.
+  assert.throws(call, wasm ? { code: "StringExpected", name: "TypeError" } : { code: "StringExpected" });
+}
+if (wasm) assert.throws(() => tg.signAtom(items[0], 123, now), /^TypeError: signAtom: secretKeyMultibase must be a string, got number$/);
+assert.throws(() => tg.keypairFromSeed("a".repeat(32)), { code: "InvalidArg" });
+assert.match(tg.version(), /^\d+\.\d+\.\d+/);
 
 console.log(`smoke test passed: ${process.argv[2]}`);

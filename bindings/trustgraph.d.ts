@@ -2,6 +2,8 @@
 //
 // `@trustgraph/trustgraph` (native, napi-rs) and `@trustgraph/trustgraph-wasm`
 // (WebAssembly) share this API exactly: both wrap `trustgraph_core::api`.
+// Both throw on a wrong argument type, `code: "StringExpected"` for a
+// non-string, and on JSON input nested over 128 levels deep or cyclic.
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {
