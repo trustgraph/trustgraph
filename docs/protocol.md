@@ -456,7 +456,12 @@ The reference implementation checks all of this in `cargo test`, and CI
 checks the interoperability claims against Digital Bazaar's VC libraries
 ([`tests/js/interop.mjs`](../tests/js/interop.mjs)): their verifier accepts
 our credentials and feed credentials, ours accepts theirs, both produce
-identical bytes, and JSON-LD safe mode finds no undefined terms.
+identical bytes, and JSON-LD safe mode finds no undefined terms. Their
+verifier also rejects the `invalid/` vectors that break VC 2.0 itself (a
+tampered value, the context order, a subject id that is not a URI). The other
+`invalid/` vectors carry valid signatures and break only a v1 profile rule
+(such as the value's canonical form), which a generic VC verifier does not
+check; the test lists each one as a trust-only rule with its reason.
 
 ## 11. Versioning
 
