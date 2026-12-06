@@ -700,3 +700,25 @@ fn a_bad_http_timeout_only_matters_when_fetching() {
         .code(1)
         .stderr(predicate::str::contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"));
 }
+
+#[test]
+fn stalled_did_hosts_time_out() {
+    let bob = User::new();
+    let site = tempfile::tempdir().unwrap();
+    let bad = serve_badly(site.path().to_path_buf());
+
+    // DID resolution shares the HTTP client: a did:web host that never
+    // answers, or stalls mid-document, fails once the stall timeout passes.
+    for (path, step) in [("hang", "fetching"), ("stall", "reading")] {
+        let started = std::time::Instant::now();
+        bob.cmd()
+            .env("TRUST_DID_TEST_ORIGIN", &bad)
+            .env("TRUST_HTTP_TIMEOUT", "1")
+            .args(["did", "resolve", &format!("did:web:example.com:{path}")])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(format!("{step} https://example.com/{path}/did.json")))
+            .stderr(predicate::str::contains("timed out (the server stalled for 1 s)"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "{path}: {:?}", started.elapsed());
+    }
+}
