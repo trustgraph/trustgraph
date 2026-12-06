@@ -756,3 +756,88 @@ fn query_table() {
     assert!(full.lines().next().unwrap().starts_with("ID "));
     assert!(full.lines().nth(1).unwrap().starts_with("bafkrei"));
 }
+
+impl Env {
+    /// Runs `trust ARGS` with `stdin`, expecting exit code 1, empty stdout and
+    /// `stderr` containing every one of `messages`.
+    fn fails(&self, args: &[&str], stdin: &str, messages: &[&str]) {
+        let out = self.cmd().args(args).write_stdin(stdin).assert().code(1).stdout("").get_output().stderr.clone();
+        let stderr = String::from_utf8(out).unwrap();
+        assert!(stderr.starts_with("error: "), "{stderr}");
+        for message in messages {
+            assert!(stderr.contains(message), "`{message}` not in {stderr}");
+        }
+    }
+}
+
+#[test]
+fn key_import_rejects_malformed_secrets() {
+    let env = Env::new();
+    for secret in ["", "not a key", "z6Mkxx", r#"{"secretKeyMultibase":1}"#] {
+        env.fails(
+            &["key", "import", "bad"],
+            secret,
+            &["invalid key", "is not a base58btc multibase Ed25519 secret key"],
+        );
+    }
+    // A public key is not a secret key.
+    let did = env.new_key("default");
+    let public = did.strip_prefix("did:key:").unwrap();
+    env.fails(&["key", "import", "bad"], public, &["invalid key"]);
+    // Nothing was stored under the rejected name.
+    let names: Vec<_> = env.json_lines(&["key", "list"], "").iter().map(|k| k["name"].clone()).collect();
+    assert_eq!(names, [json!("default")]);
+}
+
+#[test]
+fn sign_and_verify_reject_empty_and_malformed_stdin() {
+    let env = Env::new();
+    env.new_key("default");
+    for command in ["sign", "verify"] {
+        env.fails(&[command], "", &["stdin: no input"]);
+        env.fails(&[command], "{not json", &["stdin: item 1 is not valid JSON"]);
+        env.fails(&[command], "[1, 2", &["stdin: item 1 is not valid JSON"]);
+    }
+    env.fails(&["sign"], r#"{"a":1}"#, &["item 1: not a Trust Atom", "unknown field `a`"]);
+    // A bad second item fails the whole run: nothing is signed or printed.
+    let atom = env.run(&["atom", "-t", "urn:x", "--no-timestamp"], "");
+    env.fails(&["sign"], &format!("{atom}{{not json"), &["item 2 is not valid JSON"]);
+}
+
+#[test]
+fn rate_without_a_key_fails() {
+    let env = Env::new();
+    env.fails(&["rate", "-t", "urn:x", "-v", "1"], "", &["no key named `default`", "trust key new default"]);
+    env.fails(&["rate", "--key", "alice", "-t", "urn:x", "-v", "1"], "", &["no key named `alice`"]);
+    // Nothing was stored.
+    assert_eq!(env.run(&["query"], ""), "");
+}
+
+#[test]
+fn query_on_a_corrupt_store_fails() {
+    let env = Env::new();
+    let store = env.home.path().join("atoms.ndjson");
+    std::fs::write(&store, "garbage\n").unwrap();
+    env.fails(&["query"], "", &["atoms.ndjson:1: not a valid record"]);
+    std::fs::write(&store, "{\"a\":1}\n").unwrap();
+    env.fails(&["query"], "", &["atoms.ndjson:1: not a valid record", "missing field `id`"]);
+
+    // One good record, then a corrupt line: the error names the line and no record is printed.
+    std::fs::remove_file(&store).unwrap();
+    env.run(&["add"], r#"{"source":"urn:carol","target":"urn:dave"}"#);
+    assert_eq!(env.json_lines(&["query"], "").len(), 1);
+    let mut contents = std::fs::read_to_string(&store).unwrap();
+    contents.push_str("garbage\n");
+    std::fs::write(&store, contents).unwrap();
+    env.fails(&["query"], "", &["atoms.ndjson:2: not a valid record"]);
+}
+
+#[test]
+fn contact_rm_of_an_unknown_name_fails() {
+    let env = Env::new();
+    env.fails(&["contact", "rm", "nobody"], "", &["no contact named `nobody`"]);
+    env.run(&["contact", "add", "carol", "did:key:z6MkCarol"], "");
+    env.fails(&["contact", "rm", "nobody"], "", &["no contact named `nobody`"]);
+    // The known contact is untouched.
+    assert_eq!(env.json_lines(&["contact", "list"], "").len(), 1);
+}
