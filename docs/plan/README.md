@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-**Where we are:** [PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8) turned this repo from a "hello world" scaffold into
+**Where things stand:** [PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8) turned this repo from a "hello world" scaffold into
 `trust`, a working CLI and Rust library for the Trust Graph protocol. You can
 create identities, sign trust ratings as W3C Verifiable Credentials, store
 them, and explore them through your **Agent Lens**. [PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f) then made the repo
@@ -11,43 +11,43 @@ wrappers**: the `trust` CLI, a WebAssembly package (browsers, Workers, Convex
 queries) and a native Node module (Node, Convex Node actions). See
 [architecture](../architecture.md).
 
-**What's missing:** nothing is published yet, and atoms only live where you
-put them. The next big steps are **publishing the packages** so CoreNexus and
-others can use them, then **sharing** atoms between people.
+The v1 data format is locked, and atoms travel between people: `trust publish`
+writes a signed static feed, and `trust follow` / `trust pull` fetch and
+verify other people's feeds over HTTPS (see [What has shipped](#what-has-shipped)).
+
+**What's missing:** nothing is released yet. The release pipeline is ready,
+and the first release waits on repository secrets
+([releasing](../releasing.md)). The v1 context and schemas are ready in
+[`schema/`](../../schema) but not yet hosted at `trustgraph.net`.
 
 **This repo is the Trust Graph monorepo.** Every Trust Graph project lives
-here: Rust crates in `crates/*`, TypeScript packages in `packages/*` (pnpm),
-with all protocol logic in one Rust core, at
+here, with all protocol logic in one Rust core: Rust crates in `crates/*`
+(one Cargo workspace, which includes the WebAssembly and Node bindings), at
 [`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph).
 
 **Next steps, in order:**
 
-0. **Finish the monorepo.** The layout is done, and the protocol docs and
-   the 2017 JSON-LD schema are imported with their history, and the
-   monorepo now lives at `trustgraph/trustgraph`. Still to do, on GitHub:
-   archive the old schema repo.
-1. **Lock the data format.** Publish the JSON-LD context and JSON Schema at
-   `trustgraph.net`, freeze the atom and credential shapes as v1, and add
-   exports to other reputation formats (IETF Reputons).
-2. **Release and publish.** Prebuilt `trust` binaries (cargo-dist),
-   the npm packages (`@trustgraph/trustgraph` per-platform via napi-rs, and
-   `@trustgraph/trustgraph-wasm`), and the crates. Prove the WebAssembly
-   build inside a real Convex query.
-3. **Share over HTTPS.** `trust publish` writes a signed feed you can host
-   anywhere (GitHub Pages, any static host). `trust follow <url>` and
-   `trust pull` fetch other people's feeds. This gives a working network with
-   no servers to run.
-4. **Friendlier UX.** Interactive `trust rate`, readable table output, and
-   `trust lens --format dot|mermaid` to draw your graph.
-5. **Harden.** Revoking and updating ratings, key rotation, Sybil-resistance
-   research for the lens, and performance beyond 100k atoms.
+0. **Finish the monorepo.** The layout is done, the protocol docs and the
+   2017 JSON-LD schema are imported with their history, and the monorepo
+   lives at `trustgraph/trustgraph`. Still to do, on GitHub: archive the old
+   `trustgraph/trustgraph-schema` repo.
+1. **Host the v1 format.** Serve the JSON-LD context and JSON Schemas at
+   `trustgraph.net` ([schema/README.md](../../schema/README.md#hosting)), and
+   update trustgraph.net to the `-1..=1` value range.
+2. **First release.** Add the release secrets, then cut the first release:
+   prebuilt `trust` binaries, the npm packages (`@trustgraph/trustgraph`
+   per-platform via napi-rs, and `@trustgraph/trustgraph-wasm`), and the
+   crates. Prove the WebAssembly build inside a real Convex query.
+3. **Harden.** Revocation of published atoms, Sybil-resistance research for
+   the lens, and performance beyond 100k atoms. Other feed transports (IPFS)
+   only when there is demand.
 
-**Decisions I need from you** (details in [Open decisions](#open-decisions)):
+Done since the last roadmap: the v1 format lock, sharing over HTTPS (signed
+feeds), and the friendlier UX (interactive `trust rate`, table output,
+`trust lens --format dot|mermaid`, named contacts).
 
-- **Value range** and **context URL:** settled in the v1 format: `-1..=1`,
-  and `https://trustgraph.net/ns/v1` (see [protocol](../protocol.md)). Still
-  to do: update trustgraph.net to `-1..=1`, and host the context there
-  ([schema/README.md](../../schema/README.md)).
+**Decisions open for the owner** (details in [Open decisions](#open-decisions)):
+
 - **Package names:** OK to publish `trustgraph-core` and `trustgraph-cli` on
   crates.io, and `@trustgraph/trustgraph` and `@trustgraph/trustgraph-wasm`
   on npm? An unrelated AI company is also called "TrustGraph".
@@ -91,8 +91,8 @@ Everything below this line is supporting detail.
 | CIDv1 IDs (`bafkrei…`), atom ID vs credential ID, legacy `Qm…` read everywhere; `replaces` supersession ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
 | Interop: `@digitalbazaar/vc` verifies `trust` credentials and `trust` verifies theirs, byte-identical, in CI ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
 | Secondary formats: `application/vc+jwt` (VC-JOSE-COSE, `Ed25519`) sign/verify, CAIP-261 import/export, `i,j,v` CSV, AT Protocol and Nostr labels, schema.org ([`docs/formats/`](../formats), [PR #27](https://github.com/trustgraph/trustgraph/commit/37aa587fc30e120a270d1d06ddd9d8cac58cfa27)) | ✅ |
-| Context and schemas hosted at `trustgraph.net` | Files ready in [`schema/`](../../schema); hosting to do |
-| Values: exact decimals in `-1..=1`, rounded to nine significant figures | ✅ |
+| Context and schemas hosted at `trustgraph.net` | Files ready in [`schema/`](../../schema), with [hosting notes](../../schema/README.md#hosting); hosting to do |
+| Values: exact decimals in `-1..=1`, rounded to nine decimal places | ✅ |
 | `did:key` Ed25519 identities, keystore (`0600`) | ✅ |
 | W3C VC 2.0 + `eddsa-jcs-2022` sign/verify (passes the spec's test vectors) | ✅ |
 | Local append-only store, verified on the way in | ✅ |
@@ -101,7 +101,7 @@ Everything below this line is supporting detail.
 | Interactive `trust rate` (dialoguer), named contacts (`trust contact`, `@name`), `--format table` for `query` ([PR #22](https://github.com/trustgraph/trustgraph/commit/7cfe069841d1b91aeaad3d60ee30c8b4ef061ceb)) | ✅ |
 | CI (3 OSes, MSRV, clippy pedantic, rustdoc), Dependabot, Apache-2.0 ([PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8)) | ✅ |
 | Pure `trustgraph-core` (no I/O, enforced in CI) + shared JSON `api` ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
-| Monorepo: Cargo workspace (`crates/*`), pnpm workspace (`packages/*`), Rust-first language policy ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
+| Monorepo: Cargo workspace (`crates/*`), pnpm workspace (`crates/trustgraph-node` today; no TypeScript packages yet), Rust-first language policy ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | Optional `random` feature: `Keypair::generate` / `generateKeypair()`, off in the core by default ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | `@trustgraph/trustgraph-wasm`: web and Node builds, 540 KiB ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ built and tested, not published |
 | `@trustgraph/trustgraph`: napi-rs, tested on Linux, macOS, Windows ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ built and tested, not published |
@@ -157,14 +157,18 @@ the imported files. What remains is manual, on GitHub.
 | [`trustgraph/js-trustgraph-cli`](https://github.com/trustgraph/js-trustgraph-cli) | Nothing to import: `trust` replaces it, and its history up to March 2017 is shared with the protocol repo, so it came in with that import | Nothing: already archived |
 | The standalone `trust` CLI repository | ✅ Merged into `trustgraph/trustgraph` with its full history | Done: archived |
 
-- Layout (done): Rust crates in `crates/*` (one Cargo workspace), TypeScript
-  packages in `packages/*` (one pnpm workspace), docs in `docs/`, JSON-LD in
-  `schema/`. TypeScript calls the core through the WebAssembly or native
+- Layout (done): Rust crates in `crates/*` (one Cargo workspace), docs in
+  `docs/`, JSON-LD in `schema/`. The pnpm workspace (`pnpm-workspace.yaml`)
+  holds `crates/trustgraph-node`; it also matches `packages/*` for future
+  TypeScript packages, and none exist yet. TypeScript calls the core through the WebAssembly or native
   package and never re-implements protocol logic.
 - **Acceptance:** one `cargo test` and one CI run cover everything in the
   repo; the old repos are archived and point here.
 
 ### 1. Lock the v1 data format
+
+**Status:** done, except hosting at `trustgraph.net` and updating the
+website's value range (see [What has shipped](#what-has-shipped)).
 
 - Publish `https://trustgraph.net/ns/v1` (JSON-LD context) and a JSON Schema
   generated from the Rust types (`schemars`), in `trustgraph-schema`.
@@ -180,6 +184,10 @@ the imported files. What remains is manual, on GitHub.
   signed by `trust`.
 
 ### 2. Release and publish
+
+**Status:** the pipeline is ready (dist, release-plz, npm publishing,
+`cargo deny`, coverage); the first release waits on repository secrets
+([releasing](../releasing.md)). The Convex spike and UniFFI are still to do.
 
 - **CLI:** `cargo-dist` for prebuilt binaries and shell/PowerShell
   installers (Windows and PowerShell are experimental). `release-plz` for versioning and the
@@ -203,6 +211,9 @@ the imported files. What remains is manual, on GitHub.
 
 ### 3. Share over HTTPS
 
+**Status:** done, including `.well-known` discovery and `did:web` /
+`did:webvh` feed owners ([feeds](../feeds.md)). IPFS is still to do.
+
 - `trust publish [--out DIR]`: write your signed atoms as a static feed
   (`atoms.ndjson` plus a small signed index) that any static host can serve.
 - `trust follow <url>` / `trust unfollow` / `trust pull`: fetch feeds and
@@ -215,6 +226,8 @@ the imported files. What remains is manual, on GitHub.
   sees the other in `trust lens`.
 
 ### 4. Friendlier UX
+
+**Status:** done ([PR #22](https://github.com/trustgraph/trustgraph/commit/7cfe069841d1b91aeaad3d60ee30c8b4ef061ceb)).
 
 - `trust rate`: interactive prompts when stdin is a TTY (the 2022 TODO list's
   "prompts that enforce things"), using `dialoguer`.
@@ -229,8 +242,8 @@ the imported files. What remains is manual, on GitHub.
 - **Revocation and updates:** a newer atom from the same source replaces an
   older one (the lens already prefers the latest); add explicit revocation
   atoms and Bitstring Status Lists for credentials.
-- **Key rotation:** `did:key` can't rotate. Support `did:web` and/or `did:plc`,
-  with signed key-succession statements.
+- **Key rotation:** `did:key` can't rotate. Done for `did:webvh` (rotation
+  with pre-rotation, [identity](../identity.md)); `did:plc` is not supported.
 - **Lens research:** compare the cascade with EigenTrust and Appleseed; study
   Sybil resistance; add `criterion` benchmarks, and an incremental lens for
   graphs well beyond 100k atoms (today: precompute rollups natively).
@@ -245,8 +258,8 @@ the imported files. What remains is manual, on GitHub.
 | 2 | JSON-LD context URL | **Decided in v1:** `https://trustgraph.net/ns/v1`, vocabulary `https://trustgraph.net/ns#` |
 | 3 | Package names | crates `trustgraph-core`, `trustgraph-cli` (binary `trust`); npm `@trustgraph/trustgraph`, `@trustgraph/trustgraph-wasm` |
 | 4 | Public or private npm | Public: Convex installs native packages from npm at deploy time |
-| 5 | Copyright line in LICENSE | Currently the unfilled Apache template; e.g. "Trust Graph contributors" |
-| 6 | Sharing transport | HTTPS feeds first (no servers to run); add other transports only when there is demand |
+| 5 | Copyright line in LICENSE | **Done:** the LICENSE carries its copyright notice |
+| 6 | Sharing transport | **Decided and shipped:** HTTPS feeds (no servers to run); add other transports only when there is demand |
 | 7 | MSRV policy | Stable minus about 6 releases; raise it on purpose, never by accident |
 | 8 | The existing `trustgraph/trustgraph` repo | Done: the `trust` CLI repository was merged into it with full history, and the old repo is archived |
 
@@ -257,8 +270,8 @@ From `src/main.rs` (September 2022):
 | 2022 TODO | Status |
 |---|---|
 | decide on some initial use cases | ✅ rate, sign, verify, store, query, lens ([PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8)) |
-| make ArgGroup, make prompts that enforce things | ✅ validation in [PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8); interactive prompts in Phase 4 |
-| call an API? write to trustgraph right now? | Phases 2 and 3 |
+| make ArgGroup, make prompts that enforce things | ✅ validation in [PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8); interactive prompts in [PR #22](https://github.com/trustgraph/trustgraph/commit/7cfe069841d1b91aeaad3d60ee30c8b4ef061ceb) |
+| call an API? write to trustgraph right now? | ✅ signed HTTPS feeds (Phase 3); publishing the packages is Phase 2 |
 | what is the interface between CLI and backend? is there a backend? | ✅ The library is the interface; backends are optional plug-ins |
 | spit out jsonld and optionally pipe to storages | ✅ VC 2.0 JSON-LD on stdout; `trust add` stores it |
 | make separate components for cli, and pipes | ✅ pure core + CLI, WebAssembly and Node wrappers ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) |
