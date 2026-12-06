@@ -214,4 +214,21 @@ if (wasm) assert.throws(() => tg.signAtom(items[0], 123, now), /^TypeError: sign
 assert.throws(() => tg.keypairFromSeed("a".repeat(32)), { code: "InvalidArg" });
 assert.match(tg.version(), /^\d+\.\d+\.\d+/);
 
+// Non-JSON input: one rule in both builds (#72). NaN and Infinity throw, never
+// become null; an `undefined` field is left out, as JSON.stringify does;
+// `undefined` anywhere else (a missing argument, an array element) throws.
+const nanAtom = { source: alice.did, target: bob.did, content: "sushi", value: NaN };
+assert.throws(() => tg.signAtom(nanAtom, alice.secretKeyMultibase, now), /^Error: atom: NaN at \/value is not valid JSON$/);
+assert.throws(() => tg.atomId({ ...nanAtom, value: Infinity }), /atom: Infinity at \/value is not valid JSON/);
+assert.throws(() => tg.toReputons([{ source: "urn:a", target: "urn:b", value: -Infinity }]), /items: -Infinity at \/0\/value is not valid JSON/);
+assert.throws(() => tg.lens(items, alice.did, { decay: NaN }), /options: NaN at \/decay is not valid JSON/);
+assert.throws(() => tg.verify({ ...items[0], extra: NaN }), /credential: NaN at \/extra is not valid JSON/);
+assert.equal(tg.verify({ ...items[0], extra: undefined }).valid, true);
+const plainAtom = { source: alice.did, target: bob.did, content: "sushi", value: 1 };
+assert.equal(tg.atomId({ ...plainAtom, expires: undefined }), tg.atomId(plainAtom));
+assert.throws(() => tg.verify(), /^Error: credential is required$/);
+assert.equal(tg.verify(null).valid, false);
+assert.throws(() => tg.lens([items[0], undefined], alice.did), /items: undefined at \/1 is not valid JSON/);
+assert.throws(() => tg.parseAtom({ source: "urn:a", target: "urn:b", f() {} }), /atom: a function at \/f is not valid JSON/);
+
 console.log(`smoke test passed: ${process.argv[2]}`);

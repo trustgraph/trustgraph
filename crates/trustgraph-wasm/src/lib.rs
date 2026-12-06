@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 
-use js_sys::{Array, ArrayBuffer, Map, Object, Reflect, Set, Uint8Array};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -30,7 +29,7 @@ fn error(message: &str) -> JsValue {
 fn type_error(message: &str, code: &str) -> JsValue {
     let error = js_sys::TypeError::new(message);
     // Setting a property on a fresh error object cannot fail.
-    let _ = Reflect::set(&error, &"code".into(), &code.into());
+    let _ = js_sys::Reflect::set(&error, &"code".into(), &code.into());
     error.into()
 }
 
@@ -46,46 +45,130 @@ fn string(value: &JsValue, function: &str, arg: &str) -> JsResult<String> {
     })
 }
 
-/// Fails on input nested deeper than [`api::MAX_INPUT_DEPTH`] or containing
-/// itself, before `serde_wasm_bindgen` recurses into it and overflows the stack.
-fn check_depth(value: &JsValue, path: &mut Vec<JsValue>) -> Result<(), &'static str> {
-    if !value.is_object() || value.is_instance_of::<ArrayBuffer>() || ArrayBuffer::is_view(value) {
-        return Ok(());
-    }
-    if path.iter().any(|seen| Object::is(seen, value)) {
-        return Err(api::CYCLIC_INPUT);
-    }
-    if path.len() == api::MAX_INPUT_DEPTH {
-        return Err(api::INPUT_TOO_DEEP);
-    }
-    let children = if Array::is_array(value) {
-        value.clone().unchecked_into::<Array>()
-    } else if let Some(map) = value.dyn_ref::<Map>() {
-        Array::from(&map.values())
-    } else if let Some(set) = value.dyn_ref::<Set>() {
-        Array::from(set)
-    } else {
-        Object::values(value.unchecked_ref())
-    };
-    path.push(value.clone());
-    for child in children.iter() {
-        check_depth(&child, path)?;
-    }
-    path.pop();
-    Ok(())
-}
-
 fn to_js<T: Serialize>(value: &T) -> JsResult<JsValue> {
     value.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).map_err(|e| error(&e.to_string()))
 }
 
+/// Reads a JavaScript argument as JSON, then as `T`.
+///
+/// The same rules as the native addon (`crates/trustgraph-node`), with the
+/// same messages: an `undefined` object field is left out, as
+/// `JSON.stringify` does; `undefined` anywhere else (a missing argument, an
+/// array element), `NaN`, `Infinity`, functions and symbols throw.
 fn from_js<T: DeserializeOwned>(value: JsValue, what: &str) -> JsResult<T> {
-    check_depth(&value, &mut Vec::new()).map_err(|e| error(&format!("{what}: {e}")))?;
-    serde_wasm_bindgen::from_value(value).map_err(|e| error(&format!("{what}: {e}")))
+    if value.is_undefined() {
+        return Err(error(&format!("{what} is required")));
+    }
+    let json = to_json(&value, &mut String::new(), &mut Vec::new()).map_err(|e| error(&format!("{what}: {e}")))?;
+    serde_json::from_value(json).map_err(|e| error(&format!("{what}: {e}")))
+}
+
+/// [`from_js`] for an optional argument: `undefined` or `null` is `None`.
+fn optional<T: DeserializeOwned>(value: JsValue, what: &str) -> JsResult<Option<T>> {
+    if value.is_undefined() || value.is_null() { Ok(None) } else { from_js(value, what).map(Some) }
+}
+
+/// Enters an array or object: fails if it contains itself or nests deeper
+/// than [`api::MAX_INPUT_DEPTH`], before the recursion can overflow the stack.
+fn enter(value: &JsValue, parents: &mut Vec<JsValue>) -> Result<(), String> {
+    if parents.iter().any(|parent| js_sys::Object::is(parent, value)) {
+        return Err(api::CYCLIC_INPUT.to_owned());
+    }
+    if parents.len() == api::MAX_INPUT_DEPTH {
+        return Err(api::INPUT_TOO_DEEP.to_owned());
+    }
+    parents.push(value.clone());
+    Ok(())
+}
+
+/// Converts a JavaScript value to JSON. `path` is the JSON Pointer of
+/// `value`, for error messages; `parents` are the arrays and objects that
+/// contain it.
+fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Result<Json, String> {
+    if value.is_null() {
+        Ok(Json::Null)
+    } else if let Some(b) = value.as_bool() {
+        Ok(Json::Bool(b))
+    } else if let Some(n) = value.as_f64() {
+        number(n).ok_or_else(|| not_json(&non_finite(n), path))
+    } else if let Some(s) = value.as_string() {
+        Ok(Json::String(s))
+    } else if value.is_bigint() {
+        bigint(value.clone()).ok_or_else(|| not_json("a BigInt outside i64::MIN..u64::MAX", path))
+    } else if value.is_undefined() {
+        Err(not_json("undefined", path))
+    } else if value.is_function() {
+        Err(not_json("a function", path))
+    } else if js_sys::Array::is_array(value) {
+        enter(value, parents)?;
+        let mut items = Vec::new();
+        for (i, item) in js_sys::Array::from(value).iter().enumerate() {
+            let len = path.len();
+            path.push('/');
+            path.push_str(&i.to_string());
+            items.push(to_json(&item, path, parents)?);
+            path.truncate(len);
+        }
+        parents.pop();
+        Ok(Json::Array(items))
+    } else if value.is_object() {
+        enter(value, parents)?;
+        let object: &js_sys::Object = value.unchecked_ref();
+        let mut map = serde_json::Map::new();
+        for key in js_sys::Object::keys(object).iter() {
+            let key = key.as_string().unwrap_or_default();
+            let item =
+                js_sys::Reflect::get(object, &JsValue::from_str(&key)).map_err(|_| format!("cannot read {key}"))?;
+            if item.is_undefined() {
+                continue;
+            }
+            let len = path.len();
+            path.push('/');
+            path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            map.insert(key, to_json(&item, path, parents)?);
+            path.truncate(len);
+        }
+        parents.pop();
+        Ok(Json::Object(map))
+    } else {
+        Err(not_json("a symbol", path))
+    }
+}
+
+/// A finite number as JSON: an integer when it is a safe integer, as
+/// `serde-wasm-bindgen` reads it.
+fn number(n: f64) -> Option<Json> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER {
+        #[allow(clippy::cast_possible_truncation)]
+        return Some(Json::from(n as i64));
+    }
+    serde_json::Number::from_f64(n).map(Json::Number)
+}
+
+fn bigint(value: JsValue) -> Option<Json> {
+    match i64::try_from(value) {
+        Ok(n) => Some(Json::from(n)),
+        Err(value) => u64::try_from(value).ok().map(Json::from),
+    }
+}
+
+fn non_finite(n: f64) -> String {
+    if n.is_nan() {
+        "NaN".to_owned()
+    } else if n > 0.0 {
+        "Infinity".to_owned()
+    } else {
+        "-Infinity".to_owned()
+    }
+}
+
+fn not_json(what: &str, path: &str) -> String {
+    if path.is_empty() { format!("{what} is not valid JSON") } else { format!("{what} at {path} is not valid JSON") }
 }
 
 fn request(value: JsValue) -> JsResult<LensRequest> {
-    Ok(from_js::<Option<LensRequest>>(value, "options")?.unwrap_or_default())
+    Ok(optional::<LensRequest>(value, "options")?.unwrap_or_default())
 }
 
 fn core<T>(result: trustgraph_core::Result<T>) -> JsResult<T> {
@@ -107,7 +190,7 @@ pub fn version() -> String {
 /// Throws if the seed is not a `Uint8Array` of 32 bytes.
 #[wasm_bindgen(js_name = keypairFromSeed)]
 pub fn keypair_from_seed(seed: JsValue) -> JsResult<JsValue> {
-    let seed = seed.dyn_into::<Uint8Array>().map_err(|seed| {
+    let seed = seed.dyn_into::<js_sys::Uint8Array>().map_err(|seed| {
         type_error(&format!("keypairFromSeed: seed must be a Uint8Array, got {}", type_name(&seed)), "InvalidArg")
     })?;
     to_js(&core(api::keypair_from_seed(&seed.to_vec()))?)
@@ -314,7 +397,7 @@ pub fn resolve_did_key(did: JsValue) -> JsResult<JsValue> {
 pub fn resolve_did_webvh(did: JsValue, did_log: JsValue, options: JsValue) -> JsResult<JsValue> {
     let did = &string(&did, "resolveDidWebvh", "did")?;
     let did_log = &string(&did_log, "resolveDidWebvh", "didLog")?;
-    let options = from_js::<Option<WebvhOptions>>(options, "options")?.unwrap_or_default();
+    let options = optional::<WebvhOptions>(options, "options")?.unwrap_or_default();
     to_js(&core(api::resolve_did_webvh(did, did_log, &options))?)
 }
 
@@ -368,7 +451,7 @@ pub fn render_lens(
 ) -> JsResult<String> {
     let root = &string(&root, "renderLens", "root")?;
     let format = &string(&format, "renderLens", "format")?;
-    let labels = from_js::<Option<BTreeMap<String, String>>>(labels, "labels")?.unwrap_or_default();
+    let labels = optional::<BTreeMap<String, String>>(labels, "labels")?.unwrap_or_default();
     core(api::render_lens(from_js(items, "items")?, root, format, &request(options)?, labels))
 }
 
@@ -437,7 +520,7 @@ pub fn from_peer_trust(credential: JsValue) -> JsResult<JsValue> {
 /// Throws if an item or the options are invalid.
 #[wasm_bindgen(js_name = toIjvCsv)]
 pub fn to_ijv_csv(items: JsValue, options: JsValue) -> JsResult<String> {
-    let options = from_js::<Option<CsvOptions>>(options, "options")?.unwrap_or_default();
+    let options = optional::<CsvOptions>(options, "options")?.unwrap_or_default();
     core(api::to_ijv_csv(from_js(items, "items")?, &options))
 }
 

@@ -2,8 +2,14 @@
 //
 // `@trustgraph/trustgraph` (native, napi-rs) and `@trustgraph/trustgraph-wasm`
 // (WebAssembly) share this API exactly: both wrap `trustgraph_core::api`.
-// Both throw on a wrong argument type, `code: "StringExpected"` for a
-// non-string, and on JSON input nested over 128 levels deep or cyclic.
+//
+// Inputs are read as JSON, the same way in both packages. A field set to
+// `undefined` is left out, as `JSON.stringify` does. `NaN`, `Infinity`,
+// functions, symbols and `undefined` anywhere else (a missing argument, an
+// array element) throw, e.g. "atom: NaN at /value is not valid JSON" or
+// "credential is required". An optional argument may be `undefined` or `null`.
+// Both also throw on JSON input nested over 128 levels deep or cyclic, and
+// on a non-string where a string is expected (`code: "StringExpected"`).
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {
