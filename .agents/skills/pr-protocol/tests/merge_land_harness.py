@@ -23,6 +23,8 @@ state = json.load(open(state_path))
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write("gh " + " ".join(args) + "\n")
 def save(): json.dump(state, open(state_path, "w"))
+if args[:2] == ["repo", "view"] and "defaultBranchRef" in " ".join(args):
+    sys.stdout.write(state.get("default_branch", "main")); sys.exit(0)
 if args[:2] == ["repo", "view"]:
     sys.stdout.write("acme/widgets"); sys.exit(0)
 if args[:2] == ["pr", "view"] and "labels" in args:
@@ -299,7 +301,7 @@ def land(tmp_path):
             failed_steps=None, red_run="123", base=None, pr_base="main",
             unfinished=None, log_failed="", t3=None, as_is=False, mergeable=None,
             files=None, main_delta=None, board=(0, "MERGE-TURN|free"), board_late=None, arrived=None, red=None,
-            body="Closes #41", links=None, links_after_resave=None):
+            body="Closes #41", links=None, links_after_resave=None, default_branch="main"):
         # The suites written before the as-is default drive the bring-forward
         # path, so the flag is on unless a test asks for the default (as_is).
         state = {
@@ -327,6 +329,7 @@ def land(tmp_path):
             "body": body,
             "links": links if links is not None else [[41]],
             "links_after_resave": links_after_resave,
+            "default_branch": default_branch,
         }
         state_path = tmp_path / "gh-state.json"
         state_path.write_text(json.dumps(state))
