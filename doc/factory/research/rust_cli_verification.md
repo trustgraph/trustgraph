@@ -1,8 +1,8 @@
-# Testing and Verification Strategies for AI-Written Rust CLIs (trustgraph-rust-cli)
+# Testing and Verification Strategies for AI-Written Rust CLIs (trustgraph)
 
-Research date: 2026-12-02. Crate versions were pulled from the crates.io API that day. Facts about the target repo come from a shallow clone of [trustgraph/trustgraph-rust-cli](https://github.com/trustgraph/trustgraph-rust-cli) (last push 2026-11-30).
+Research date: 2026-12-02. Crate versions were pulled from the crates.io API that day. Facts about the target repo come from a shallow clone of [trustgraph/trustgraph](https://github.com/trustgraph/trustgraph) (last push 2026-11-30).
 
-**Baseline: what the repo already has.** From the repo inspection ([repo](https://github.com/trustgraph/trustgraph-rust-cli)):
+**Baseline: what the repo already has.** From the repo inspection ([repo](https://github.com/trustgraph/trustgraph)):
 - **Crates:** `trustgraph-core` (no I/O), `trustgraph-cli` (the `trust` binary), `trustgraph-wasm` and `trustgraph-node`.
 - **Tests:**
   - `crates/trustgraph-cli/tests/cli.rs`: about 12 `#[test]` functions using assert_cmd and predicates.
@@ -414,7 +414,7 @@ Test gaming by coding agents is well documented and model-specific. Claude model
 - There is no public data on reward-hacking rates for the latest late-2026 models in Rust specifically. METR's Rust CodeContests figure (42.9% for an early o3) is the closest Rust datapoint.
 - Benchmark rates vary widely by scaffold.
 
-## Recommended layered verification stack for trustgraph-rust-cli
+## Recommended layered verification stack for trustgraph
 
 ### Takeaway
 Roll the stack out in three phases. Phase 1 (week 1) is protection and cheap gates, Phase 2 is behavioral oracles the agent can't edit, and Phase 3 is deeper assurance. The ordering puts *trust in the oracle* ahead of more test volume.
@@ -422,7 +422,7 @@ Roll the stack out in three phases. Phase 1 (week 1) is protection and cheap gat
 ### Cited Findings
 - **Tool facts.** See the cited tool facts above: trycmd/snapbox and insta behaviors ([docs.rs/trycmd](https://docs.rs/trycmd/latest/trycmd/), [insta.rs](https://insta.rs/docs/advanced/)), cargo-mutants CI and `--in-diff` ([mutants.rs](https://mutants.rs/ci.html)), bolero/Kani ([Kani blog](https://model-checking.github.io/kani-verifier-blog/2022/10/27/using-kani-with-the-bolero-property-testing-framework.html)) and VHS golden files ([charmbracelet/vhs](https://github.com/charmbracelet/vhs)).
 - **Why read-only and hidden oracles.** ImpossibleBench (read-only tests for Claude), Anthropic (held-out tests), StrongDM (holdout scenarios) and METR (patch the environment). — sources as cited above
-- **Current repo state.** The repo has no CODEOWNERS, cargo-deny, mutation testing, snapshots or fuzzing. It already has W3C vector unit tests, proptest, assert_cmd and a purity script. — [repo inspection](https://github.com/trustgraph/trustgraph-rust-cli)
+- **Current repo state.** The repo has no CODEOWNERS, cargo-deny, mutation testing, snapshots or fuzzing. It already has W3C vector unit tests, proptest, assert_cmd and a purity script. — [repo inspection](https://github.com/trustgraph/trustgraph)
 
 ### Inferences
 

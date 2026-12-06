@@ -146,7 +146,7 @@ Crate table (crates.io API, queried 2026-12-02; version | last publish | total d
 - did:dht: no `did-dht` crate found. `pkarr` 9.0.0 (2026-11-12, MIT), the Mainline-DHT signed-records library underlying did:dht-style publishing, exists. did:plc: no `did_plc` crate found (atrium covers ATProto clients) — crates.io API
 - Social: `nostr` 0.45.9 / `nostr-sdk` 0.45.7 (Nov–Dec 2026, MIT, ~1.25M/690k recent); `atrium-api` 0.26.0 / `bsky-sdk` 0.2.0 (2026-10-27, MIT); `jacquard` 0.12.2 (MPL-2.0) — crates.io API
 - `didkit` 0.6.0 (2023-06-30) and DIF `did-key` 0.2.1 (2022-11-27) are stale — crates.io API
-- trustgraph/trustgraph-rust-cli: Apache-2.0, pushed 2026-11-30, 2 stars — [GitHub API](https://github.com/trustgraph/trustgraph-rust-cli)
+- the `trust` CLI repository (before the monorepo merge): Apache-2.0, pushed 2026-11-30, 2 stars
 
 ### Inferences
 - Do **not** replace Trust Graph's signing core with `ssi`. ssi lacks eddsa-jcs-2022 and is a heavy dependency (JSON-LD/RDF stack). Better options: (a) keep the in-house JCS + ed25519-dalek path; (b) consider upstreaming an `eddsa-jcs-2022` suite to spruceid/ssi as ecosystem goodwill; (c) use ssi selectively for **verification of foreign credentials** (eddsa-rdfc-2022, ecdsa, JWT-VC) and **DID resolution** (did:web, did:jwk, did:pkh) behind an optional `interop` cargo feature.
@@ -220,5 +220,5 @@ Skip OpenID4VCI/VP/HAIP, mdoc, DIDComm (unless demanded), KERI/ACDC/vLEI, BBS (u
 
 ### Gaps
 - Effort estimates are inferences, not sourced. They assume one experienced Rust dev familiar with the codebase.
-- Did not inspect the trustgraph-rust-cli source to confirm current command names or how the feed format is defined.
+- Did not inspect the trustgraph source to confirm current command names or how the feed format is defined.
 - The "plays nice" value of NIP-85 vs ATProto depends on target users. No user research was available.

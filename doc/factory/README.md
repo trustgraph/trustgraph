@@ -43,4 +43,4 @@ None of this runs. It's kept here for when the factory is adopted.
 - `research/`: the original research report ("Software factory for Trust
   Graph") and its notes. The factory keeps only the general notes.
 - `learnings/`: lessons from factory runs on this repo.
-- `plan-trustgraph-rust-cli-3.md`: a dry run of the factory's planner on #3.
+- `plan-trust-cli-3.md`: a dry run of the factory's planner on #3.

@@ -11,7 +11,7 @@
    (`first-rating.md` with `first-rating.in/friend.json` and
    `first-rating.out/.keep`; `verify-tampered.toml` / `.stdin` / `.stdout`).
 
-These passed against trustgraph-rust-cli `6c824a0` with trycmd 1.2.1, under
+These passed against trustgraph `6c824a0` with trycmd 1.2.1, under
 `cargo clippy --all-targets` with `-D warnings` and `cargo fmt --check`.
 
 ```sh

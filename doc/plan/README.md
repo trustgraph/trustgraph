@@ -2,10 +2,10 @@
 
 ## TL;DR
 
-**Where we are:** [PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11) turned this repo from a "hello world" scaffold into
+**Where we are:** [PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8) turned this repo from a "hello world" scaffold into
 `trust`, a working CLI and Rust library for the Trust Graph protocol. You can
 create identities, sign trust ratings as W3C Verifiable Credentials, store
-them, and explore them through your **Agent Lens**. [PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15) then made the repo
+them, and explore them through your **Agent Lens**. [PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f) then made the repo
 the **Trust Graph monorepo**, built on **one pure Rust core with three thin
 wrappers**: the `trust` CLI, a WebAssembly package (browsers, Workers, Convex
 queries) and a native Node module (Node, Convex Node actions). See
@@ -17,19 +17,19 @@ others can use them, then **sharing** atoms between people.
 
 **This repo is the Trust Graph monorepo.** Every Trust Graph project lives
 here: Rust crates in `crates/*`, TypeScript packages in `packages/*` (pnpm),
-with all protocol logic in one Rust core. It will be renamed to
-`trustgraph/trustgraph`.
+with all protocol logic in one Rust core, at
+[`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph).
 
 **Next steps, in order:**
 
 0. **Finish the monorepo.** The layout is done, and the protocol docs and
-   the 2017 JSON-LD schema are imported with their history. Still to do, on
-   GitHub: archive the old repos and rename this repo to
-   `trustgraph/trustgraph`.
+   the 2017 JSON-LD schema are imported with their history, and the
+   monorepo now lives at `trustgraph/trustgraph`. Still to do, on GitHub:
+   archive the old schema repo.
 1. **Lock the data format.** Publish the JSON-LD context and JSON Schema at
    `trustgraph.net`, freeze the atom and credential shapes as v1, and add
    exports to other reputation formats (IETF Reputons).
-2. **Release and publish.** Prebuilt `trust` binaries (cargo-dist, Homebrew),
+2. **Release and publish.** Prebuilt `trust` binaries (cargo-dist),
    the npm packages (`@trustgraph/trustgraph` per-platform via napi-rs, and
    `@trustgraph/trustgraph-wasm`), and the crates. Prove the WebAssembly
    build inside a real Convex query.
@@ -54,10 +54,6 @@ with all protocol logic in one Rust core. It will be renamed to
 - **Public or private npm:** Convex installs native packages from npm at
   deploy time. Public is simplest; private needs a test that Convex can
   install from a private registry first.
-- **The existing `trustgraph/trustgraph` repo:** that name is taken by the
-  protocol README repo. That README is now in `doc/protocol/` with its
-  history (Phase 0), so you can rename the old repo to
-  `trustgraph-protocol-archive`, archive it, then rename this one.
 
 Everything below this line is supporting detail.
 
@@ -66,7 +62,7 @@ Everything below this line is supporting detail.
 ## Context
 
 - **This repo** was last touched in September 2022: a clap 3 greeter plus a
-  TODO list ([Appendix A](#appendix-a-the-2022-todo-list)). [PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11) covers
+  TODO list ([Appendix A](#appendix-a-the-2022-todo-list)). [PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8) covers
   every item on that list.
 - **Prior art** in the `trustgraph` org:
   - [`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph): the
@@ -75,7 +71,7 @@ Everything below this line is supporting detail.
     (archived): `trust claim`, `trust get`, `trust map`.
   - [`trustgraph/trustgraph-schema`](https://github.com/trustgraph/trustgraph-schema):
     the 2017 `TrustClaim.jsonld` context.
-- **Early drafts** [#9](https://github.com/trustgraph/trustgraph-rust-cli/pull/9) and [#10](https://github.com/trustgraph/trustgraph-rust-cli/pull/10) (2022–23) sketched `trust claim` and
+- **Early drafts** (two unmerged PRs, 2022–23) sketched `trust claim` and
   `trust graph` argument parsing. The code is superseded by `trust`, but three
   ideas carry forward: exports to other formats (IETF Reputons, Phase 1),
   IPFS as a publishing target (Phase 3), and value filters plus a per-hop
@@ -89,32 +85,32 @@ Everything below this line is supporting detail.
 
 | Area | Status |
 |---|---|
-| Workspace: protocol library + `trust` binary ([PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11)) | ✅ |
+| Workspace: protocol library + `trust` binary ([PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8)) | ✅ |
 | Trust Atoms, validation, canonical JSON (RFC 8785), `Qm…` content IDs | ✅ |
-| **v1 data format locked**: [protocol spec](../protocol.md), strict VC 2.0 credential profile, JSON-LD context and vocabulary, JSON Schemas, golden [test vectors](../../test-vectors) ([PR #26](https://github.com/trustgraph/trustgraph-rust-cli/pull/26)) | ✅ |
-| CIDv1 IDs (`bafkrei…`), atom ID vs credential ID, legacy `Qm…` read everywhere; `replaces` supersession ([PR #26](https://github.com/trustgraph/trustgraph-rust-cli/pull/26)) | ✅ |
-| Interop: `@digitalbazaar/vc` verifies `trust` credentials and `trust` verifies theirs, byte-identical, in CI ([PR #26](https://github.com/trustgraph/trustgraph-rust-cli/pull/26)) | ✅ |
-| Secondary formats: `application/vc+jwt` (VC-JOSE-COSE, `Ed25519`) sign/verify, CAIP-261 import/export, `i,j,v` CSV, AT Protocol and Nostr labels, schema.org ([`doc/formats/`](../formats), [PR #27](https://github.com/trustgraph/trustgraph-rust-cli/pull/27)) | ✅ |
+| **v1 data format locked**: [protocol spec](../protocol.md), strict VC 2.0 credential profile, JSON-LD context and vocabulary, JSON Schemas, golden [test vectors](../../test-vectors) ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
+| CIDv1 IDs (`bafkrei…`), atom ID vs credential ID, legacy `Qm…` read everywhere; `replaces` supersession ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
+| Interop: `@digitalbazaar/vc` verifies `trust` credentials and `trust` verifies theirs, byte-identical, in CI ([PR #26](https://github.com/trustgraph/trustgraph/commit/9a76c7c90a3cfd133211cdacd2ea1b3e75c86b26)) | ✅ |
+| Secondary formats: `application/vc+jwt` (VC-JOSE-COSE, `Ed25519`) sign/verify, CAIP-261 import/export, `i,j,v` CSV, AT Protocol and Nostr labels, schema.org ([`doc/formats/`](../formats), [PR #27](https://github.com/trustgraph/trustgraph/commit/37aa587fc30e120a270d1d06ddd9d8cac58cfa27)) | ✅ |
 | Context and schemas hosted at `trustgraph.net` | Files ready in [`schema/`](../../schema); hosting to do |
 | Values: exact decimals in `-1..=1`, rounded to nine significant figures | ✅ |
 | `did:key` Ed25519 identities, keystore (`0600`) | ✅ |
 | W3C VC 2.0 + `eddsa-jcs-2022` sign/verify (passes the spec's test vectors) | ✅ |
 | Local append-only store, verified on the way in | ✅ |
 | Agent Lens / Trust Cascade, topic filters, rollups | ✅ |
-| Lens `--min-value` / `--max-value`, `--explain` (per-hop falloff), `--format table\|dot\|mermaid`; `renderLens` in JS ([PR #22](https://github.com/trustgraph/trustgraph-rust-cli/pull/22)) | ✅ |
-| Interactive `trust rate` (dialoguer), named contacts (`trust contact`, `@name`), `--format table` for `query` ([PR #22](https://github.com/trustgraph/trustgraph-rust-cli/pull/22)) | ✅ |
-| CI (3 OSes, MSRV, clippy pedantic, rustdoc), Dependabot, Apache-2.0 ([PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11)) | ✅ |
-| Pure `trustgraph-core` (no I/O, enforced in CI) + shared JSON `api` ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
-| Monorepo: Cargo workspace (`crates/*`), pnpm workspace (`packages/*`), Rust-first language policy ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
-| Optional `random` feature: `Keypair::generate` / `generateKeypair()`, off in the core by default ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
-| `@trustgraph/trustgraph-wasm`: web and Node builds, 540 KiB ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ built and tested, not published |
-| `@trustgraph/trustgraph`: napi-rs, tested on Linux, macOS, Windows ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ built and tested, not published |
-| Shared TypeScript types; one smoke test across all JS builds ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
-| `lens` on 100k atoms (Node 24 LTS): 0.54 s WebAssembly, 0.43 s native ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
+| Lens `--min-value` / `--max-value`, `--explain` (per-hop falloff), `--format table\|dot\|mermaid`; `renderLens` in JS ([PR #22](https://github.com/trustgraph/trustgraph/commit/7cfe069841d1b91aeaad3d60ee30c8b4ef061ceb)) | ✅ |
+| Interactive `trust rate` (dialoguer), named contacts (`trust contact`, `@name`), `--format table` for `query` ([PR #22](https://github.com/trustgraph/trustgraph/commit/7cfe069841d1b91aeaad3d60ee30c8b4ef061ceb)) | ✅ |
+| CI (3 OSes, MSRV, clippy pedantic, rustdoc), Dependabot, Apache-2.0 ([PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8)) | ✅ |
+| Pure `trustgraph-core` (no I/O, enforced in CI) + shared JSON `api` ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
+| Monorepo: Cargo workspace (`crates/*`), pnpm workspace (`packages/*`), Rust-first language policy ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
+| Optional `random` feature: `Keypair::generate` / `generateKeypair()`, off in the core by default ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
+| `@trustgraph/trustgraph-wasm`: web and Node builds, 540 KiB ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ built and tested, not published |
+| `@trustgraph/trustgraph`: napi-rs, tested on Linux, macOS, Windows ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ built and tested, not published |
+| Shared TypeScript types; one smoke test across all JS builds ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
+| `lens` on 100k atoms (Node 24 LTS): 0.54 s WebAssembly, 0.43 s native ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | `trust convert --to reputon` / `--from reputon`: IETF Reputons (RFC 7071), including lens rollups; `toReputons` / `fromReputons` in JS ([doc](../formats/reputon.md)) | ✅ |
-| CI: purity check, WebAssembly size budget, native addon on 3 OSes, latest Node LTS plus Node 22 ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) | ✅ |
+| CI: purity check, WebAssembly size budget, native addon on 3 OSes, latest Node LTS plus Node 22 ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | `did:webvh` (DIF v1.0): pure log verification (passes the DIF test suite), create, key rotation with pre-rotation, historical resolution; `did:web`; HTTPS resolver with cache and `--offline`; feeds owned by `did:web` / `did:webvh`, verified across key rotations; `verifyFeedWith` in JS ([identity](../identity.md#publishing-a-feed-as-a-didweb-or-didwebvh)) | ✅ |
-| Release pipeline: dist binaries and installers, Homebrew tap, release-plz, npm publishing (native + WebAssembly), cargo-deny, coverage ([PR #24](https://github.com/trustgraph/trustgraph-rust-cli/pull/24)) | ✅ ready; first release waits on secrets ([releasing](../releasing.md)) |
+| Release pipeline: dist binaries and installers, release-plz, npm publishing (native + WebAssembly), cargo-deny, coverage ([PR #24](https://github.com/trustgraph/trustgraph/commit/5a539ad6dbb5def7ebc46b1f848e34ec363a8f28)) | ✅ ready; first release waits on secrets ([releasing](../releasing.md)) |
 | Signed static feeds: `trust publish` (incl. `.well-known/trust/`), `follow` / `unfollow` / `following` / `pull` over HTTPS with ETags, owner pinning and rollback protection; `buildFeed` / `verifyFeed` in JS ([doc/feeds.md](../feeds.md)) | ✅ (IPFS still to do) |
 | Old repos imported with full history: protocol README → `doc/protocol/`, 2017 JSON-LD → `schema/legacy-2017/` | ✅ |
 
@@ -150,16 +146,16 @@ pass in CI.
 
 One repository for every Trust Graph project, so the core and everything
 built on it change together, in one PR and one CI run. The layout and
-language policy shipped in [PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15). The old repos' content is now
+language policy shipped in [PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f). The old repos' content is now
 imported with its full history, so `git log --follow` and `git blame` work on
 the imported files. What remains is manual, on GitHub.
 
 | Was | Now in this repo | Still to do (owner, on GitHub) |
 |---|---|---|
-| [`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph) (protocol README) | ✅ [`doc/protocol/`](../protocol/README.md), with history, marked historical. Updating it to the current formats is part of Phase 1 | Rename the old repo to `trustgraph-protocol-archive`, point its README here, archive it |
+| [`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph) (protocol README) | ✅ [`doc/protocol/`](../protocol/README.md), with history, marked historical. Updating it to the current formats is part of Phase 1 | Done: this monorepo was merged into `trustgraph/trustgraph` |
 | [`trustgraph/trustgraph-schema`](https://github.com/trustgraph/trustgraph-schema) (2017 JSON-LD, served by GitHub Pages at `schema.trustgraph.io` and referenced as `raw.githubusercontent.com/trustgraph/trustgraph-schema/gh-pages/TrustClaim.jsonld`) | ✅ [`schema/legacy-2017/`](../../schema/legacy-2017), with history. The new v1 context goes in `schema/v1/` (Phase 1) | Archive it (archived repos keep serving GitHub Pages and raw URLs, so old links keep working), point its README here; optionally redirect `schema.trustgraph.io` to `trustgraph.net` |
 | [`trustgraph/js-trustgraph-cli`](https://github.com/trustgraph/js-trustgraph-cli) | Nothing to import: `trust` replaces it, and its history up to March 2017 is shared with the protocol repo, so it came in with that import | Nothing: already archived |
-| This repo, `trustgraph-rust-cli` | | Once the protocol repo is renamed, rename this one to `trustgraph/trustgraph`. GitHub redirects the old URLs |
+| The standalone `trust` CLI repository | ✅ Merged into `trustgraph/trustgraph` with its full history | Done: archived |
 
 - Layout (done): Rust crates in `crates/*` (one Cargo workspace), TypeScript
   packages in `packages/*` (one pnpm workspace), docs in `doc/`, JSON-LD in
@@ -186,7 +182,7 @@ the imported files. What remains is manual, on GitHub.
 ### 2. Release and publish
 
 - **CLI:** `cargo-dist` for prebuilt binaries and shell/PowerShell
-  installers, plus a Homebrew tap. `release-plz` for versioning and the
+  installers (Windows and PowerShell are experimental). `release-plz` for versioning and the
   CHANGELOG.
 - **npm, native:** add the napi-rs cross-compile matrix (the targets are
   already listed in `crates/trustgraph-node/package.json`) and publish
@@ -201,8 +197,8 @@ the imported files. What remains is manual, on GitHub.
   Then use the native package from a Node action via `externalPackages`.
 - `cargo deny` (licenses and advisories) and coverage (`cargo llvm-cov`) in CI.
 - Later: a UniFFI wrapper for mobile, on the same core.
-- **Acceptance:** `npm install @trustgraph/trustgraph` works on macOS, Linux
-  and Windows without a Rust toolchain, and a Convex deployment computes a
+- **Acceptance:** `npm install @trustgraph/trustgraph` works on macOS and Linux
+  (Windows experimental) without a Rust toolchain, and a Convex deployment computes a
   lens in a query.
 
 ### 3. Share over HTTPS
@@ -252,7 +248,7 @@ the imported files. What remains is manual, on GitHub.
 | 5 | Copyright line in LICENSE | Currently the unfilled Apache template; e.g. "Trust Graph contributors" |
 | 6 | Sharing transport | HTTPS feeds first (no servers to run); add other transports only when there is demand |
 | 7 | MSRV policy | Stable minus about 6 releases; raise it on purpose, never by accident |
-| 8 | The existing `trustgraph/trustgraph` repo | Its README is now in `doc/protocol/` (done). Rename it `trustgraph-protocol-archive`, archive it, then rename this repo to `trustgraph/trustgraph` |
+| 8 | The existing `trustgraph/trustgraph` repo | Done: the `trust` CLI repository was merged into it with full history, and the old repo is archived |
 
 ## Appendix A: the 2022 TODO list
 
@@ -260,9 +256,9 @@ From `src/main.rs` (September 2022):
 
 | 2022 TODO | Status |
 |---|---|
-| decide on some initial use cases | ✅ rate, sign, verify, store, query, lens ([PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11)) |
-| make ArgGroup, make prompts that enforce things | ✅ validation in [PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11); interactive prompts in Phase 4 |
+| decide on some initial use cases | ✅ rate, sign, verify, store, query, lens ([PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8)) |
+| make ArgGroup, make prompts that enforce things | ✅ validation in [PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8); interactive prompts in Phase 4 |
 | call an API? write to trustgraph right now? | Phases 2 and 3 |
 | what is the interface between CLI and backend? is there a backend? | ✅ The library is the interface; backends are optional plug-ins |
 | spit out jsonld and optionally pipe to storages | ✅ VC 2.0 JSON-LD on stdout; `trust add` stores it |
-| make separate components for cli, and pipes | ✅ pure core + CLI, WebAssembly and Node wrappers ([PR #15](https://github.com/trustgraph/trustgraph-rust-cli/pull/15)) |
+| make separate components for cli, and pipes | ✅ pure core + CLI, WebAssembly and Node wrappers ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) |

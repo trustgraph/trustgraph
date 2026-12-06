@@ -1,6 +1,6 @@
 # AI Software Factories: State of the Art (as of Dec 2026)
 
-Research date: 2026-12-02. Scope: what "software factory" / "dark factory" means, named approaches, recurring architectures, failure modes, how much humans stay involved, and metrics. Context: a factory built from Claude Code skills, subagents, hooks and GitHub Actions for a Rust CLI monorepo (trustgraph-rust-cli), with a human approving merges.
+Research date: 2026-12-02. Scope: what "software factory" / "dark factory" means, named approaches, recurring architectures, failure modes, how much humans stay involved, and metrics. Context: a factory built from Claude Code skills, subagents, hooks and GitHub Actions for a Rust CLI monorepo (trustgraph), with a human approving merges.
 
 Source-quality note: some facts below came from WebSearch result summaries, not from fetching the page myself. These are marked **[search-summary]** and should be checked before anyone quotes them. Everything else comes from a primary page I fetched.
 

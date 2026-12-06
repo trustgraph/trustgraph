@@ -1,6 +1,6 @@
 # Versioning, CHANGELOG and crates.io. See doc/releasing.md.
 #
-# On every push to master, release-plz opens (or updates) a release PR that
+# On every push to main, release-plz opens (or updates) a release PR that
 # bumps the workspace version and CHANGELOG.md. Merging that PR publishes
 # trustgraph-core and trustgraph-cli to crates.io and pushes the `vX.Y.Z` tag,
 # which starts release.yml (binaries, installers, Homebrew) and npm.yml.
@@ -11,7 +11,7 @@ name: Release-plz
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   workflow_dispatch:
 
 permissions: {}

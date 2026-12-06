@@ -1,4 +1,4 @@
-# trustgraph-rust-cli: notes for agents
+# trustgraph: notes for agents
 
 The Trust Graph monorepo: one pure Rust core (`trustgraph-core`) with thin
 wrappers: the `trust` CLI, a WebAssembly package and a native Node module.

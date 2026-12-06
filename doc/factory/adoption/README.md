@@ -1,7 +1,7 @@
 # Adopting the factory in a product repo
 
 The files in this folder are the **spoke**: the thin layer a product repo
-keeps. They are written for `trustgraph/trustgraph-rust-cli`; adjust paths
+keeps. They are written for `trustgraph/trustgraph`; adjust paths
 for other repos. Everything else stays in the factory.
 
 | File | Purpose |

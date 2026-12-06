@@ -1,6 +1,6 @@
 ---
 name: standards-map
-description: Decision map of which trust-ecosystem standards Trust Graph's `trust` CLI integrates, in what order, and which it skips. Use when planning or prioritizing trustgraph-rust-cli work that touches interop or standards (W3C VC 2.0, DIDs, did:webvh, JSON-LD context, JSON Schema, LinkedClaims, Bitstring Status List, revocation, signed feeds, Nostr NIP-85, AT Protocol labels, Reputons RFC 7071, DID resolution, TRQP, TSP, OpenID4VC, HAIP, mdoc, KERI, ACDC, vLEI, DIDComm, BBS, SD-JWT VC), when someone asks "should we support X?", when proposing a new `trust` subcommand for interop, or when a new standard or spec status change needs evaluating.
+description: Decision map of which trust-ecosystem standards Trust Graph's `trust` CLI integrates, in what order, and which it skips. Use when planning or prioritizing `trust` CLI work that touches interop or standards (W3C VC 2.0, DIDs, did:webvh, JSON-LD context, JSON Schema, LinkedClaims, Bitstring Status List, revocation, signed feeds, Nostr NIP-85, AT Protocol labels, Reputons RFC 7071, DID resolution, TRQP, TSP, OpenID4VC, HAIP, mdoc, KERI, ACDC, vLEI, DIDComm, BBS, SD-JWT VC), when someone asks "should we support X?", when proposing a new `trust` subcommand for interop, or when a new standard or spec status change needs evaluating.
 ---
 
 # Trust Graph standards map

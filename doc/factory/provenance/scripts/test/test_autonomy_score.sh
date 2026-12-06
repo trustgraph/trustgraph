@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 
 TRUST=${TRUST_BIN:-$(command -v trust || true)}
 if [ -z "$TRUST" ] || ! "$TRUST" --version 2>/dev/null | grep -q '^trust [0-9]'; then
-  echo "skip: test_autonomy_score.sh needs Trust Graph's trust CLI (set TRUST_BIN, or: cargo install --locked --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli)"
+  echo "skip: test_autonomy_score.sh needs Trust Graph's trust CLI (set TRUST_BIN, or: cargo install --locked --git https://github.com/trustgraph/trustgraph trustgraph-cli)"
   exit 0
 fi
 export TRUST_BIN=$TRUST

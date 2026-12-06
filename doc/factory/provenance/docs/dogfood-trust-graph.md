@@ -14,14 +14,14 @@ The factory runs its own governance on Trust Graph:
    advisory: a human still moves them, and signing code is never automated.
 
 The CLI facts below come from running `trust` 0.1.0 built from
-[trustgraph-rust-cli@6c824a0](https://github.com/trustgraph/trustgraph-rust-cli/tree/6c824a07a7ea0ba827ab32686760c8d09c83eeb6)
+[trustgraph@6c824a0](https://github.com/trustgraph/trustgraph/tree/6c824a07a7ea0ba827ab32686760c8d09c83eeb6)
 on 2026-12-02.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  subgraph product["Product repo (e.g. trustgraph-rust-cli)"]
+  subgraph product["Product repo (e.g. trustgraph)"]
     A["Agent job<br/>(no signing key)"] -->|draft PR, label ai-generated| PR[PR]
     H["Maintainer"] -->|reviews + merges| PR
     PR -->|pull_request: closed, merged| C["factory-provenance.yml<br/>(caller)"]
@@ -104,7 +104,7 @@ The script refuses PRs that are not merged, come from a fork, or lack the
 ### Real example
 
 Produced locally on 2026-12-02 from
-[trustgraph-rust-cli#19](https://github.com/trustgraph/trustgraph-rust-cli/pull/19),
+[trustgraph#19](https://github.com/trustgraph/trustgraph/commit/bc2fbb5f77709504a9eec37da63131352aeca87b),
 with a throwaway key. #19 is a human PR used because no factory PR has merged
 yet, so the label check was off (`--require-label ''`) and `agentClaims` is
 empty. Full files: [`examples/agent-run-statement.json`](examples/agent-run-statement.json)
@@ -117,7 +117,7 @@ and [`examples/agent-run-credential.json`](examples/agent-run-credential.json)
   "_type": "https://in-toto.io/Statement/v1",
   "subject": [
     {
-      "name": "https://github.com/trustgraph/trustgraph-rust-cli/commit/bc2fbb5f77709504a9eec37da63131352aeca87b",
+      "name": "https://github.com/trustgraph/trustgraph/commit/bc2fbb5f77709504a9eec37da63131352aeca87b",
       "digest": { "gitCommit": "bc2fbb5f77709504a9eec37da63131352aeca87b" }
     }
   ],
@@ -126,10 +126,10 @@ and [`examples/agent-run-credential.json`](examples/agent-run-credential.json)
     "factory": {
       "repository": "harlantwood/factory",
       "ref": "c82c087ba3327be1851f085307c9434ae955401d",
-      "did": "did:key:z6MknYhUp4t7UMJfMTuM5zcBodM5pSoGpTuovz7CGRJbugW1"
+      "did": "did:key:z6Mkpdj18tMGZ2rJycye1bxhMK4R9YT4NtLTySvw8EWD9Aas"
     },
     "pullRequest": {
-      "url": "https://github.com/trustgraph/trustgraph-rust-cli/pull/19",
+      "url": "https://github.com/trustgraph/trustgraph/commit/bc2fbb5f77709504a9eec37da63131352aeca87b",
       "number": 19,
       "title": "Add a one-line installer",
       "author": "harlantwood",
@@ -147,7 +147,7 @@ and [`examples/agent-run-credential.json`](examples/agent-run-credential.json)
         {
           "name": "Format, Clippy, Docs & Purity",
           "result": "SUCCESS",
-          "url": "https://github.com/trustgraph/trustgraph-rust-cli/actions/runs/37651165467/job/112894561232",
+          "url": "https://github.com/trustgraph/trustgraph/actions/runs/37651165467/job/112894561232",
           "workflow": "CI"
         }
       ],
@@ -170,10 +170,10 @@ statement shortened:
 {
   "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"],
   "type": ["VerifiableCredential", "TrustAtomCredential"],
-  "issuer": "did:key:z6MknYhUp4t7UMJfMTuM5zcBodM5pSoGpTuovz7CGRJbugW1",
+  "issuer": "did:key:z6Mkpdj18tMGZ2rJycye1bxhMK4R9YT4NtLTySvw8EWD9Aas",
   "validFrom": "2026-12-02T19:31:34Z",
   "credentialSubject": {
-    "id": "https://github.com/trustgraph/trustgraph-rust-cli/pull/19",
+    "id": "https://github.com/trustgraph/trustgraph/commit/bc2fbb5f77709504a9eec37da63131352aeca87b",
     "content": "factory:pr",
     "value": "1",
     "extra": {
@@ -181,17 +181,17 @@ statement shortened:
       "mergeCommit": "bc2fbb5f77709504a9eec37da63131352aeca87b",
       "predicateType": "https://github.com/harlantwood/factory/blob/main/docs/dogfood-trust-graph.md#agent-run-v01",
       "provenance": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"agentClaims\":…",
-      "provenanceSha256": "92e0041995ad29998189e2e3f597da25ddc92cac5c34b8c803b9c1c65be4435a"
+      "provenanceSha256": "de0f812c44fcdedef2f9fc8aa1fbac5f2274c562be95ac43252bec5366002c4a"
     }
   },
   "proof": {
     "type": "DataIntegrityProof",
     "cryptosuite": "eddsa-jcs-2022",
-    "created": "2026-12-02T19:31:35Z",
-    "verificationMethod": "did:key:z6MknYhUp4t7UMJfMTuM5zcBodM5pSoGpTuovz7CGRJbugW1#z6MknYhUp4t7UMJfMTuM5zcBodM5pSoGpTuovz7CGRJbugW1",
+    "created": "2026-12-06T17:37:24Z",
+    "verificationMethod": "did:key:z6Mkpdj18tMGZ2rJycye1bxhMK4R9YT4NtLTySvw8EWD9Aas#z6Mkpdj18tMGZ2rJycye1bxhMK4R9YT4NtLTySvw8EWD9Aas",
     "proofPurpose": "assertionMethod",
     "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"],
-    "proofValue": "z4kpNJMVkyNL4wEfB6MNLhezd5QHQ8uXoGSpB99rmQ4oLZ1vxAxLjfJFvDoQHGCYEYu1Fswfi3Hj3WrwDHHZReGoq"
+    "proofValue": "z5KvfNUkQQ8kb2vY7LfeMiFt8EbL3WW69CUEHUAxg2VmAzxoc2wRkRYTML9SHbEPdqXhAiQnDv7nwXxSAneZ6VKEY"
   }
 }
 ```
@@ -207,7 +207,7 @@ Install the CLI (on macOS with Homebrew, `/opt/homebrew/bin/trust` may be
 p11-kit's unrelated `trust`; check `trust --version` prints `trust 0.1.0`):
 
 ```sh
-cargo install --locked --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli
+cargo install --locked --git https://github.com/trustgraph/trustgraph trustgraph-cli
 trust key new                # once; your key stays on your machine
 trust key show               # your did:key: share it so others can use your lens
 ```
@@ -217,7 +217,7 @@ PR's class. `FACTORY` is the factory's `did:key` (see Key management):
 
 ```sh
 trust atom --target "$FACTORY" --content factory:tests --value 0.9 \
-  --extra pr=https://github.com/trustgraph/trustgraph-rust-cli/pull/42 \
+  --extra pr=https://github.com/trustgraph/trustgraph/pull/42 \
   --sign >> ratings/$USER.ndjson
 ```
 
@@ -309,7 +309,7 @@ rung 2 also needs a branch-rule change.
   `secretKeyMultibase`.
 - **Store the secret as `FACTORY_TRUST_KEY`**: an org secret limited to the
   product repos that adopted the factory, or a repo secret. Paste it with
-  `gh secret set FACTORY_TRUST_KEY --org trustgraph --repos trustgraph-rust-cli`
+  `gh secret set FACTORY_TRUST_KEY --org trustgraph --repos trustgraph`
   (reads stdin), then `rm -rf "$TRUST_HOME"`. Keep an offline backup only if
   you are ready to protect it like a release key.
 - **Publish the DID** (not the secret): it goes into each caller as

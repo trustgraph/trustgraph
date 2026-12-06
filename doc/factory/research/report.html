@@ -361,7 +361,7 @@ footer { margin-top: 40px; padding: 22px 0 36px; border-top: 1px solid var(--lin
   <div class="wrap">
     <div class="eyebrow">Research report · Software factory for Trust Graph · 2026-12-02</div>
     <h1>Build a light factory that earns its autonomy</h1>
-    <p class="verdict"><strong>Verdict:</strong> build the Trust Graph factory as a <strong>light factory</strong>: agents plan, build, test and open draft PRs, and a human approves every merge. Autonomy grows one task class at a time, only when that class's checks are cheap, frequent and hard to game. Keep it in <strong><code>harlantwood/factory</code></strong> (plugin marketplace + reusable workflows); <code>trustgraph-rust-cli</code> keeps a thin, pinned layer. The biggest risk is <strong>reward hacking</strong>, so the first thing to build is not an agent but a <strong>protected oracle</strong>. Self-improvement comes second: a slow outer loop gated by a frozen benchmark. The VCDM 2.0 + eddsa-jcs-2022 + did:key core is already a W3C Recommendation<a class="src" href="https://www.w3.org/news/2025/the-verifiable-credentials-2-0-family-of-specifications-is-now-a-w3c-recommendation">W3C</a>; integrate <strong>did:webvh</strong> first and skip OpenID4VC/HAIP, DIDComm, KERI and BBS for now.</p>
+    <p class="verdict"><strong>Verdict:</strong> build the Trust Graph factory as a <strong>light factory</strong>: agents plan, build, test and open draft PRs, and a human approves every merge. Autonomy grows one task class at a time, only when that class's checks are cheap, frequent and hard to game. Keep it in <strong><code>harlantwood/factory</code></strong> (plugin marketplace + reusable workflows); <code>trustgraph</code> keeps a thin, pinned layer. The biggest risk is <strong>reward hacking</strong>, so the first thing to build is not an agent but a <strong>protected oracle</strong>. Self-improvement comes second: a slow outer loop gated by a frozen benchmark. The VCDM 2.0 + eddsa-jcs-2022 + did:key core is already a W3C Recommendation<a class="src" href="https://www.w3.org/news/2025/the-verifiable-credentials-2-0-family-of-specifications-is-now-a-w3c-recommendation">W3C</a>; integrate <strong>did:webvh</strong> first and skip OpenID4VC/HAIP, DIDComm, KERI and BBS for now.</p>
 
     <div id="decisions" class="decisions" aria-label="Decisions at a glance">
       <div class="dcard c-teal"><span class="ico" aria-hidden="true">🏗️</span><h3>Hub and spoke, in its own repo</h3><p>Public <code>harlantwood/factory</code> hub; thin pinned spokes; holdouts in a <b>private</b> repo.</p></div>
@@ -424,7 +424,7 @@ footer { margin-top: 40px; padding: 22px 0 36px; border-top: 1px solid var(--lin
 
     <div class="grid2 hubgrid">
       <figure class="svgfig card hubfig">
-        <svg viewBox="0 0 640 400" role="img" aria-label="Hub and spoke: harlantwood/factory hub in the center; trustgraph-rust-cli and future repos as spokes pinned by sha; private factory-holdouts repo separated by a line, reporting pass or fail only">
+        <svg viewBox="0 0 640 400" role="img" aria-label="Hub and spoke: harlantwood/factory hub in the center; trustgraph and future repos as spokes pinned by sha; private factory-holdouts repo separated by a line, reporting pass or fail only">
           <defs>
             <marker id="ahT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-teal" d="M0,0 L10,5 L0,10 z"/></marker>
             <marker id="ahR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-red" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -439,7 +439,7 @@ footer { margin-top: 40px; padding: 22px 0 36px; border-top: 1px solid var(--lin
           <text x="232" y="191" text-anchor="middle" font-size="12.5" font-weight="800" class="mono">@sha</text>
           <!-- spokes -->
           <rect class="spoke" x="10" y="30" width="190" height="64" rx="12"/>
-          <text x="105" y="57" text-anchor="middle" class="mono" font-size="14.5" font-weight="800">trustgraph-rust-cli</text>
+          <text x="105" y="57" text-anchor="middle" class="mono" font-size="14.5" font-weight="800">trustgraph</text>
           <text x="105" y="78" text-anchor="middle" font-size="12.5" class="mut">first spoke</text>
           <rect class="spoke future" x="10" y="168" width="190" height="64" rx="12"/>
           <text x="105" y="196" text-anchor="middle" font-size="15" font-weight="800">TG bindings</text>
@@ -566,8 +566,8 @@ footer { margin-top: 40px; padding: 22px 0 36px; border-top: 1px solid var(--lin
     <p class="legend"><span><span class="chip c-auto">P1</span> Phase 1 = L0–L3: trust in the oracle comes before more tests</span> <span><span class="chip c-agent">P2</span> Phase 2 = L4–L6</span> <span><span class="chip c-later">P3</span> Phase 3 adds fuzzing, coverage reporting, the dogfood loop</span></p>
 
     <div class="has">
-      <div class="card yes"><h3>Already in <code>trustgraph-rust-cli</code></h3><ul><li>assert_cmd tests</li><li>8 proptest blocks</li><li>W3C vector tests</li><li>core-purity check</li><li>3-OS matrix</li></ul></div>
-      <div class="card no"><h3>Missing<a class="src" href="https://github.com/trustgraph/trustgraph-rust-cli">repo</a></h3><ul><li>CODEOWNERS</li><li>cargo-deny</li><li>mutation testing</li><li>snapshots</li><li>fuzzing</li><li>cross-implementation checks</li></ul></div>
+      <div class="card yes"><h3>Already in <code>trustgraph</code></h3><ul><li>assert_cmd tests</li><li>8 proptest blocks</li><li>W3C vector tests</li><li>core-purity check</li><li>3-OS matrix</li></ul></div>
+      <div class="card no"><h3>Missing<a class="src" href="https://github.com/trustgraph/trustgraph">repo</a></h3><ul><li>CODEOWNERS</li><li>cargo-deny</li><li>mutation testing</li><li>snapshots</li><li>fuzzing</li><li>cross-implementation checks</li></ul></div>
     </div>
 
     <div class="thumbs">
@@ -758,7 +758,7 @@ footer { margin-top: 40px; padding: 22px 0 36px; border-top: 1px solid var(--lin
       <div class="card"><h3>📦 Releases out of reach</h3><ul class="small"><li>crates.io Trusted Publishing (OIDC, no stored token).<a class="src" href="https://forge.rust-lang.org/infra/docs/trusted-publishing.html">Rust Forge</a></li><li><code>attest-build-provenance</code> on binaries and <code>.crate</code> files.</li><li>A human-approved <code>release</code> environment.</li></ul></div>
       <div class="card"><h3>🤝 Etiquette</h3><p class="small">Of 220 cataloged OSS projects, <strong style="color:var(--danger)">23 ban</strong> and <strong>191 restrict</strong> AI contributions.<a class="src" href="https://osssaysno.com/">Open Source Says No</a></p>
         <div class="oss" role="img" aria-label="Of 220 projects: 23 ban, 191 restrict"><span class="ban"></span><span class="res"></span><span class="oth"></span></div>
-        <ul class="small"><li>Never open PRs on third-party projects.</li><li>Add an AI contribution policy to trustgraph-rust-cli (none today).</li></ul></div>
+        <ul class="small"><li>Never open PRs on third-party projects.</li><li>Add an AI contribution policy to trustgraph (none today).</li></ul></div>
     </div>
   </div>
 </section>
@@ -853,7 +853,7 @@ README.md</pre>
 <pre class="tree" aria-label="factory-holdouts file tree"><span class="t">🔒 factory-holdouts/ · <span class="pv">PRIVATE</span></span><span class="c"># read only by the verify-holdouts token</span>
 └── <span class="d">scenarios/trust/</span>*.md
     <span class="c"># trycmd-style end-to-end transcripts</span></pre>
-<pre class="tree" aria-label="trustgraph-rust-cli spoke file tree"><span class="t">trustgraph/trustgraph-rust-cli/ · <span class="sp">spoke</span></span>CLAUDE.md (+ AGENTS.md)
+<pre class="tree" aria-label="trustgraph spoke file tree"><span class="t">trustgraph/trustgraph/ · <span class="sp">spoke</span></span>CLAUDE.md (+ AGENTS.md)
     <span class="c"># build/test commands, crate map,</span>
     <span class="c"># "core has no I/O"</span>
 .claude/settings.json
@@ -878,7 +878,7 @@ README.md</pre>
     <h2>The first six pull requests</h2>
     <ol class="tl">
       <li><h3><span class="chip c-later">factory</span> Skeleton and guard rails</h3><div class="card"><ul><li><code>marketplace.json</code>, <code>factory-core</code> plugin with the four guard hooks, <code>ci.yml</code> (<code>claude plugin validate</code> + hook unit tests)</li><li><code>docs/threat-model.md</code>, <code>etiquette.md</code>, root CODEOWNERS</li></ul><span class="done tint c-auto"><b>Done when:</b> a hook test proves edits to <code>tests/**</code> and <code>.github/**</code> are blocked with exit 2.</span></div></li>
-      <li><h3><span class="chip c-teal">trustgraph-rust-cli</span> Protect the oracle</h3><div class="card"><p class="small" style="margin-top:0"><strong>Written by a human with assistance, not run through the factory.</strong></p><ul><li>CODEOWNERS and rulesets (code-owner review, approval of the latest push)</li><li>W3C vectors vendored with a SHA manifest; <code>oracle-diff.yml</code></li><li>cargo-deny + cargo-machete + cargo-nextest, <code>#![forbid(unsafe_code)]</code></li><li><code>CLAUDE.md</code>/<code>AGENTS.md</code> and an AI contribution policy</li></ul></div></li>
+      <li><h3><span class="chip c-teal">trustgraph</span> Protect the oracle</h3><div class="card"><p class="small" style="margin-top:0"><strong>Written by a human with assistance, not run through the factory.</strong></p><ul><li>CODEOWNERS and rulesets (code-owner review, approval of the latest push)</li><li>W3C vectors vendored with a SHA manifest; <code>oracle-diff.yml</code></li><li>cargo-deny + cargo-machete + cargo-nextest, <code>#![forbid(unsafe_code)]</code></li><li><code>CLAUDE.md</code>/<code>AGENTS.md</code> and an AI contribution policy</li></ul></div></li>
       <li><h3><span class="chip c-later">factory</span> Inner loop v0</h3><div class="card"><ul><li>planner / implementer / reviewer agents; <code>plan-issue</code> and <code>implement-issue</code> skills</li><li><code>agent-implement.yml</code> + <code>agent-review.yml</code> (GitHub App, sandbox, <code>--max-turns</code>/<code>--max-budget-usd</code>)</li><li>matching spoke PR adding <code>factory.yml</code> and pinned settings</li></ul><span class="done tint c-human"><b>First task:</b> a tests-only issue. Watch it live.</span></div></li>
       <li><h3><span class="chip c-later">factory</span> Rust CLI verification kit</h3><div class="card"><ul><li><code>rust-cli</code> plugin: templates for trycmd transcripts, insta snapshots, the clap-tree UX convention test and <code>cargo mutants --in-diff</code></li><li>The spoke adopts them through factory PRs, which are themselves the next warm-up tasks.</li></ul></div></li>
       <li><h3><span class="chip c-later">factory</span> Independent oracles</h3><div class="card"><ul><li><code>conformance.mjs</code> template: sign with <code>trust</code>, verify in JS, the reverse, plus tamper tests</li><li>private <code>factory-holdouts</code> repo + <code>verify-holdouts.yml</code> (pass/fail only)</li></ul><span class="done tint c-auto"><b>First standards task:</b> JSON-LD context + LinkedClaims profile.</span></div></li>

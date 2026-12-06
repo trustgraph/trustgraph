@@ -17,10 +17,10 @@ short, and the detail is in its `references/`.
 | `trust-over-ip` | Where Trust Graph fits in the ToIP stack; TSP, TRQP, KERI |
 | `reputation-formats` | Field-by-field mappings from Trust Atoms to Reputons, LinkedClaims, NIP-85/NIP-32, ATProto labels, Open Badges; lens algorithms |
 
-`backlog.md` has 12 issue drafts for trustgraph-rust-cli, in standards-map order.
+`backlog.md` has 12 issue drafts for trustgraph, in standards-map order.
 
 Facts are as of **2026-12-02**, from the factory's research notes and the
-trustgraph-rust-cli code. Anything not verified is marked as such. To change the
+trustgraph code. Anything not verified is marked as such. To change the
 map, propose the change through a learning entry; the `standards-map` skill
 explains how.
 

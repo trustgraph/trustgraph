@@ -1,7 +1,7 @@
 [workspace]
 members = ["cargo:."]
 
-# Config for 'dist' (prebuilt `trust` binaries, installers, Homebrew).
+# Config for 'dist' (prebuilt `trust` binaries and installers).
 # See doc/releasing.md and https://axodotdev.github.io/cargo-dist/book/.
 # After editing, run `dist generate` to update .github/workflows/release.yml.
 [dist]
@@ -10,11 +10,8 @@ cargo-dist-version = "0.33.0"
 # CI backends to support
 ci = "github"
 # The installers to generate for each app
-installers = ["shell", "powershell", "homebrew"]
-# A GitHub repo to push Homebrew formulas to
-tap = "trustgraph/homebrew-tap"
-# Publish jobs to run in CI
-publish-jobs = ["homebrew"]
+# The PowerShell installer and the Windows build are experimental (untested).
+installers = ["shell", "powershell"]
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = [
   "aarch64-apple-darwin",
@@ -28,8 +25,6 @@ targets = [
 # Build only trustgraph-cli, not the whole workspace (the napi and wasm
 # cdylibs do not build for every target).
 precise-builds = true
-# `brew install trustgraph/tap/trustgraph` (the binary is still `trust`)
-formula = "trustgraph"
 # Where the shell and PowerShell installers put `trust`: $XDG_BIN_HOME, or
 # ~/.local/bin (the same place as install.sh's source-build fallback).
 install-path = ["$XDG_BIN_HOME/", "~/.local/bin"]

@@ -13,7 +13,7 @@ use crate::{ContentId, Error, Result, Value, canonical};
 /// Only `source` and `target` are required, and both are absolute URIs (a
 /// DID, an `https:` URL, a `urn:`, an `ipfs://` ID, ...). Everything else is
 /// optional. The normative description is
-/// [`doc/protocol.md`](https://github.com/trustgraph/trustgraph-rust-cli/blob/master/doc/protocol.md).
+/// [`doc/protocol.md`](https://github.com/trustgraph/trustgraph/blob/main/doc/protocol.md).
 ///
 /// ```
 /// use trustgraph_core::{TrustAtom, Value};

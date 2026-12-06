@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/trustgraph/trustgraph-rust-cli.git",
+    "url": "git+https://github.com/trustgraph/trustgraph.git",
     "directory": "crates/trustgraph-node"
   },
   "homepage": "https://trustgraph.net",

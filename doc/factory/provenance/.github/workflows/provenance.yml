@@ -34,7 +34,7 @@ on:
         type: string
         default: harlantwood/factory
       trust_rev:
-        description: trustgraph-rust-cli commit to build `trust` from
+        description: trustgraph commit to build `trust` from
         required: false
         type: string
         default: 6c824a07a7ea0ba827ab32686760c8d09c83eeb6
@@ -149,7 +149,7 @@ jobs:
         env:
           TRUST_REV: ${{ inputs.trust_rev }}
         run: |
-          cargo install --locked --git https://github.com/trustgraph/trustgraph-rust-cli \
+          cargo install --locked --git https://github.com/trustgraph/trustgraph \
             --rev "$TRUST_REV" trustgraph-cli
 
       - name: Check the trust CLI

@@ -1,6 +1,6 @@
 # Mutation-testing worked examples on trust code
 
-Verified by hand on trustgraph-rust-cli `6c824a0`. The factory's
+Verified by hand on trustgraph `6c824a0`. The factory's
 `mutants-triage/references/triage.md` carries generic versions of these.
 
 ## Worked example 1: a real gap, verified by hand
@@ -14,7 +14,7 @@ fn is_broken_pipe(err: &anyhow::Error) -> bool { /* any cause is io::ErrorKind::
 
 The mutant `replace is_broken_pipe -> bool with false` makes
 `trust query | head -1` print `error: Broken pipe (os error 32)` and exit 1. We
-applied it by hand to trustgraph-rust-cli `6c824a0`: the whole existing suite
+applied it by hand to trustgraph `6c824a0`: the whole existing suite
 (unit tests, `tests/cli.rs`) still passed, so the mutant is **missed**. (The
 `with true` mutant is caught, because many tests expect failures.) This test
 kills it: it passes on the real code and fails on the mutant.

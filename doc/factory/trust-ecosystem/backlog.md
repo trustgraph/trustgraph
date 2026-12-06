@@ -1,9 +1,9 @@
-# Trust-ecosystem backlog for trustgraph-rust-cli
+# Trust-ecosystem backlog for trustgraph
 
 Ready-to-file issue drafts, ordered per the `standards-map` skill: warm-up first
 (JSON-LD context + JSON Schema), then did:webvh, then revocation, feeds and
 adapters. Facts come from the factory research (2026-12-02) and the code at
-`trustgraph/trustgraph-rust-cli` commit `6c824a0`. Effort sizes are the research's
+`trustgraph/trustgraph` commit `6c824a0`. Effort sizes are the research's
 estimates, which are inferences, not measurements.
 
 **Risk classes** (from the factory's autonomy ladder):

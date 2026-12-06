@@ -1,4 +1,4 @@
-# .cargo/mutants.toml: cargo-mutants config for trustgraph-rust-cli.
+# .cargo/mutants.toml: cargo-mutants config for trustgraph.
 #
 # FROZEN for the factory (guard.py lists .cargo/mutants.toml): a human edits
 # this file, never the agent. Written for cargo-mutants 27.x; check option

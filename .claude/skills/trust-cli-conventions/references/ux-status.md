@@ -2,7 +2,7 @@
 
 The factory's clig-ux checklist (`clig-ux/references/checklist.md`), with
 trust's examples and a **trust today** column: the state at
-trustgraph-rust-cli `6c824a0`. Rule IDs and pass criteria are owned by the
+trustgraph `6c824a0`. Rule IDs and pass criteria are owned by the
 factory; this file owns trust's status and examples. Update it when a status
 changes.
 

@@ -1,7 +1,7 @@
-# Example: the planner on trustgraph-rust-cli #3
+# Example: the planner on the `trust` CLI's issue #3
 
 A local dry run of `factory-core:plan-issue` on
-[trustgraph/trustgraph-rust-cli#3](https://github.com/trustgraph/trustgraph-rust-cli/issues/3)
+issue #3 of the original `trust` CLI repository (now archived)
 ("config read from in known locations", a 2022 issue), 2026-12-02.
 Read-only tools, nothing posted. **19 turns, $0.30.**
 

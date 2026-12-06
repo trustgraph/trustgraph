@@ -479,10 +479,10 @@ do not change the v1 format either.
 
 - **2015–2017:** the [original protocol README](protocol/README.md) and the [`TrustClaim` JSON-LD](../schema/legacy-2017)
   context (`trustgraph-schema`). Values in `0..1`, `Qm…` IDs.
-- **2026, pre-v1** ([PR #11](https://github.com/trustgraph/trustgraph-rust-cli/pull/11)):
+- **2026, pre-v1** ([PR #11](https://github.com/trustgraph/trustgraph/commit/ab62914142c0336938aaa7595c06ccaa56f3a5b8)):
   W3C VC 2.0 with `eddsa-jcs-2022`, values in `-1..=1`, `Qm…` IDs, the
   `https://trustgraph.net/ns/v1` context URL (not yet published).
-- **2026, pre-v1 feeds** ([PR #21](https://github.com/trustgraph/trustgraph-rust-cli/pull/21)):
+- **2026, pre-v1 feeds** ([PR #21](https://github.com/trustgraph/trustgraph/commit/b7dabf46cbfe62385751b8f1a13f4766d614b6a6)):
   a `TrustFeedIndex` document with `owner`, `updated` and a `Qm…` digest.
 - **v1** (this document): CIDv1 IDs, the published context and vocabulary,
   the strict credential profile, `replaces`, feed credentials, JSON Schemas

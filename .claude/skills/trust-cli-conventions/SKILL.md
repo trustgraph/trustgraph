@@ -1,6 +1,6 @@
 ---
 name: trust-cli-conventions
-description: "Project facts for the `trust` CLI (trustgraph-rust-cli) that complement the factory's rust-cli skills (rust-verify, clig-ux, ux-judge, dogfood-cli, mutants-triage, trycmd-transcript): crate names and roles, the `master` default branch, signing-code paths never to touch, the CI commands to mirror, env vars for isolated runs, known UX exceptions such as `-v` = `--value`, domain terms, personas, and example transcripts. Use whenever one of those skills runs in this repo, or when verifying, testing, dogfooding or UX-reviewing a change to trust."
+description: "Project facts for the `trust` CLI (in the trustgraph monorepo) that complement the factory's rust-cli skills (rust-verify, clig-ux, ux-judge, dogfood-cli, mutants-triage, trycmd-transcript): crate names and roles, the `main` default branch, signing-code paths never to touch, the CI commands to mirror, env vars for isolated runs, known UX exceptions such as `-v` = `--value`, domain terms, personas, and example transcripts. Use whenever one of those skills runs in this repo, or when verifying, testing, dogfooding or UX-reviewing a change to trust."
 ---
 
 # trust-cli-conventions
@@ -11,8 +11,8 @@ skill wins for this repo.
 
 ## Repo facts
 
-- Binary: `trust`. Default branch: **`master`**
-  (`BASE=$(git merge-base origin/master HEAD)`).
+- Binary: `trust`. Default branch: **`main`**
+  (`BASE=$(git merge-base origin/main HEAD)`).
 - Crates (`crates/`):
   - `trustgraph-core`: pure protocol library, no I/O (checked by
     `scripts/check-core-purity.sh`). Must build alone with default features
@@ -74,4 +74,4 @@ Pass the exception and terms to `ux-judge` along with the transcripts.
 - [templates/](templates/): the trust versions of `cli_transcripts.rs`,
   `ux_conventions.rs`, `mutants.toml`, and the `cmd/` cases
   (`first-rating`, `verify-tampered`). All were checked against
-  trustgraph-rust-cli `6c824a0` with trycmd 1.2.1 (`mutants.toml` was not run).
+  trustgraph `6c824a0` with trycmd 1.2.1 (`mutants.toml` was not run).

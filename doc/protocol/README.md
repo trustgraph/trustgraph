@@ -1,6 +1,6 @@
 > **Historical document.** This is the original Trust Graph protocol README
-> (2015–2024), imported with its history from
-> [`trustgraph/trustgraph`](https://github.com/trustgraph/trustgraph). It
+> (2015–2024), which was this repository's README before the monorepo
+> merge, kept here with its history. It
 > describes earlier formats (values in `0..1`, the 2017 `TrustClaim` JSON-LD
 > shape) and tools that no longer exist. For the current atom and credential
 > formats, see the [main README](../../README.md) and

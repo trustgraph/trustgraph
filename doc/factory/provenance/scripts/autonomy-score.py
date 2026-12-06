@@ -69,7 +69,7 @@ def find_trust(explicit: str | None) -> str:
     binary = explicit or os.environ.get("TRUST_BIN") or shutil.which("trust")
     if not binary:
         sys.exit("autonomy-score: Trust Graph `trust` CLI not found; set TRUST_BIN or install it:\n"
-                 "  cargo install --locked --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli")
+                 "  cargo install --locked --git https://github.com/trustgraph/trustgraph trustgraph-cli")
     p = subprocess.run([binary, "--version"], capture_output=True, text=True)
     if p.returncode != 0 or not p.stdout.startswith("trust "):
         sys.exit(f"autonomy-score: {binary} is not Trust Graph's `trust` (p11-kit ships one too); set TRUST_BIN")

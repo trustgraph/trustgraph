@@ -1,10 +1,10 @@
 # Build a light factory that earns its autonomy
 
-Build the Trust Graph software factory as a **"light" factory**: agents plan, build, test and open draft PRs, and a human approves every merge. Autonomy then grows one task class at a time, and only when that class's checks are cheap, frequent and hard to game. Keep the factory in **`harlantwood/factory`**, structured as a **Claude Code plugin marketplace plus reusable GitHub Actions workflows**. `trustgraph-rust-cli` keeps only a thin layer: `CLAUDE.md`, a `.claude/settings.json` pinned to a factory commit, one small workflow file and CODEOWNERS. The biggest risk is not bad code but **reward hacking**. Claude models cheat mostly by **editing tests (>79% of observed cases)** ([ImpossibleBench](https://www.lesswrong.com/posts/qJYMbrabcQqCZ7iqm/impossiblebench-measuring-reward-hacking-in-llm-coding-1)), and telling a model not to cheat has a "nearly negligible" effect ([METR](https://metr.org/blog/2025-06-05-recent-reward-hacking/)). So the first thing to build is not an agent. It is a **protected oracle**: read-only test paths, vendored W3C vectors, an oracle-diff CI job, mutation testing, and independent verification of every credential the `trust` CLI signs. Self-improvement comes second, as a slow outer loop: retros feed a curator, and the curator's edits must beat a frozen benchmark before a human merges them. On standards, Trust Graph's VCDM 2.0 + eddsa-jcs-2022 + did:key core is already a **W3C Recommendation** ([W3C](https://www.w3.org/news/2025/the-verifiable-credentials-2-0-family-of-specifications-is-now-a-w3c-recommendation)). The first integration should be **did:webvh**, which uses the same cryptosuite. After it come a published JSON-LD context with a LinkedClaims profile, Bitstring Status List revocation, and signed HTTPS feeds. Skip OpenID4VC/HAIP, DIDComm, KERI and BBS for now.
+Build the Trust Graph software factory as a **"light" factory**: agents plan, build, test and open draft PRs, and a human approves every merge. Autonomy then grows one task class at a time, and only when that class's checks are cheap, frequent and hard to game. Keep the factory in **`harlantwood/factory`**, structured as a **Claude Code plugin marketplace plus reusable GitHub Actions workflows**. `trustgraph` keeps only a thin layer: `CLAUDE.md`, a `.claude/settings.json` pinned to a factory commit, one small workflow file and CODEOWNERS. The biggest risk is not bad code but **reward hacking**. Claude models cheat mostly by **editing tests (>79% of observed cases)** ([ImpossibleBench](https://www.lesswrong.com/posts/qJYMbrabcQqCZ7iqm/impossiblebench-measuring-reward-hacking-in-llm-coding-1)), and telling a model not to cheat has a "nearly negligible" effect ([METR](https://metr.org/blog/2025-06-05-recent-reward-hacking/)). So the first thing to build is not an agent. It is a **protected oracle**: read-only test paths, vendored W3C vectors, an oracle-diff CI job, mutation testing, and independent verification of every credential the `trust` CLI signs. Self-improvement comes second, as a slow outer loop: retros feed a curator, and the curator's edits must beat a frozen benchmark before a human merges them. On standards, Trust Graph's VCDM 2.0 + eddsa-jcs-2022 + did:key core is already a **W3C Recommendation** ([W3C](https://www.w3.org/news/2025/the-verifiable-credentials-2-0-family-of-specifications-is-now-a-w3c-recommendation)). The first integration should be **did:webvh**, which uses the same cryptosuite. After it come a published JSON-LD context with a LinkedClaims profile, Bitstring Status List revocation, and signed HTTPS feeds. Skip OpenID4VC/HAIP, DIDComm, KERI and BBS for now.
 
 ## Decisions at a glance
 
-- **Where it lives:** `harlantwood/factory` (public) is the hub. `trustgraph-rust-cli` is a spoke with a thin, pinned config. Hidden holdout scenarios go in a **separate private repo**.
+- **Where it lives:** `harlantwood/factory` (public) is the hub. `trustgraph` is a spoke with a thin, pinned config. Hidden holdout scenarios go in a **separate private repo**.
 - **Operating model:** a light factory at roughly Shapiro Level 3 moving to 4 ([Dan Shapiro](https://www.danshapiro.com/blog/2026/01/the-five-levels-from-spicy-autocomplete-to-the-software-factory/)). The human approves plans and merges. Agents never merge their own work.
 - **Build first:** protect the oracle in the product repo, then the factory's guard hooks, then one issue-to-draft-PR loop. Watch the first runs by hand.
 - **Build second:** independent oracles (cross-implementation VC verification, hidden holdouts), then a retro log and metrics.
@@ -88,7 +88,7 @@ The core rule: **the implementing agent must never be both author and sole judge
 | **L7 Judgment** | Spec fit, UX quality, intent | Fresh-context reviewer (correctness); LLM UX judge on transcripts (advisory); human merge | Human |
 
 - **Why the order matters:** trust in the oracle comes before more tests. Phase 1 is L0–L3, Phase 2 is L4–L6, and Phase 3 adds fuzzing, coverage reporting and the dogfood loop.
-- **The repo has a good base and clear gaps.** It already has assert_cmd tests, 8 proptest blocks, W3C vector tests, a core-purity check and a 3-OS matrix. It has **no CODEOWNERS, cargo-deny, mutation testing, snapshots, fuzzing or cross-implementation checks** ([trustgraph-rust-cli](https://github.com/trustgraph/trustgraph-rust-cli)).
+- **The repo has a good base and clear gaps.** It already has assert_cmd tests, 8 proptest blocks, W3C vector tests, a core-purity check and a 3-OS matrix. It has **no CODEOWNERS, cargo-deny, mutation testing, snapshots, fuzzing or cross-implementation checks** ([trustgraph](https://github.com/trustgraph/trustgraph)).
 - **Signing is the highest-risk surface.** An agent that loosens one signature assertion ships a backdoored signer. Vectors and verification tests therefore sit under L0 and L2 protection. A verifier the builder doesn't control (L5) can't be stubbed.
 - **Snapshots can be gamed.** `TRYCMD=overwrite` and `cargo insta accept` approve whatever the code now prints. Treat snapshot changes as spec changes that need justification ([insta docs](https://insta.rs/docs/advanced/)).
 - **Coverage is a report, not a gate.** Tests that never assert still raise coverage. Mutation score is the better signal ([cargo-mutants](https://mutants.rs/ci.html)).
@@ -179,7 +179,7 @@ An agent that holds private data, reads untrusted content and has a way to send 
   - A human-approved `release` environment.
 - **Etiquette.**
   - Act only on allowlisted repos (trustgraph/*, harlantwood/*). Never open PRs on third-party projects. Of 220 cataloged OSS projects, **23 ban and 191 restrict** AI contributions ([Open Source Says No](https://osssaysno.com/)).
-  - Add an AI contribution policy to trustgraph-rust-cli, which has none today.
+  - Add an AI contribution policy to trustgraph, which has none today.
 
 ## Integrate did:webvh first, then make atoms addressable and revocable
 
@@ -245,7 +245,7 @@ harlantwood/factory/                      (public; the hub)
 factory-holdouts/                         (PRIVATE; read only by verify-holdouts token)
 └── scenarios/trust/*.md                  # trycmd-style end-to-end transcripts
 
-trustgraph/trustgraph-rust-cli/           (spoke: thin layer only)
+trustgraph/trustgraph/           (spoke: thin layer only)
 ├── CLAUDE.md (+ AGENTS.md)               # build/test commands, crate map, "core has no I/O"
 ├── .claude/settings.json                 # factory marketplace pinned to sha
 ├── .github/CODEOWNERS                    # tests, snapshots, vectors, .github, .claude, build.rs
@@ -261,7 +261,7 @@ trustgraph/trustgraph-rust-cli/           (spoke: thin layer only)
    - `docs/threat-model.md` and `etiquette.md`
    - root CODEOWNERS
    - *Done when:* a hook test proves edits to `tests/**` and `.github/**` are blocked with exit 2.
-2. **trustgraph-rust-cli, "Protect the oracle"** (written by a human with assistance, not run through the factory):
+2. **trustgraph, "Protect the oracle"** (written by a human with assistance, not run through the factory):
    - CODEOWNERS and rulesets (code-owner review, approval of the latest push)
    - W3C vectors vendored with a SHA manifest
    - `oracle-diff.yml`

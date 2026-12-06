@@ -1,7 +1,7 @@
 #!/bin/sh
 # Trust Graph installer: puts the `trust` CLI on your PATH.
 #
-#   curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph-rust-cli/refs/heads/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
 #
 # This is a stable entry point that defers to the installer `dist` attaches to
 # each GitHub release (trustgraph-cli-installer.sh, see doc/releasing.md). That
@@ -20,7 +20,7 @@
 
 set -eu
 
-REPO="trustgraph/trustgraph-rust-cli"
+REPO="trustgraph/trustgraph"
 VERSION="${TRUST_VERSION:-latest}"
 
 say() { printf 'trust-install: %s\n' "$*" >&2; }
@@ -52,7 +52,7 @@ install_source() {
   Install Rust (https://rustup.rs) and run this again."
   dir="${TRUST_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}"
   say "no prebuilt binary; building from source with cargo (takes a minute)"
-  ref="--branch master"
+  ref="--branch main"
   [ "$VERSION" = latest ] || ref="--tag $VERSION"
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT

@@ -18,7 +18,7 @@ P=scripts/provenance.py
 FIX=scripts/test/fixtures/factory-pr.json
 DID=did:key:z6MknYhUp4t7UMJfMTuM5zcBodM5pSoGpTuovz7CGRJbugW1
 REF=0000000000000000000000000000000000000001
-REPO=trustgraph/trustgraph-rust-cli
+REPO=trustgraph/trustgraph
 
 statement() { python3 "$P" statement --pr-json "$1" --repo "$REPO" --factory-ref "$REF" --factory-did "$DID" "${@:2}"; }
 
@@ -33,7 +33,7 @@ eq _type https://in-toto.io/Statement/v1
 eq subject.0.digest.gitCommit 0123456789abcdef0123456789abcdef01234567
 eq predicate.factory.ref "$REF"
 eq predicate.taskClass tests
-eq predicate.issues '["https://github.com/trustgraph/trustgraph-rust-cli/issues/41"]'
+eq predicate.issues '["https://github.com/trustgraph/trustgraph/issues/41"]'
 eq predicate.review.mergedBy maintainer-a
 eq predicate.review.approvedBy '["maintainer-a"]'
 eq predicate.checks.passed.0.name oracle-diff

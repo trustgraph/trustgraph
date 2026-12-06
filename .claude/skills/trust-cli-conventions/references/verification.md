@@ -5,7 +5,7 @@ Layer numbers match the factory's `rust-verify` skill.
 ## L0
 
 ```sh
-BASE=$(git merge-base origin/master HEAD)   # the default branch is master
+BASE=$(git merge-base origin/main HEAD)   # the default branch is main
 ```
 
 ## L1 fast gates: what trust's CI runs

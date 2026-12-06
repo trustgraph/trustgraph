@@ -1,6 +1,6 @@
 ---
 date: 2026-12-02
-repo: trustgraph/trustgraph-rust-cli
+repo: trustgraph/trustgraph
 issue: 3
 pr: 0
 run: local

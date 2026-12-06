@@ -1,6 +1,6 @@
 # ŦRUSŦ GRΔPH
 
-[![CI](https://github.com/trustgraph/trustgraph-rust-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/trustgraph/trustgraph-rust-cli/actions/workflows/ci.yml)
+[![CI](https://github.com/trustgraph/trustgraph/actions/workflows/ci.yml/badge.svg)](https://github.com/trustgraph/trustgraph/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 The [Trust Graph](https://trustgraph.net) monorepo: the protocol's reference
@@ -8,7 +8,7 @@ implementation and every project built on it. Trust Graph is an open protocol
 for sourcing and rendering trust relationships.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph-rust-cli/refs/heads/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
 ```
 
 Everything rests on one pure Rust core, shipped as a command line tool
@@ -43,41 +43,39 @@ Everything rests on one pure Rust core, shipped as a command line tool
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph-rust-cli/refs/heads/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
 ```
 
 This puts `trust` in `~/.local/bin` (set `TRUST_INSTALL_DIR` to change it). It
-runs the installer from the latest [release](https://github.com/trustgraph/trustgraph-rust-cli/releases),
+runs the installer from the latest [release](https://github.com/trustgraph/trustgraph/releases),
 which picks the prebuilt binary for your platform (Linux glibc or musl, macOS,
 on x86_64 or Arm), checks its SHA-256 and adds `~/.local/bin` to your PATH
 (`| sh -s -- --no-modify-path` skips that). With no release for your platform it
 builds from source, which needs [Rust](https://rustup.rs) 1.85 or newer.
 [Read the script](install.sh) before you run it if you like.
 
-On Windows (PowerShell):
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/trustgraph/trustgraph-rust-cli/releases/latest/download/trustgraph-cli-installer.ps1 | iex"
-```
-
-With Homebrew (macOS, Linux): `brew install trustgraph/tap/trustgraph`.
+Windows support is experimental: releases include a Windows binary and a
+PowerShell installer (`trustgraph-cli-installer.ps1` on the
+[release page](https://github.com/trustgraph/trustgraph/releases)), but we
+have not tested them on Windows yet. If you try them, please
+[tell us how it went](https://github.com/trustgraph/trustgraph/issues).
 
 Or install with cargo:
 
 ```sh
 cargo install trustgraph-cli        # from crates.io
-cargo install --git https://github.com/trustgraph/trustgraph-rust-cli trustgraph-cli   # latest master
+cargo install --git https://github.com/trustgraph/trustgraph trustgraph-cli   # latest main
 ```
 
 Or from a checkout: `cargo install --path crates/trustgraph-cli`.
 
 The JavaScript packages are `@trustgraph/trustgraph-wasm` (WebAssembly) and
-`@trustgraph/trustgraph` (native, prebuilt for Linux, macOS and Windows) on
-npm: `pnpm add @trustgraph/trustgraph-wasm`. To build them locally, see
-[architecture](doc/architecture.md#building). Releases are cut as described in
-[doc/releasing.md](doc/releasing.md); until the first one, the prebuilt
-binaries, Homebrew, crates.io and npm routes are not live yet and the script
-builds from source.
+`@trustgraph/trustgraph` (native, prebuilt for Linux and macOS, plus
+experimental Windows builds) on npm: `pnpm add @trustgraph/trustgraph-wasm`.
+To build them locally, see [architecture](doc/architecture.md#building).
+Releases are cut as described in [doc/releasing.md](doc/releasing.md); until
+the first one, the prebuilt binaries, crates.io and npm routes are not live
+yet and the script builds from source.
 
 ## Quick start
 
