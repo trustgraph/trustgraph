@@ -118,6 +118,42 @@ await assert.rejects(
 );
 await assert.rejects(verifyWithVcLibrary(readJson("test-vectors", "v1", "invalid", "tampered.json")));
 
+// Every invalid vector through the VC library. It rejects the ones that break
+// VC 2.0 itself; the rest carry a valid signature and break only a Trust Graph
+// v1 profile rule, which the library does not check. Those are trust-only:
+// the core (above) and the JSON Schema (section 5) reject them.
+const vcLibraryRejects = {
+  "context-order": /needs to be first in the list of contexts/,
+  "subject-not-uri": /credentialSubject\.id" must be a URI/,
+  tampered: /Invalid signature/,
+};
+const trustOnly = {
+  "credential-id": "VC 2.0 allows an id; the v1 profile names credentials by their CID",
+  "extra-not-strings": "the library does not read credentialSubject.extra",
+  "extra-type": "VC 2.0 allows any extra type; the v1 profile fixes the type list",
+  "missing-valid-from": "validFrom is optional in VC 2.0; the v1 profile requires it",
+  "replaces-not-iri": "the library does not read credentialSubject.replaces",
+  "undefined-term": "eddsa-jcs-2022 signs JSON, not RDF; JSON-LD safe mode (above) rejects it",
+  "value-not-canonical": "value canonical form is a v1 rule",
+  "value-number": "the value type is a v1 rule",
+  "value-out-of-range": "the value range is a v1 rule",
+};
+assert.deepEqual(
+  [...Object.keys(vcLibraryRejects), ...Object.keys(trustOnly)].sort(),
+  Object.keys(reasons).sort(),
+  "every invalid vector is either rejected by the VC library or listed as trust-only",
+);
+for (const [name, why] of Object.entries(vcLibraryRejects)) {
+  const doc = readJson("test-vectors", "v1", "invalid", `${name}.json`);
+  await assert.rejects(verifyWithVcLibrary(doc), why, `invalid/${name}: @digitalbazaar/vc rejects it`);
+}
+for (const [name, why] of Object.entries(trustOnly)) {
+  const doc = readJson("test-vectors", "v1", "invalid", `${name}.json`);
+  // If the library starts rejecting one, move it to vcLibraryRejects.
+  await verifyWithVcLibrary(doc).catch((e) => assert.fail(`invalid/${name} is listed trust-only (${why}) but ${e.message}`));
+  assert.equal(tg.verify(doc).valid, false, `invalid/${name}: trust-only, the core rejects it (${why})`);
+}
+
 // --- 2. Freshly signed by the core → verified by the VC library ------------
 
 const alice = tg.keypairFromSeed(new Uint8Array(32).fill(7));
@@ -181,6 +217,16 @@ assert.deepEqual(resigned, golden);
   const fed = tg.verifyFeed(index, atoms);
   assert.equal(fed.valid, true, fed.error);
   assert.equal(fed.ids.length, 3);
+  // Each feed atom is a v1 credential: both libraries verify it.
+  const atomLines = atoms.trim().split("\n");
+  assert.equal(atomLines.length, 3);
+  for (const [i, line] of atomLines.entries()) {
+    const credential = JSON.parse(line);
+    await verifyWithVcLibrary(credential);
+    const ours = tg.verify(credential);
+    assert.equal(ours.valid, true, `feed atom ${i + 1}: ${ours.error}`);
+    assert.equal(ours.id, fed.ids[i], `feed atom ${i + 1}: id matches the feed`);
+  }
 
   // Built by the core → verified by the library; signed by the library → verified by the core.
   const built = tg.buildFeed([coreSigned], alice.secretKeyMultibase, created);

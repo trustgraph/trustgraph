@@ -29,13 +29,14 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 serde_json_canonicalizer = "0.4"
 sha2 = "0.11"
 serde-wasm-bindgen = "0.6"
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 napi = { version = "3", default-features = false, features = ["napi6", "serde-json"] }
 napi-derive = "3"
 napi-build = "2"
 thiserror = "2.0"
 # Blocking HTTPS for `trust follow` / `trust pull` (rustls, no async runtime).
-ureq = "3.4"
+ureq = "3.5"
 
 assert_cmd = "2.2"
 hex = "0.4"
