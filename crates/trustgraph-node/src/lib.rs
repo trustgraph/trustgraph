@@ -18,7 +18,7 @@ use napi::bindgen_prelude::{
     Array, BigInt, FromNapiValue, JsObjectValue, KeyCollectionMode, KeyConversion, KeyFilter, Object, Uint8Array,
     Unknown,
 };
-use napi::{JsValue, ValueType};
+use napi::{Env, JsValue, ValueType};
 use napi_derive::napi;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -49,7 +49,7 @@ fn from_js<T: DeserializeOwned>(value: Unknown<'_>, what: &str) -> Result<T> {
     if value.get_type()? == ValueType::Undefined {
         return Err(reason(format!("{what} is required")));
     }
-    let json = to_json(value, &mut String::new()).map_err(|e| reason(format!("{what}: {e}")))?;
+    let json = to_json(value, &mut String::new(), &mut Vec::new()).map_err(|e| reason(format!("{what}: {e}")))?;
     serde_json::from_value(json).map_err(|e| reason(format!("{what}: {e}")))
 }
 
@@ -58,9 +58,31 @@ fn optional<T: DeserializeOwned>(value: Option<Unknown<'_>>, what: &str) -> Resu
     value.map(|value| from_js(value, what)).transpose()
 }
 
+/// Enters an array or object: fails if it contains itself or nests deeper
+/// than [`api::MAX_INPUT_DEPTH`], before the recursion can overflow V8's
+/// stack and abort the process.
+fn enter<'env>(value: Unknown<'env>, parents: &mut Vec<Unknown<'env>>) -> std::result::Result<(), String> {
+    let env = Env::from_raw(value.value().env);
+    for parent in parents.iter() {
+        if env.strict_equals(*parent, value).map_err(|e| e.reason.clone())? {
+            return Err(api::CYCLIC_INPUT.to_owned());
+        }
+    }
+    if parents.len() == api::MAX_INPUT_DEPTH {
+        return Err(api::INPUT_TOO_DEEP.to_owned());
+    }
+    parents.push(value);
+    Ok(())
+}
+
 /// Converts a JavaScript value to JSON. `path` is the JSON Pointer of
-/// `value`, for error messages.
-fn to_json(value: Unknown<'_>, path: &mut String) -> std::result::Result<Value, String> {
+/// `value`, for error messages; `parents` are the arrays and objects that
+/// contain it.
+fn to_json<'env>(
+    value: Unknown<'env>,
+    path: &mut String,
+    parents: &mut Vec<Unknown<'env>>,
+) -> std::result::Result<Value, String> {
     let napi = |e: napi::Error| e.reason.clone();
     Ok(match value.get_type().map_err(napi)? {
         ValueType::Null => Value::Null,
@@ -78,29 +100,33 @@ fn to_json(value: Unknown<'_>, path: &mut String) -> std::result::Result<Value, 
         ValueType::Undefined => return Err(not_json("undefined", path)),
         ValueType::Function => return Err(not_json("a function", path)),
         ValueType::Object if value.is_array().map_err(napi)? => {
+            enter(value, parents)?;
             let array = Array::from_unknown(value).map_err(napi)?;
             let mut items = Vec::new();
             for i in 0..array.len() {
-                let Some(item) = array.get::<Unknown<'_>>(i).map_err(napi)? else { break };
+                let Some(item) = array.get::<Unknown<'env>>(i).map_err(napi)? else { break };
                 let len = path.len();
                 path.push('/');
                 path.push_str(&i.to_string());
-                items.push(to_json(item, path)?);
+                items.push(to_json(item, path, parents)?);
                 path.truncate(len);
             }
+            parents.pop();
             Value::Array(items)
         }
         ValueType::Object => {
+            enter(value, parents)?;
             let object = Object::from_unknown(value).map_err(napi)?;
             let mut map = serde_json::Map::new();
             for key in own_keys(&object).map_err(napi)? {
-                let Some(item) = object.get::<Unknown<'_>>(&key).map_err(napi)? else { continue };
+                let Some(item) = object.get::<Unknown<'env>>(&key).map_err(napi)? else { continue };
                 let len = path.len();
                 path.push('/');
                 path.push_str(&key.replace('~', "~0").replace('/', "~1"));
-                map.insert(key, to_json(item, path)?);
+                map.insert(key, to_json(item, path, parents)?);
                 path.truncate(len);
             }
+            parents.pop();
             Value::Object(map)
         }
         _ => return Err(not_json("a symbol", path)),

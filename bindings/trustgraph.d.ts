@@ -10,7 +10,9 @@
 // a larger BigInt, functions, symbols and `undefined` anywhere else (a missing
 // argument, an array element) throw, e.g. "atom: NaN at /value is not valid
 // JSON" or "credential is required". An optional argument may be `undefined`
-// or `null`.
+// or `null`. Both also throw on JSON input nested over 128 levels deep or
+// cyclic, and on a non-string where a string is expected
+// (`code: "StringExpected"`).
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {
