@@ -45,8 +45,8 @@ pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
         Command::Id(args) => id(&args, out),
         Command::Convert(args) => convert(&home, &Resolver::new(&home, cli.offline)?, args, out),
         Command::Add(args) => add(&home, &Resolver::new(&home, cli.offline)?, &args, out),
-        Command::Query(args) => query(&home, args, out),
-        Command::Lens(args) => lens(&home, args, out),
+        Command::Query(args) => query(&home, cli.offline, args, out),
+        Command::Lens(args) => lens(&home, cli.offline, args, out),
         Command::Did(cmd) => crate::did::run(&home, cli.offline, cmd, out),
         Command::Contact(cmd) => contact(&home, cmd, out),
         Command::Publish(args) => publish(&home, &args, out),
@@ -308,7 +308,40 @@ fn record(resolver: &Resolver, json: Json) -> Result<Record> {
     }
 }
 
-fn query<W: Write>(home: &Home, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {
+/// With `--signed-only`, the stored records whose credential still
+/// verifies and still holds the stored atom. The store is a plain file, so a
+/// stored credential is checked again rather than trusted; each record that
+/// fails is skipped with a warning on stderr. Without `--signed-only`, every
+/// matching record.
+fn checked<'a>(
+    home: &Home,
+    offline: bool,
+    records: impl Iterator<Item = &'a Record>,
+    q: &Query,
+) -> Result<Vec<&'a Record>> {
+    if !q.signed_only {
+        return Ok(records.collect());
+    }
+    let resolver = Resolver::new(home, offline)?;
+    Ok(records
+        .filter(|stored| {
+            let Some(credential) = &stored.credential else { return false };
+            match record(&resolver, credential.clone()) {
+                Ok(verified) if verified.id == stored.id && verified.atom == stored.atom => true,
+                Ok(_) => {
+                    eprintln!("warning: skipped stored atom {}: it does not match its credential", stored.id);
+                    false
+                }
+                Err(err) => {
+                    eprintln!("warning: skipped stored atom {}: its credential does not verify: {err:#}", stored.id);
+                    false
+                }
+            }
+        })
+        .collect())
+}
+
+fn query<W: Write>(home: &Home, offline: bool, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {
     let store = home.open_store()?;
     let contacts = home.contacts()?;
     let resolve = |id: Option<String>| id.map(|id| contacts.resolve(&id)).transpose();
@@ -325,8 +358,8 @@ fn query<W: Write>(home: &Home, args: QueryArgs, out: &mut Output<W>) -> Result<
         if args.full {
             headers.insert(0, "ID");
         }
-        let rows: Vec<Vec<String>> = store
-            .query(&q)
+        let rows: Vec<Vec<String>> = checked(home, offline, store.query(&q), &q)?
+            .into_iter()
             .map(|record| {
                 let atom = &record.atom;
                 let mut row = vec![
@@ -348,7 +381,7 @@ fn query<W: Write>(home: &Home, args: QueryArgs, out: &mut Output<W>) -> Result<
         }
         return Ok(Outcome::Success);
     }
-    for record in store.query(&q) {
+    for record in checked(home, offline, store.query(&q), &q)? {
         if args.full {
             out.json(record)?;
         } else {
@@ -358,7 +391,7 @@ fn query<W: Write>(home: &Home, args: QueryArgs, out: &mut Output<W>) -> Result<
     Ok(Outcome::Success)
 }
 
-fn lens<W: Write>(home: &Home, args: LensArgs, out: &mut Output<W>) -> Result<Outcome> {
+fn lens<W: Write>(home: &Home, offline: bool, args: LensArgs, out: &mut Output<W>) -> Result<Outcome> {
     if args.rollup && args.format != LensFormat::Json {
         bail!("--rollup prints atoms as JSON; it cannot be combined with --format other than json");
     }
@@ -391,7 +424,7 @@ fn lens<W: Write>(home: &Home, args: LensArgs, out: &mut Output<W>) -> Result<Ou
 
     let store = home.open_store()?;
     let q = Query { signed_only: args.signed_only, ..Query::default() };
-    let records: Vec<&Record> = store.query(&q).collect();
+    let records = checked(home, offline, store.query(&q), &q)?;
     let graph: TrustGraph = Supersession::current(&records)?.into_iter().map(|r| &r.atom).collect();
     let mut entries = graph.lens(&agent, &options);
     if let Some(limit) = args.limit {

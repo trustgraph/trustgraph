@@ -135,8 +135,8 @@ at a time, for scripts that want the pieces.
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
 | `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
 | `trust add [FILE]` | Add atoms or signed credentials to the local store |
-| `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store |
-| `trust lens [AGENT] [--topic] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens |
+| `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store. `--signed-only` verifies each stored credential again and skips, with a warning, any that fails |
+| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`) |
 | `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed |
 | `trust follow URL\|DOMAIN\|PATH` | Follow a feed: fetch it, verify every atom, store them |
 | `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
