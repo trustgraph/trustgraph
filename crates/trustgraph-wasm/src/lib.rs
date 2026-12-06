@@ -21,12 +21,109 @@ fn to_js<T: Serialize>(value: &T) -> JsResult<JsValue> {
     value.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// Reads a JavaScript argument as JSON, then as `T`.
+///
+/// The same rules as the native addon (`crates/trustgraph-node`), with the
+/// same messages: an `undefined` object field is left out, as
+/// `JSON.stringify` does; `undefined` anywhere else (a missing argument, an
+/// array element), `NaN`, `Infinity`, functions and symbols throw.
+#[allow(clippy::needless_pass_by_value)] // takes the argument as wasm-bindgen passes it
 fn from_js<T: DeserializeOwned>(value: JsValue, what: &str) -> JsResult<T> {
-    serde_wasm_bindgen::from_value(value).map_err(|e| JsError::new(&format!("{what}: {e}")))
+    if value.is_undefined() {
+        return Err(JsError::new(&format!("{what} is required")));
+    }
+    let json = to_json(&value, &mut String::new()).map_err(|e| JsError::new(&format!("{what}: {e}")))?;
+    serde_json::from_value(json).map_err(|e| JsError::new(&format!("{what}: {e}")))
+}
+
+/// [`from_js`] for an optional argument: `undefined` or `null` is `None`.
+fn optional<T: DeserializeOwned>(value: JsValue, what: &str) -> JsResult<Option<T>> {
+    if value.is_undefined() || value.is_null() { Ok(None) } else { from_js(value, what).map(Some) }
+}
+
+/// Converts a JavaScript value to JSON. `path` is the JSON Pointer of
+/// `value`, for error messages.
+fn to_json(value: &JsValue, path: &mut String) -> Result<Json, String> {
+    if value.is_null() {
+        Ok(Json::Null)
+    } else if let Some(b) = value.as_bool() {
+        Ok(Json::Bool(b))
+    } else if let Some(n) = value.as_f64() {
+        number(n).ok_or_else(|| not_json(&non_finite(n), path))
+    } else if let Some(s) = value.as_string() {
+        Ok(Json::String(s))
+    } else if value.is_bigint() {
+        bigint(value.clone()).ok_or_else(|| not_json("a BigInt outside i64::MIN..u64::MAX", path))
+    } else if value.is_undefined() {
+        Err(not_json("undefined", path))
+    } else if value.is_function() {
+        Err(not_json("a function", path))
+    } else if js_sys::Array::is_array(value) {
+        let mut items = Vec::new();
+        for (i, item) in js_sys::Array::from(value).iter().enumerate() {
+            let len = path.len();
+            path.push('/');
+            path.push_str(&i.to_string());
+            items.push(to_json(&item, path)?);
+            path.truncate(len);
+        }
+        Ok(Json::Array(items))
+    } else if value.is_object() {
+        let object: &js_sys::Object = value.unchecked_ref();
+        let mut map = serde_json::Map::new();
+        for key in js_sys::Object::keys(object).iter() {
+            let key = key.as_string().unwrap_or_default();
+            let item =
+                js_sys::Reflect::get(object, &JsValue::from_str(&key)).map_err(|_| format!("cannot read {key}"))?;
+            if item.is_undefined() {
+                continue;
+            }
+            let len = path.len();
+            path.push('/');
+            path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            map.insert(key, to_json(&item, path)?);
+            path.truncate(len);
+        }
+        Ok(Json::Object(map))
+    } else {
+        Err(not_json("a symbol", path))
+    }
+}
+
+/// A finite number as JSON: an integer when it is a safe integer, as
+/// `serde-wasm-bindgen` reads it.
+fn number(n: f64) -> Option<Json> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER {
+        #[allow(clippy::cast_possible_truncation)]
+        return Some(Json::from(n as i64));
+    }
+    serde_json::Number::from_f64(n).map(Json::Number)
+}
+
+fn bigint(value: JsValue) -> Option<Json> {
+    match i64::try_from(value) {
+        Ok(n) => Some(Json::from(n)),
+        Err(value) => u64::try_from(value).ok().map(Json::from),
+    }
+}
+
+fn non_finite(n: f64) -> String {
+    if n.is_nan() {
+        "NaN".to_owned()
+    } else if n > 0.0 {
+        "Infinity".to_owned()
+    } else {
+        "-Infinity".to_owned()
+    }
+}
+
+fn not_json(what: &str, path: &str) -> String {
+    if path.is_empty() { format!("{what} is not valid JSON") } else { format!("{what} at {path} is not valid JSON") }
 }
 
 fn request(value: JsValue) -> JsResult<LensRequest> {
-    Ok(from_js::<Option<LensRequest>>(value, "options")?.unwrap_or_default())
+    Ok(optional::<LensRequest>(value, "options")?.unwrap_or_default())
 }
 
 fn core<T>(result: trustgraph_core::Result<T>) -> JsResult<T> {
@@ -238,7 +335,7 @@ pub fn resolve_did_key(did: &str) -> JsResult<JsValue> {
 /// Throws if the log does not verify or the version does not exist.
 #[wasm_bindgen(js_name = resolveDidWebvh)]
 pub fn resolve_did_webvh(did: &str, did_log: &str, options: JsValue) -> JsResult<JsValue> {
-    let options = from_js::<Option<WebvhOptions>>(options, "options")?.unwrap_or_default();
+    let options = optional::<WebvhOptions>(options, "options")?.unwrap_or_default();
     to_js(&core(api::resolve_did_webvh(did, did_log, &options))?)
 }
 
@@ -284,7 +381,7 @@ pub fn from_reputons(response: JsValue) -> JsResult<JsValue> {
 /// Throws like [`lens`], or if `format` is unknown.
 #[wasm_bindgen(js_name = renderLens)]
 pub fn render_lens(items: JsValue, root: &str, format: &str, options: JsValue, labels: JsValue) -> JsResult<String> {
-    let labels = from_js::<Option<BTreeMap<String, String>>>(labels, "labels")?.unwrap_or_default();
+    let labels = optional::<BTreeMap<String, String>>(labels, "labels")?.unwrap_or_default();
     core(api::render_lens(from_js(items, "items")?, root, format, &request(options)?, labels))
 }
 
@@ -349,7 +446,7 @@ pub fn from_peer_trust(credential: JsValue) -> JsResult<JsValue> {
 /// Throws if an item or the options are invalid.
 #[wasm_bindgen(js_name = toIjvCsv)]
 pub fn to_ijv_csv(items: JsValue, options: JsValue) -> JsResult<String> {
-    let options = from_js::<Option<CsvOptions>>(options, "options")?.unwrap_or_default();
+    let options = optional::<CsvOptions>(options, "options")?.unwrap_or_default();
     core(api::to_ijv_csv(from_js(items, "items")?, &options))
 }
 
