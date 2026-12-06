@@ -147,3 +147,4 @@ file 3826075a3e7c702fa4cf5bbae4c5db99da50d828 .agents/skills/pr-skills-improve/r
 file a7062a6eb5aef2eb2b37fd7ccc6336198d5b2b40 .agents/skills/pr-status/SKILL.md
 file fffc3d2c47c9cc2f8211477701311e160e300316 .agents/skills/pr-work-on-issue/SKILL.md
 patch .agents/skills/pr-protocol/scripts/check-closing-intent.sh https://github.com/harlantwood/pr-skills/pull/4
+patch .agents/skills/pr-protocol/tests/test_check_closing_intent.py https://github.com/harlantwood/pr-skills/pull/4
