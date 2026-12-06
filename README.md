@@ -141,7 +141,7 @@ at a time, for scripts that want the pieces.
 | `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid. `did:web`/`did:webvh` issuers are fetched over HTTPS and cached (`--offline` to never fetch) |
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
 | `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
-| `trust add [FILE]` | Add atoms or signed credentials to the local store |
+| `trust add [FILE]` | Add atoms or signed credentials to the local store. All or nothing: every item is verified first, and on any failure nothing is stored, the error names the item, and it exits 1 |
 | `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store. `--signed-only` verifies each stored credential again and skips, with a warning, any that fails |
 | `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`) |
 | `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed |

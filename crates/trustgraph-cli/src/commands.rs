@@ -276,11 +276,18 @@ fn lines<W: Write, T: serde::Serialize>(out: &mut Output<W>, values: &[T]) -> Re
     Ok(Outcome::Success)
 }
 
+/// All or nothing: every item is read and verified before the first one is
+/// written, so a bad item (named by its number) leaves the store unchanged.
 fn add<W: Write>(home: &Home, resolver: &Resolver, args: &InputArgs, out: &mut Output<W>) -> Result<Outcome> {
-    let mut store = home.open_store()?;
+    let mut records = Vec::new();
     for (n, json) in read_items(args)? {
         let record = record(resolver, json).with_context(|| format!("item {n}"))?;
-        let (id, credential_id) = (record.id, record.credential_id()?);
+        let credential_id = record.credential_id().with_context(|| format!("item {n}"))?;
+        records.push((record, credential_id));
+    }
+    let mut store = home.open_store()?;
+    for (record, credential_id) in records {
+        let id = record.id;
         let added = store.add(record)?;
         match credential_id {
             Some(credential_id) => {
