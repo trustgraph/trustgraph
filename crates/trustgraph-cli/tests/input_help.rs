@@ -187,3 +187,37 @@ fn convert_help_names_each_formats_direction() {
         env.cmd().args(["convert", "--from", name]).write_stdin("{}").assert().code(2);
     }
 }
+
+#[test]
+fn bom_prefixed_secret_key_imports() {
+    let env = Env::new();
+    let created: Json = serde_json::from_str(env.run(&["key", "new"], "").lines().next().unwrap()).unwrap();
+    let secret = env.run(&["key", "export"], "");
+
+    // As PowerShell's `Out-File` or Notepad saves it: a BOM, and CRLF.
+    for (name, stdin) in [("bom", format!("{BOM}{secret}")), ("bom-crlf", format!("{BOM}{}\r\n", secret.trim()))] {
+        let imported: Json = serde_json::from_str(env.run(&["key", "import", name], &stdin).trim()).unwrap();
+        assert_eq!(imported["did"], created["did"], "{name}");
+    }
+}
+
+#[test]
+fn bom_prefixed_local_feed_index_follows_and_pulls() {
+    let alice = Env::new();
+    alice.run(&["key", "new"], "");
+    alice.run(&["add"], &alice.signed("https://sushi.example"));
+    let site = tempfile::tempdir().unwrap();
+    alice.run(&["publish", "--out", site.path().to_str().unwrap()], "");
+
+    // Only the index gets a BOM: the atoms file must stay byte-exact.
+    let index = site.path().join("index.json");
+    let text = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, format!("{BOM}{text}")).unwrap();
+
+    let bob = Env::new();
+    let followed: Json =
+        serde_json::from_str(bob.run(&["follow", site.path().to_str().unwrap()], "").lines().next().unwrap()).unwrap();
+    assert_eq!((followed["status"].as_str(), followed["added"].as_u64()), (Some("updated"), Some(1)), "{followed}");
+    let pulled: Json = serde_json::from_str(bob.run(&["pull"], "").lines().next().unwrap()).unwrap();
+    assert_eq!(pulled["status"], "unchanged", "{pulled}");
+}
