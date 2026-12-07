@@ -151,3 +151,40 @@ fn publish_ships_intact_stored_credentials() {
     home.run(&["publish", "--out", out.to_str().unwrap()], "");
     assert_eq!(fs::read_to_string(out.join("atoms.ndjson")).unwrap().lines().count(), 2);
 }
+
+#[test]
+fn with_no_replaces_query_lists_every_stored_atom_in_order() {
+    let home = Home::new();
+    let first = home.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let second = home.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.5"], "");
+    let third = home.run(&["atom", "-t", "https://ramen.example", "-c", "ramen", "-v", "0.7", "--sign"], "");
+    home.run(&["add"], &format!("{first}{second}{third}"));
+    let output = home.cmd(&["query"], "").assert().success().get_output().clone();
+    let targets: Vec<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let record: Json = serde_json::from_str(l).unwrap();
+            let atom = record.get("atom").unwrap_or(&record);
+            atom["target"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(targets, [TYPO, FIXED, "https://ramen.example"]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.is_empty(), "{stderr}");
+}
+
+#[test]
+fn with_no_replaces_lens_counts_every_stored_atom() {
+    let home = Home::new();
+    let first = home.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let second = home.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.5"], "");
+    home.run(&["add"], &format!("{first}{second}"));
+    let (mut targets, stderr) = home.lens();
+    // The lens sorts by score, so compare as a set.
+    targets.sort();
+    let mut expected = [TYPO, FIXED];
+    expected.sort_unstable();
+    assert_eq!(targets, expected);
+    assert!(stderr.is_empty(), "{stderr}");
+}

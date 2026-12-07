@@ -80,3 +80,46 @@ fn parallel_adds_of_different_atoms_store_them_all() {
     assert_eq!(store_lines(&home), N);
     assert!(!home.path().join("atoms.ndjson.lock").exists());
 }
+
+/// Runs `trust` in `home` with `TRUST_LOCK_TIMEOUT` set, whatever the outcome.
+fn trust_with_lock_timeout(home: &TempDir, timeout: &str, args: &[&str]) -> std::process::Output {
+    Command::new(assert_cmd::cargo::cargo_bin("trust"))
+        .env("TRUST_HOME", home.path())
+        .env_remove("TRUST_KEY")
+        .env("TRUST_LOCK_TIMEOUT", timeout)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn trust_lock_timeout_sets_how_long_add_waits() {
+    let home = home();
+    let file = atom_file(&home, "urn:a", "a.json");
+    let lock = home.path().join("atoms.ndjson.lock");
+    fs::write(&lock, "1\n").unwrap();
+    let start = std::time::Instant::now();
+    let out = trust_with_lock_timeout(&home, "1", &["add", &file]);
+    let waited = start.elapsed();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("the store is locked") && stderr.contains("after waiting 1s"), "{stderr}");
+    // Well under the default of 10 s.
+    assert!(waited < std::time::Duration::from_secs(6), "waited {waited:?}");
+    assert!(lock.exists(), "another process's lock is left alone");
+}
+
+#[test]
+fn a_bad_trust_lock_timeout_fails_clearly() {
+    let home = home();
+    let file = atom_file(&home, "urn:a", "a.json");
+    for value in ["0", "abc", "1.5"] {
+        for args in [&["add", file.as_str()][..], &["query"][..]] {
+            let out = trust_with_lock_timeout(&home, value, args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{value} {args:?}");
+            assert!(stderr.contains("TRUST_LOCK_TIMEOUT must be a whole number of seconds, at least 1"), "{stderr}");
+        }
+    }
+    assert!(!home.path().join("atoms.ndjson").exists(), "nothing is added");
+}
