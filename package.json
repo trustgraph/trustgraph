@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.9.1",
   "engines": {
-    "node": ">= 24"
+    "node": ">= 22"
   },
   "scripts": {
     "build:node": "pnpm --filter @trustgraph/trustgraph build",

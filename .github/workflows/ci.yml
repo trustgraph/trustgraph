@@ -156,6 +156,13 @@ jobs:
         run: pnpm run typecheck:wasm
       - name: Benchmark (informational)
         run: node tests/js/bench.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
+      # The support floor (docs/DEVELOPMENT.md, "Node versions"): the same
+      # build again, on the Node that .tool-versions pins.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions  # the support floor
+      - name: "Suite: oldest supported Node: smoke test (node build)"
+        run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 
   node:
     name: node-${{ matrix.os }}
@@ -182,6 +189,12 @@ jobs:
         run: node tests/js/exports.mjs crates/trustgraph-node/index.js
       - name: "Suite: interop with @digitalbazaar/vc"
         run: node tests/js/interop.mjs crates/trustgraph-node/index.js
-      - name: "Suite: oldest supported Node (22)"
-        if: runner.os == 'Linux'
-        run: npx -y node@22 tests/js/smoke.mjs crates/trustgraph-node/index.js
+      # The support floor (docs/DEVELOPMENT.md, "Node versions"), on every OS:
+      # the same addon again, on the Node that .tool-versions pins.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions  # the support floor
+      - name: "Suite: oldest supported Node: smoke test"
+        run: node tests/js/smoke.mjs crates/trustgraph-node/index.js
+      - name: "Suite: oldest supported Node: interop with @digitalbazaar/vc"
+        run: node tests/js/interop.mjs crates/trustgraph-node/index.js
