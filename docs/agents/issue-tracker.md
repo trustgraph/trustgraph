@@ -22,7 +22,8 @@ None: skip this step.
 
 ## Backlog files
 
-- `docs/factory/trust-ecosystem/backlog.md`: 12 issue drafts for standards work, in standards-map order.
+- `docs/factory/trust-ecosystem/backlog.md`: 12 issue drafts for standards work, in standards-map order. Its
+  status table says which have shipped; still open: 3, 8, 11, 12, and the remainders of 1, 2 and 9.
 - `docs/plan/README.md`: the roadmap's phases and open items.
 
 Promote an item to an issue when it is scheduled; then mark it filed in the backlog file.
