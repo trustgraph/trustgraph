@@ -53,6 +53,9 @@ pub struct Store {
 /// How long [`Store::add`] waits for the lock file before giving up.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Overrides [`LOCK_TIMEOUT`]: a whole number of seconds, at least 1.
+const LOCK_TIMEOUT_ENV: &str = "TRUST_LOCK_TIMEOUT";
+
 /// How often [`Store::add`] retries a held lock.
 const LOCK_RETRY: Duration = Duration::from_millis(5);
 
@@ -137,10 +140,12 @@ impl Drop for StoreLock {
 impl Store {
     /// Opens the store at `path`. A missing file is an empty store.
     ///
-    /// Fails only when the file cannot be read. Bad lines are skipped with a
-    /// warning on stderr (see [`Store`]).
+    /// Fails when the file cannot be read, or when [`LOCK_TIMEOUT_ENV`] is
+    /// set to anything but a whole number of seconds, at least 1. Bad lines
+    /// are skipped with a warning on stderr (see [`Store`]).
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
+        let lock_timeout = crate::http::seconds_from_env(LOCK_TIMEOUT_ENV, LOCK_TIMEOUT)?;
         let mut store = Self {
             path,
             records: Vec::new(),
@@ -148,7 +153,7 @@ impl Store {
             warnings: Vec::new(),
             unterminated: false,
             loaded: 0,
-            lock_timeout: LOCK_TIMEOUT,
+            lock_timeout,
             #[cfg(test)]
             fail_write_after: None,
         };
@@ -223,7 +228,7 @@ impl Store {
     /// the same ID is already stored, by this process or another.
     ///
     /// Holds the store's lock file while it reads other processes' appends,
-    /// checks and writes, waiting up to 10 seconds for another process's lock.
+    /// checks and writes, waiting up to [`LOCK_TIMEOUT`] (or [`LOCK_TIMEOUT_ENV`]) for another process's lock.
     pub fn add(&mut self, record: Record) -> Result<bool> {
         Ok(self.add_all(vec![record])?.first().copied().unwrap_or(false))
     }
