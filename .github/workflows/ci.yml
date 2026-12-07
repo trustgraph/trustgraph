@@ -190,10 +190,12 @@ jobs:
       - name: Benchmark (informational)
         run: node tests/js/bench.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
       # The support floor (docs/DEVELOPMENT.md, "Node versions"): the same
-      # build again, on the Node that .tool-versions pins.
+      # build again, on the exact Node release that .node-floor pins.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version-file: .tool-versions  # the support floor
+          node-version-file: .node-floor  # the support floor
+      - name: Node version (floor)
+        run: node --version
       - name: "Suite: oldest supported Node: smoke test (node build)"
         run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 
@@ -228,10 +230,12 @@ jobs:
       - name: "Suite: interop with @digitalbazaar/vc"
         run: node tests/js/interop.mjs crates/trustgraph-node/index.js
       # The support floor (docs/DEVELOPMENT.md, "Node versions"), on every OS:
-      # the same addon again, on the Node that .tool-versions pins.
+      # the same addon again, on the exact Node release that .node-floor pins.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version-file: .tool-versions  # the support floor
+          node-version-file: .node-floor  # the support floor
+      - name: Node version (floor)
+        run: node --version
       - name: "Suite: oldest supported Node: smoke test"
         run: node tests/js/smoke.mjs crates/trustgraph-node/index.js
       - name: "Suite: oldest supported Node: interop with @digitalbazaar/vc"
