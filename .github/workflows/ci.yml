@@ -3,12 +3,15 @@ name: CI
 # Job names are the check names the PR fleet waits on (AOS_CI_CHECKS_DEFAULT in
 # .aos-pr-skills.env): keep them free of spaces. Steps that test the code are
 # named "Suite: ..." (AOS_SUITE_STEP_PREFIX); a red elsewhere is setup, and the
-# merger re-runs it once. A label event runs CI only for `ci-signoff`.
+# merger re-runs it once. No label event runs this workflow: a skipped run would
+# replace the green results for those check names (#48). The `ci-signoff` label
+# starts it through workflow_dispatch on the PR's head (ci-signoff.yml).
 on:
   push:
     branches: [main, next]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,7 +32,6 @@ env:
 jobs:
   lint:
     name: lint
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -52,7 +54,6 @@ jobs:
 
   test:
     name: test-${{ matrix.os }}
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -67,7 +68,6 @@ jobs:
 
   deny:
     name: deny
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -78,7 +78,6 @@ jobs:
 
   coverage:
     name: coverage
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -110,7 +109,6 @@ jobs:
 
   msrv:
     name: msrv
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -121,7 +119,6 @@ jobs:
 
   wasm:
     name: wasm
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -158,7 +155,6 @@ jobs:
 
   node:
     name: node-${{ matrix.os }}
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci-signoff'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

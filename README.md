@@ -7,9 +7,7 @@ The [Trust Graph](https://trustgraph.net) monorepo: the protocol's reference
 implementation and every project built on it. Trust Graph is an open protocol
 for sourcing and rendering trust relationships.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
-```
+To try it, see [Install](#install).
 
 Everything rests on one pure Rust core, shipped as a command line tool
 (`trust`), a WebAssembly package and a native Node.js module. See
@@ -42,40 +40,50 @@ Everything rests on one pure Rust core, shipped as a command line tool
 
 ## Install
 
+There is no release yet. Until the first one, build from source (needs
+[Rust](https://rustup.rs) 1.85 or newer). Each route below says whether it
+works today.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/trustgraph/trustgraph/refs/heads/main/install.sh | sh
 ```
 
-This puts `trust` in `~/.local/bin` (set `TRUST_INSTALL_DIR` to change it). It
-runs the installer from the latest [release](https://github.com/trustgraph/trustgraph/releases),
-which picks the prebuilt binary for your platform (Linux glibc or musl, macOS,
-on x86_64 or Arm), checks its SHA-256 and adds `~/.local/bin` to your PATH
-(`| sh -s -- --no-modify-path` skips that). With no release for your platform it
-builds from source, which needs [Rust](https://rustup.rs) 1.85 or newer.
-[Read the script](install.sh) before you run it if you like.
+**Install script: live once the code lands on `main`.** The code is on the
+`next` branch today, and this URL reads `main`, so it works once `next` merges
+into `main` ([#46](https://github.com/trustgraph/trustgraph/pull/46)). The
+script puts `trust` in `~/.local/bin` (set `TRUST_INSTALL_DIR` to change it).
+It tries the installer from the latest
+[release](https://github.com/trustgraph/trustgraph/releases); with no release,
+or none for your platform, it builds from source with cargo. With a release,
+the installer picks the prebuilt binary for your platform, checks its SHA-256
+and adds `~/.local/bin` to your PATH (`| sh -s -- --no-modify-path` skips
+that). [Read the script](install.sh) before you run it if you like.
 
-Windows support is experimental: releases include a Windows binary and a
-PowerShell installer (`trustgraph-cli-installer.ps1` on the
-[release page](https://github.com/trustgraph/trustgraph/releases)), but we
-have not tested them on Windows yet. If you try them, please
+**Prebuilt binaries: pending the first release.** Linux (glibc or musl) and
+macOS, on x86_64 or Arm, on the
+[release page](https://github.com/trustgraph/trustgraph/releases).
+
+**Windows: experimental.** Releases are set up to include a Windows binary and
+a PowerShell installer (`trustgraph-cli-installer.ps1`): built and tested in
+CI, not tried by hand, and none has been published yet. If you try one, please
 [tell us how it went](https://github.com/trustgraph/trustgraph/issues).
 
-Or install with cargo:
+With cargo:
 
 ```sh
-cargo install trustgraph-cli        # from crates.io
-cargo install --git https://github.com/trustgraph/trustgraph trustgraph-cli   # latest main
+cargo install --path crates/trustgraph-cli   # from a checkout: live
+cargo install --git https://github.com/trustgraph/trustgraph trustgraph-cli   # latest main: live once #46 merges
+cargo install trustgraph-cli                 # from crates.io: pending the first release
 ```
 
-Or from a checkout: `cargo install --path crates/trustgraph-cli`.
+**JavaScript packages: pending the first release.** On npm they will be
+`@trustgraph/trustgraph-wasm` (WebAssembly) and `@trustgraph/trustgraph`
+(native, prebuilt for Linux and macOS, plus Windows builds that are
+experimental: built and tested in CI, not tried by hand):
+`pnpm add @trustgraph/trustgraph-wasm`. To build them locally today, see
+[architecture](docs/architecture.md#building).
 
-The JavaScript packages are `@trustgraph/trustgraph-wasm` (WebAssembly) and
-`@trustgraph/trustgraph` (native, prebuilt for Linux and macOS, plus
-experimental Windows builds) on npm: `pnpm add @trustgraph/trustgraph-wasm`.
-To build them locally, see [architecture](docs/architecture.md#building).
-Releases are cut as described in [docs/releasing.md](docs/releasing.md); until
-the first one, the prebuilt binaries, crates.io and npm routes are not live
-yet and the script builds from source.
+Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## Quick start
 
@@ -135,8 +143,8 @@ at a time, for scripts that want the pieces.
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
 | `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
 | `trust add [FILE]` | Add atoms or signed credentials to the local store |
-| `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store |
-| `trust lens [AGENT] [--topic] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens |
+| `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store. `--signed-only` verifies each stored credential again and skips, with a warning, any that fails |
+| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`) |
 | `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed |
 | `trust follow URL\|DOMAIN\|PATH` | Follow a feed: fetch it, verify every atom, store them |
 | `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
@@ -170,6 +178,14 @@ and anything else with a `:` or `/` are never replaced. Contacts are kept in
 Contacts name people, not feeds: `trust follow` and `trust pull` take a
 feed's URL, domain or path, never `@NAME`. `trust following --format table`
 shows each feed's owner by contact name.
+
+### Flags and environment
+
+`--home`, `--pretty` and `--offline` work with every command. Each has an
+environment variable where it makes sense: `TRUST_HOME`, `TRUST_OFFLINE=true`,
+and `TRUST_KEY` for `--key`; a flag always wins over its variable.
+[docs/cli.md](docs/cli.md) lists every flag of every command, and every
+variable `trust` reads.
 
 ## Sharing
 
@@ -332,10 +348,14 @@ fn main() -> Result<(), trustgraph_core::Error> {
 
 ### JavaScript and TypeScript
 
-Both npm packages have the same API ([types](bindings/trustgraph.d.ts)):
+Both npm packages have the same API ([types](bindings/trustgraph.d.ts)). In a
+browser, the WebAssembly package loads its `.wasm` first with `await init()`;
+Node and the native package need no init. Bundler and plain-ESM setups:
+[the wasm quickstart](crates/trustgraph-wasm/README.md#browser-quickstart).
 
 ```ts
-import * as tg from "@trustgraph/trustgraph-wasm"; // or "@trustgraph/trustgraph" (native)
+import init, * as tg from "@trustgraph/trustgraph-wasm";
+await init(); // browsers; Node and the native "@trustgraph/trustgraph" (import * as tg) need none
 
 const me = tg.generateKeypair(); // or tg.keypairFromSeed(yourOwn32Bytes)
 const credential = tg.signAtom(
@@ -368,8 +388,9 @@ New projects go in this repo:
 
 - **Rust crates** go in `crates/<name>`. The Cargo workspace picks up
   `crates/*` automatically.
-- **TypeScript packages** go in `packages/<name>`. The pnpm workspace
-  picks up `packages/*` automatically.
+- **TypeScript packages** go in `packages/<name>`. The `packages/`
+  directory is created when the first TypeScript package lands; the pnpm
+  workspace already picks up `packages/*`.
 
 ### Languages: Rust first, TypeScript where it fits
 
@@ -385,17 +406,17 @@ New projects go in this repo:
 ## Development
 
 ```sh
-# Rust
-cargo test --workspace                    # unit, property, end-to-end and doc tests
-cargo clippy --workspace --all-targets -- -D warnings
+# Rust (the commands in docs/agents/testing.md)
 cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked           # unit, property, end-to-end and doc tests
 scripts/check-core-purity.sh              # the core must stay free of I/O
 
-# JavaScript / TypeScript (pnpm workspace, from the repo root; latest Node LTS, see .nvmrc)
-nvm use                                   # or fnm / volta: Node 24 today
-pnpm install
-pnpm run build:node && pnpm run test:node   # native addon
+# JavaScript / TypeScript (pnpm workspace, from the repo root)
+# Node: the version in .nvmrc (latest LTS), with any version manager
+pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node   # native addon
 scripts/build-wasm-package.sh             # WebAssembly package → target/npm/trustgraph-wasm
+node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 pnpm run typecheck
 ```
 

@@ -573,7 +573,8 @@ pub struct QueryArgs {
     #[arg(long)]
     pub content_prefix: Option<String>,
 
-    /// Only signed atoms
+    /// Only signed atoms. Each stored credential is verified again; one
+    /// that fails is skipped with a warning
     #[arg(long)]
     pub signed_only: bool,
 
@@ -602,7 +603,8 @@ pub struct LensArgs {
     #[arg(long)]
     pub topic: Option<String>,
 
-    /// Only use signed atoms
+    /// Only use signed atoms. Each stored credential is verified again; one
+    /// that fails is skipped with a warning
     #[arg(long)]
     pub signed_only: bool,
 
