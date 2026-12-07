@@ -1242,6 +1242,33 @@ mod tests {
     }
 
     #[test]
+    fn verify_feed_rejects_an_atom_issued_by_someone_else() {
+        let bob = keypair_from_seed(&[2; 32]).unwrap();
+        let theirs = json!({ "source": bob.did, "target": "https://b.example", "content": "sushi", "value": "0.5" });
+        let theirs = sign_atom(theirs, &bob.secret_key_multibase, "2024-01-01T00:00:00Z").unwrap();
+        assert!(verify(&theirs).valid, "Bob's atom is validly signed, by Bob");
+
+        // Alice's feed, with Bob's atom appended and the index honestly re-signed by Alice over those bytes,
+        // so only the per-atom owner check can catch it.
+        let feed =
+            build_feed(&[signed("https://a.example", "0.5")], &alice().secret_key_multibase, "2026-01-01T00:00:00Z")
+                .unwrap();
+        let atoms = format!("{}{}\n", feed.atoms, serde_json::to_string(&theirs).unwrap());
+        let mut index = feed::verify(&feed.index, &feed.atoms).unwrap().index;
+        index.atom_count = 2;
+        index.atoms_digest = feed::digest(&atoms);
+        let index = feed::sign_index(&index, &Keypair::from_seed(&[1; 32])).unwrap();
+
+        let resolved = resolve_did_key(&alice().did).unwrap();
+        for result in [verify_feed(&index, &atoms), verify_feed_with(&index, &atoms, &resolved)] {
+            assert!(!result.valid, "{result:?}");
+            let err = result.error.unwrap();
+            assert!(err.contains("line 2") && err.contains("not the feed owner"), "{err}");
+            assert!(err.contains(&bob.did) && err.contains(&alice().did), "{err}");
+        }
+    }
+
+    #[test]
     fn verify_feed_with_rejects_rotated_out_keys() {
         let k1 = Keypair::from_seed(&[1; 32]);
         let k2 = Keypair::from_seed(&[2; 32]);
