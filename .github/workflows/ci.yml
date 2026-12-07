@@ -1,7 +1,8 @@
 name: CI
 
 # Job names are the check names the PR fleet waits on (AOS_CI_CHECKS_DEFAULT in
-# .aos-pr-skills.env): keep them free of spaces. Steps that test the code are
+# .aos-pr-skills.env): keep them free of spaces. The lint job fails when the
+# two differ (scripts/check-ci-checks.sh). Steps that test the code are
 # named "Suite: ..." (AOS_SUITE_STEP_PREFIX); a red elsewhere is setup, and the
 # merger re-runs it once. No label event runs this workflow: a skipped run would
 # replace the green results for those check names (#48). The `ci-signoff` label
@@ -51,6 +52,8 @@ jobs:
         run: scripts/check-core-purity.sh
       - name: "Suite: shellcheck"
         run: shellcheck install.sh scripts/*.sh
+      - name: "Suite: CI check names match AOS_CI_CHECKS_DEFAULT"
+        run: scripts/check-ci-checks.sh
 
   test:
     name: test-${{ matrix.os }}
@@ -113,7 +116,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.85
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: "Suite: clippy"
+        run: cargo clippy --workspace --all-targets --locked
       - name: "Suite: cargo test"
         run: cargo test --workspace --locked
 
@@ -128,7 +135,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: wasm-bindgen version from Cargo.lock
         id: wasm-bindgen
-        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(scripts/wasm-bindgen-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
@@ -156,6 +165,13 @@ jobs:
         run: pnpm run typecheck:wasm
       - name: Benchmark (informational)
         run: node tests/js/bench.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
+      # The support floor (docs/DEVELOPMENT.md, "Node versions"): the same
+      # build again, on the Node that .tool-versions pins.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions  # the support floor
+      - name: "Suite: oldest supported Node: smoke test (node build)"
+        run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 
   node:
     name: node-${{ matrix.os }}
@@ -182,6 +198,12 @@ jobs:
         run: node tests/js/exports.mjs crates/trustgraph-node/index.js
       - name: "Suite: interop with @digitalbazaar/vc"
         run: node tests/js/interop.mjs crates/trustgraph-node/index.js
-      - name: "Suite: oldest supported Node (22)"
-        if: runner.os == 'Linux'
-        run: npx -y node@22 tests/js/smoke.mjs crates/trustgraph-node/index.js
+      # The support floor (docs/DEVELOPMENT.md, "Node versions"), on every OS:
+      # the same addon again, on the Node that .tool-versions pins.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions  # the support floor
+      - name: "Suite: oldest supported Node: smoke test"
+        run: node tests/js/smoke.mjs crates/trustgraph-node/index.js
+      - name: "Suite: oldest supported Node: interop with @digitalbazaar/vc"
+        run: node tests/js/interop.mjs crates/trustgraph-node/index.js

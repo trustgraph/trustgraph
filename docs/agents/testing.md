@@ -8,11 +8,12 @@ a local check mirrors a CI step.
 | suite | command | tree | CI check |
 | :--- | :--- | :--- | :--- |
 | format | `cargo fmt --all --check` | all Rust | `lint` |
-| lint | `cargo clippy --workspace --all-targets --locked` | all Rust | `lint` |
+| lint | `cargo clippy --workspace --all-targets --locked` (also on Rust 1.85: `cargo +1.85 clippy ...`) | all Rust | `lint`, `msrv` |
 | core alone | `cargo clippy -p trustgraph-core --all-targets --locked` | `crates/trustgraph-core` | `lint` |
 | rustdoc | `cargo doc --workspace --no-deps --locked` | all Rust | `lint` |
 | core purity | `scripts/check-core-purity.sh` | `crates/trustgraph-core` | `lint` |
 | shell | `shellcheck install.sh scripts/*.sh` | `install.sh`, `scripts/` | `lint` |
+| CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
@@ -27,7 +28,9 @@ a local check mirrors a CI step.
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 
-The JS suites need Node (`.nvmrc`, latest LTS) and pnpm (`packageManager` in
+The JS suites need Node 22 or newer (`docs/DEVELOPMENT.md`, "Node versions":
+mise runs the floor from `.tool-versions`, CI also runs the latest LTS from
+`.nvmrc`) and pnpm (`packageManager` in
 `package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
 target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
 When a version manager provides pnpm, a shell that has not activated it

@@ -66,6 +66,29 @@ docs-only, even when small.
 None: skip this step. Versions are bumped by release-plz from Conventional
 Commit titles, not by the merger ([`releasing.md`](releasing.md)).
 
+## Node versions
+
+- **The floor is Node 22.** Node 22 is the oldest Node release line that
+  still gets updates (Node 20 reached end of life in April 2026), so the
+  packages work in every Convex Node runtime that is still maintained. Both
+  packages already declare `>= 22`. Raising the floor drops users on the
+  older line: it is a breaking change, and it needs a reason and a `!`
+  commit.
+- **Where it is set.** The `engines.node` fields in `package.json`,
+  `crates/trustgraph-node/package.json` and
+  `crates/trustgraph-wasm/package.json` (`>= 22`), and `.tool-versions`
+  (`node 22`). Check: `grep -rn '"node": ">=' package.json crates/*/package.json`.
+  To move the floor, change all four files, plus the `node:22-slim` image
+  in `.github/workflows/npm.yml`.
+- **Locally.** mise reads `.tool-versions` before `.nvmrc`, so a mise shell
+  runs the floor. nvm and shells without mise read `.nvmrc`, which says
+  `lts/*` (the latest LTS).
+- **CI** tests both. The `wasm` and `node-<os>` jobs run their suites on the
+  latest LTS (`.nvmrc`), then run the smoke tests again on the floor
+  (`.tool-versions`). The `node-<os>` jobs also run interop on the floor,
+  on all three OSes. `npm.yml` runs the published addon's smoke test on
+  `node:22-slim`.
+
 ## Review focus
 
 A defect is:
