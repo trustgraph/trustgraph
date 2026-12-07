@@ -258,3 +258,20 @@ fn unfollow_by_a_path_that_only_looks_like_it_has_a_password() {
     let listed = stdout(env.cmd().arg("following").assert().success().get_output());
     assert!(listed.is_empty(), "{listed}");
 }
+
+#[test]
+fn unfollow_by_a_missing_path_shaped_like_a_password_removes_nothing() {
+    // A path is never stripped of a `…:…@` as if it were a user name and
+    // password: the missing `…/me:x@example.com` (or, on Windows,
+    // `C:\…\me@example.com`) is not example.com.
+    let env = Env::new();
+    let feeds = ["https://example.com/.well-known/trust/index.json", "file:///old/feeds/me:x@example.com/index.json"];
+    for missing in ["/old/feeds/me:x@example.com", r"C:\old\feeds\me@example.com"] {
+        write_following(&env, &feeds);
+        let err = env.stderr(&["unfollow", missing]);
+        assert!(err.contains("not following"), "{missing}: {err}");
+        let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+        let listed: Vec<_> = listed.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).collect();
+        assert_eq!(listed.iter().map(|f| f["feed"].as_str().unwrap()).collect::<Vec<_>>(), feeds, "{missing}");
+    }
+}

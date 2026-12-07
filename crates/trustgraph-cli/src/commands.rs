@@ -755,13 +755,19 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     // and password. Failing that, match a feed an older `trust` stored with
     // one (`trust following` shows it as `https://***@host/…`) by the same
     // URL without it, so long as only one feed matches.
-    let bare = feeds::strip_userinfo(feed);
+    // Only a URL has a user name and password: a path (`/a/x:y@z`, or
+    // `C:\a\x@y`, missing or not) is taken as typed, never as `***@z`.
+    let without_userinfo = |s: &str| {
+        let url = s.contains("://") && !s.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"));
+        if url { feeds::strip_userinfo(s).into_owned() } else { s.to_owned() }
+    };
+    let bare = without_userinfo(feed);
     // A local path can hold a `:` and an `@` too, so resolve it as typed first.
     let resolved = Location::parse(feed).or_else(|_| Location::parse(&bare)).map(|l| l.name()).ok();
     let is = |stored: &str| stored == feed || stored == bare || Some(stored) == resolved.as_deref();
     let before = following.feeds.len();
     if !following.feeds.iter().any(|f| is(&f.feed)) {
-        let matching = following.feeds.iter().filter(|f| is(&feeds::strip_userinfo(&f.feed))).count();
+        let matching = following.feeds.iter().filter(|f| is(&without_userinfo(&f.feed))).count();
         if matching > 1 {
             bail!(
                 "{} matches {matching} followed feeds that differ only in a user name or password; give the one \
@@ -770,7 +776,7 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
                 path.display()
             );
         }
-        following.feeds.retain(|f| !is(&feeds::strip_userinfo(&f.feed)));
+        following.feeds.retain(|f| !is(&without_userinfo(&f.feed)));
     }
     following.feeds.retain(|f| !is(&f.feed));
     if following.feeds.len() == before {
