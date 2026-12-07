@@ -13,7 +13,8 @@ trust query | trust convert --to ijv-csv --topic sushi --negative keep
 trust lens --rollup | trust convert --to ijv-csv      # one agent's view as a single row per target
 ```
 
-Export only. In code: `trustgraph_core::export::ijv`, `api::to_ijv_csv`, and
+Export only: there is no `--from ijv-csv`. In code:
+`trustgraph_core::export::ijv`, `api::to_ijv_csv`, and
 `toIjvCsv(items, { topic, negative })` in JavaScript.
 
 ```csv

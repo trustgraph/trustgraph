@@ -75,9 +75,9 @@ pub enum Command {
     /// Print the ID (a bafkrei… CIDv1) of atoms or credentials
     Id(IdArgs),
 
-    /// Convert atoms and credentials to and from other formats: IETF
-    /// reputons, vc+jwt, CAIP-261, i,j,v CSV, AT Protocol and Nostr labels,
-    /// schema.org
+    /// Convert atoms and credentials to and from IETF reputons, vc+jwt and
+    /// CAIP-261; export them (one way) to i,j,v CSV, AT Protocol and Nostr
+    /// labels, and schema.org
     Convert(ConvertArgs),
 
     /// Add atoms or signed credentials to the local store
@@ -286,7 +286,8 @@ pub enum DidWebvhCommand {
 pub enum ContactCommand {
     /// Add a contact
     Add {
-        /// Short name, e.g. `bob` (letters, digits, `-` and `_`)
+        /// Short name, e.g. `bob` (letters, digits, `-` and `_`; not starting
+        /// with `-`)
         #[arg(value_parser = parse_key_name)]
         name: String,
         /// Their identifier: a DID (did:key, did:web or did:webvh), or any
@@ -482,28 +483,31 @@ pub struct SignArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Format {
-    /// A plain Trust Atom
+    /// A plain Trust Atom [both ways]
     Atom,
-    /// An unsigned W3C Verifiable Credential
+    /// An unsigned W3C Verifiable Credential [both ways: --from atom]
     Credential,
-    /// The atom's canonical JSON (RFC 8785), exactly as hashed
+    /// The atom's canonical JSON (RFC 8785), exactly as hashed [both ways:
+    /// --from atom]
     Canonical,
     /// One IETF reputation response (RFC 7071, application/reputon+json)
-    /// holding a reputon per atom
+    /// holding a reputon per atom [both ways]
     Reputon,
     /// A signed application/vc+jwt (VC-JOSE-COSE, alg Ed25519), signed
-    /// with --key
+    /// with --key [both ways]
     VcJwt,
     /// Unsigned CAIP-261 peer trust credentials, one per source and target
+    /// [both ways]
     #[value(name = "caip-261")]
     Caip261,
-    /// An OpenRank / EigenTrust local-trust CSV (i,j,v)
+    /// An OpenRank / EigenTrust local-trust CSV (i,j,v) [export only]
     IjvCsv,
-    /// Unsigned AT Protocol labels (trusted / distrusted, with neg)
+    /// Unsigned AT Protocol labels (trusted / distrusted, with neg) [export
+    /// only]
     AtprotoLabel,
-    /// Unsigned Nostr NIP-32 label events (kind 1985)
+    /// Unsigned Nostr NIP-32 label events (kind 1985) [export only]
     NostrLabel,
-    /// One schema.org JSON-LD document of Reviews
+    /// One schema.org JSON-LD document of Reviews [export only]
     SchemaOrg,
 }
 
@@ -535,7 +539,8 @@ pub struct ConvertArgs {
     #[arg(long, value_enum, required_unless_present = "from")]
     pub to: Option<Format>,
 
-    /// Input format [default: atom]
+    /// Input format [default: atom]. The [export only] formats of --to
+    /// cannot be read back
     #[arg(long, value_enum)]
     pub from: Option<InputFormat>,
 
@@ -667,11 +672,17 @@ fn parse_key_value(s: &str) -> Result<(String, String), String> {
     }
 }
 
+/// A key or contact name: 1 to 64 letters, digits, `-` and `_`, not
+/// starting with `-` (which would read as a flag: `--key -x`).
 pub fn parse_key_name(s: &str) -> Result<String, String> {
-    if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         Ok(s.to_owned())
     } else {
-        Err("key names may contain only letters, digits, `-` and `_`".into())
+        Err("names may contain only letters, digits, `-` and `_`, and may not start with `-`".into())
     }
 }
 
@@ -706,6 +717,10 @@ mod tests {
         assert!(parse_key_name("work-2").is_ok());
         assert!(parse_key_name("../etc").is_err());
         assert!(parse_key_name("").is_err());
+        assert!(parse_key_name("-x").is_err());
+        assert!(parse_key_name("--force").is_err());
+        assert!(parse_key_name("x-").is_ok());
+        assert!(parse_key_name("_x").is_ok());
     }
 
     #[test]
