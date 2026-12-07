@@ -188,6 +188,9 @@ jobs:
           cp ../../bindings/trustgraph.d.ts ../../LICENSE .
           pnpm exec napi create-npm-dirs
           pnpm exec napi artifacts --output-dir artifacts
+          # napi artifacts also writes every binary into the package root; the
+          # root package ships none (the platform packages carry them).
+          rm -f ./*.node
           # The root package depends on every platform package; npm installs
           # only the one whose os/cpu/libc match.
           node -e '
