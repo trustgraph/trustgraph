@@ -15,8 +15,7 @@
 use std::collections::BTreeMap;
 
 use napi::bindgen_prelude::{
-    Array, BigInt, FromNapiValue, JsObjectValue, KeyCollectionMode, KeyConversion, KeyFilter, Object, Uint8Array,
-    Unknown,
+    Array, BigInt, FnArgs, FromNapiValue, Function, JsObjectValue, Object, Uint8Array, Unknown,
 };
 use napi::{Env, JsValue, ValueType};
 use napi_derive::napi;
@@ -49,7 +48,8 @@ fn from_js<T: DeserializeOwned>(value: Unknown<'_>, what: &str) -> Result<T> {
     if value.get_type()? == ValueType::Undefined {
         return Err(reason(format!("{what} is required")));
     }
-    let json = to_json(value, &mut String::new(), &mut Vec::new()).map_err(|e| reason(format!("{what}: {e}")))?;
+    let js = Reader::new(Env::from_raw(value.value().env))?;
+    let json = to_json(&js, value, &mut String::new(), &mut Vec::new()).map_err(|e| reason(format!("{what}: {e}")))?;
     serde_json::from_value(json).map_err(|e| reason(format!("{what}: {e}")))
 }
 
@@ -75,10 +75,70 @@ fn enter<'env>(value: Unknown<'env>, parents: &mut Vec<Unknown<'env>>) -> std::r
     Ok(())
 }
 
+/// The JavaScript functions [`to_json`] reads input with, the ones the
+/// WebAssembly package calls. A throw inside one (a getter, a proxy trap, a
+/// revoked proxy) comes back from `Function::call` as an `Err` with the
+/// exception cleared, so the error is `cannot read <path>` in both builds
+/// (#123), never the thrown value.
+struct Reader<'env> {
+    /// `Array.isArray`: true for a proxy of an array, unlike napi's
+    /// `is_array` (#147).
+    is_array: Function<'env, Unknown<'env>, bool>,
+    /// `Object.keys`: own enumerable string keys, as `JSON.stringify` reads.
+    keys: Function<'env, Unknown<'env>, Array<'env>>,
+    /// `Reflect.get`, by key and by index.
+    get: Function<'env, FnArgs<(Unknown<'env>, String)>, Unknown<'env>>,
+    get_index: Function<'env, FnArgs<(Unknown<'env>, u32)>, Unknown<'env>>,
+    /// `Reflect.apply`, to call `Object.prototype.isPrototypeOf`.
+    apply: Function<'env, FnArgs<(Unknown<'env>, Unknown<'env>, Vec<Unknown<'env>>)>, bool>,
+    is_prototype_of: Unknown<'env>,
+    /// `Date.prototype`, `Map.prototype` and `Set.prototype`.
+    prototypes: Vec<(Unknown<'env>, &'static str)>,
+}
+
+impl<'env> Reader<'env> {
+    fn new(env: Env) -> Result<Self> {
+        let global = env.get_global()?;
+        let reflect = global.get_named_property::<Object<'env>>("Reflect")?;
+        let object = global.get_named_property_unchecked::<Object<'env>>("Object")?;
+        let prototype = |constructor: &str| -> Result<Unknown<'env>> {
+            global.get_named_property_unchecked::<Object<'env>>(constructor)?.get_named_property("prototype")
+        };
+        Ok(Self {
+            is_array: global.get_named_property_unchecked::<Object<'env>>("Array")?.get_named_property("isArray")?,
+            keys: object.get_named_property("keys")?,
+            get: reflect.get_named_property("get")?,
+            get_index: reflect.get_named_property("get")?,
+            apply: reflect.get_named_property("apply")?,
+            is_prototype_of: object
+                .get_named_property::<Object<'env>>("prototype")?
+                .get_named_property("isPrototypeOf")?,
+            prototypes: vec![
+                (prototype("Date")?, "a Date"),
+                (prototype("Map")?, "a Map"),
+                (prototype("Set")?, "a Set"),
+            ],
+        })
+    }
+
+    /// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125):
+    /// `<constructor>.prototype.isPrototypeOf(value)`, as the WebAssembly
+    /// package checks it.
+    fn not_json_object(&self, value: Unknown<'env>) -> Result<Option<&'static str>> {
+        for &(prototype, what) in &self.prototypes {
+            if self.apply.call(FnArgs::from((self.is_prototype_of, prototype, vec![value])))? {
+                return Ok(Some(what));
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Converts a JavaScript value to JSON. `path` is the JSON Pointer of
 /// `value`, for error messages; `parents` are the arrays and objects that
 /// contain it.
 fn to_json<'env>(
+    js: &Reader<'env>,
     value: Unknown<'env>,
     path: &mut String,
     parents: &mut Vec<Unknown<'env>>,
@@ -89,44 +149,50 @@ fn to_json<'env>(
         ValueType::Boolean => Value::Bool(bool::from_unknown(value).map_err(napi)?),
         ValueType::Number => {
             let n = f64::from_unknown(value).map_err(napi)?;
-            if !n.is_finite() {
-                return Err(not_json(&non_finite(n), path));
-            }
-            Value::Number(serde_json::Number::from_unknown(value).map_err(napi)?)
+            number(n).ok_or_else(|| not_json(&non_finite(n), path))?
         }
         ValueType::String => Value::String(String::from_unknown(value).map_err(napi)?),
         ValueType::BigInt => bigint(&BigInt::from_unknown(value).map_err(napi)?)
             .ok_or_else(|| not_json("a BigInt outside i64::MIN..u64::MAX", path))?,
         ValueType::Undefined => return Err(not_json("undefined", path)),
         ValueType::Function => return Err(not_json("a function", path)),
-        ValueType::Object if value.is_array().map_err(napi)? => {
+        ValueType::Object if js.is_array.call(value).map_err(|_| unreadable(path))? => {
             enter(value, parents)?;
-            let array = Array::from_unknown(value).map_err(napi)?;
+            // By index, as `JSON.stringify` and the WebAssembly package read
+            // it. Every read can throw on a proxy.
+            let length = js.get.call(FnArgs::from((value, "length".to_owned()))).map_err(|_| unreadable(path))?;
+            let length = array_length(length).map_err(napi)?;
+            if length > api::MAX_INPUT_LENGTH {
+                return Err(api::INPUT_TOO_LONG.to_owned());
+            }
             let mut items = Vec::new();
-            for i in 0..array.len() {
-                let Some(item) = array.get::<Unknown<'env>>(i).map_err(napi)? else { break };
+            for i in 0..length {
                 let len = path.len();
                 path.push('/');
                 path.push_str(&i.to_string());
-                items.push(to_json(item, path, parents)?);
+                let item = js.get_index.call(FnArgs::from((value, i))).map_err(|_| unreadable(path))?;
+                items.push(to_json(js, item, path, parents)?);
                 path.truncate(len);
             }
             parents.pop();
             Value::Array(items)
         }
         ValueType::Object => {
-            if let Some(what) = not_json_object(value).map_err(napi)? {
+            if let Some(what) = js.not_json_object(value).map_err(|_| unreadable(path))? {
                 return Err(not_json(what, path));
             }
             enter(value, parents)?;
-            let object = Object::from_unknown(value).map_err(napi)?;
+            let keys = js.keys.call(value).map_err(|_| unreadable(path))?;
             let mut map = serde_json::Map::new();
-            for key in own_keys(&object).map_err(napi)? {
-                let Some(item) = object.get::<Unknown<'env>>(&key).map_err(napi)? else { continue };
+            for i in 0..keys.len() {
+                let Some(key) = keys.get::<String>(i).map_err(napi)? else { continue };
                 let len = path.len();
                 path.push('/');
                 path.push_str(&key.replace('~', "~0").replace('/', "~1"));
-                map.insert(key, to_json(item, path, parents)?);
+                let item = js.get.call(FnArgs::from((value, key.clone()))).map_err(|_| unreadable(path))?;
+                if item.get_type().map_err(napi)? != ValueType::Undefined {
+                    map.insert(key, to_json(js, item, path, parents)?);
+                }
                 path.truncate(len);
             }
             parents.pop();
@@ -136,18 +202,29 @@ fn to_json<'env>(
     })
 }
 
-/// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125):
-/// `value instanceof` each global constructor, as the WebAssembly package
-/// checks it.
-fn not_json_object(value: Unknown<'_>) -> Result<Option<&'static str>> {
-    let env = Env::from_raw(value.value().env);
-    let global = env.get_global()?;
-    for (constructor, what) in [("Date", "a Date"), ("Map", "a Map"), ("Set", "a Set")] {
-        if value.instanceof(global.get_named_property::<Unknown<'_>>(constructor)?)? {
-            return Ok(Some(what));
-        }
+/// A finite number as JSON: an integer when it is a safe integer, as the
+/// WebAssembly package (and `serde-wasm-bindgen`) reads it (#123).
+fn number(n: f64) -> Option<Value> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER {
+        #[allow(clippy::cast_possible_truncation)]
+        return Some(Value::from(n as i64));
     }
-    Ok(None)
+    serde_json::Number::from_f64(n).map(Value::Number)
+}
+
+/// An array's `length` as an index bound: a proxy can report any value, so a
+/// non-number is 0, and `as` saturates (NaN and negatives are 0). The same
+/// rule as the WebAssembly package's.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn array_length(length: Unknown<'_>) -> Result<u32> {
+    Ok(if length.get_type()? == ValueType::Number { f64::from_unknown(length)? as u32 } else { 0 })
+}
+
+/// A JavaScript call threw while reading the value at `path` (a JSON
+/// Pointer; empty for the argument itself).
+fn unreadable(path: &str) -> String {
+    if path.is_empty() { "cannot read the input".to_owned() } else { format!("cannot read {path}") }
 }
 
 /// A `BigInt` as a JSON integer, when it fits `i64` or `u64` (as the
@@ -159,25 +236,6 @@ fn bigint(n: &BigInt) -> Option<Value> {
     }
     let (_, u, lossless) = n.get_u64();
     lossless.then(|| Value::from(u))
-}
-
-/// The object's own enumerable string keys, as `Object.keys` and
-/// `JSON.stringify` read them: no inherited keys, no symbols.
-fn own_keys(object: &Object<'_>) -> Result<Vec<String>> {
-    let names = object.get_all_property_names(
-        KeyCollectionMode::OwnOnly,
-        KeyFilter::Enumerable,
-        KeyConversion::NumbersToStrings,
-    )?;
-    let names = Array::from_unknown(names.to_unknown())?;
-    let mut keys = Vec::new();
-    for i in 0..names.len() {
-        let Some(name) = names.get::<Unknown<'_>>(i)? else { continue };
-        if name.get_type()? == ValueType::String {
-            keys.push(String::from_unknown(name)?);
-        }
-    }
-    Ok(keys)
 }
 
 fn non_finite(n: f64) -> String {

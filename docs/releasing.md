@@ -24,10 +24,12 @@ overwritten from the tag when publishing, so they never need editing.
    (label `release`) that bumps the version and adds a CHANGELOG entry. Read the CHANGELOG in it, edit it
    if you like, and wait for CI.
 3. Merge the release PR. release-plz then publishes `trustgraph-core` and
-   `trustgraph-cli` to crates.io and pushes the tag `vX.Y.Z`.
+   `trustgraph-cli` to crates.io and pushes the tag `vX.Y.Z`. It publishes in
+   dependency order: `trustgraph-core` first, then `trustgraph-cli`.
 4. The tag starts two workflows:
    - **Release** (dist): builds the seven `trust` archives and the
-     installers, and creates the GitHub Release with notes from CHANGELOG.md.
+     installers, and creates the GitHub Release with notes from CHANGELOG.md
+     (see [The CHANGELOG](#the-changelog)).
    - **npm**: builds the native addon for eight targets, smoke-tests it on
      glibc and musl Linux (x86_64 and Arm), macOS and Windows, builds the
      WebAssembly package, and publishes all ten npm packages.
@@ -41,14 +43,47 @@ marked as one, and npm publishes under the `next` tag.
 Every publish step skips what is already published, so a release that failed
 half way can be re-run from the Actions tab.
 
+### The CHANGELOG
+
+[`CHANGELOG.md`](../CHANGELOG.md) is one file at the repo root, in the
+[Keep a Changelog](https://keepachangelog.com) format.
+
+- **release-plz writes it.** Each release PR adds a `## [X.Y.Z]` entry (with
+  the date) under `## [Unreleased]`, built from the Conventional Commits since the
+  last release (and would create the file if it were missing). Anything
+  written under `## [Unreleased]` by hand is kept and lands at the end of that
+  new entry, so a note added there goes out with the next release.
+- **dist reads it.** dist finds the root `CHANGELOG.md`, takes the section
+  whose heading starts with the tag's version, and puts it under "Release
+  Notes" in the GitHub Release body. With no matching section, the Release
+  carries only the install instructions and the artifact list, so check that
+  the release PR's entry carries the version heading.
+- **Windows.** The file is seeded with an `[Unreleased]` note that the
+  Windows artifacts are experimental, so the first release's notes say so.
+  After that release, add the note again under `[Unreleased]` for as long as
+  Windows stays experimental.
+
+Sources: release-plz composes the file in
+[`changelog.rs`](https://github.com/release-plz/release-plz/blob/b3fa0100a98be1d660bb6a0bedd70227f81c2b05/crates/release_plz_core/src/changelog.rs)
+(`compose_changelog`) and creates a missing one in
+[`updater.rs`](https://github.com/release-plz/release-plz/blob/b3fa0100a98be1d660bb6a0bedd70227f81c2b05/crates/release_plz_core/src/command/update/updater.rs);
+dist reads it in
+[`announce.rs`](https://github.com/axodotdev/cargo-dist/blob/v0.33.0/cargo-dist/src/announce.rs)
+and [`axoproject/src/changelog.rs`](https://github.com/axodotdev/cargo-dist/blob/v0.33.0/axoproject/src/changelog.rs)
+(with [parse-changelog](https://github.com/taiki-e/parse-changelog)).
+
 ### Without release-plz
 
-Bump `workspace.package.version`, commit, then:
+Bump `workspace.package.version`, commit, then (cargo 1.90 or later, which
+publishes several packages in dependency order):
 
 ```sh
 cargo publish -p trustgraph-core -p trustgraph-cli
 git tag vX.Y.Z && git push origin vX.Y.Z
 ```
+
+The GitHub Release notes come from the `## [X.Y.Z]` entry in CHANGELOG.md:
+write it before you tag.
 
 ## One-time setup
 
@@ -108,7 +143,10 @@ run.
   `cargo-deny` and coverage (CI).
 - **Pull requests that touch `npm.yml`** or the npm build, and manual runs
   (Actions → npm → Run workflow), build and test every npm package and run
-  `pnpm publish --dry-run` for each.
+  `pnpm publish --dry-run` for each. On macOS and Windows they also pack
+  `@trustgraph/trustgraph` with `npm pack`, install the tarball in a scratch
+  project and require it (`tests/js/pack.mjs`; the recipe is in
+  [`crates/trustgraph-node/README.md`](../crates/trustgraph-node/README.md)).
 - Locally:
 
   ```sh
@@ -117,6 +155,13 @@ run.
   dist build --artifacts=all      # archives and installers for this machine, in target/distrib
   cargo deny check
   ```
+
+  The `cargo publish` dry run needs cargo 1.90 or later: it packages
+  `trustgraph-core` and checks `trustgraph-cli` against that local copy. On
+  its own, `cargo publish --dry-run -p trustgraph-cli` fails ("no matching
+  package named `trustgraph-core` found") until `trustgraph-core` is on
+  crates.io: a published crate's path dependencies become crates.io
+  dependencies, and `trustgraph-cli` depends on `trustgraph-core`.
 
   Install dist with `cargo install --locked cargo-dist` or from its
   [releases](https://github.com/axodotdev/cargo-dist/releases), at the version

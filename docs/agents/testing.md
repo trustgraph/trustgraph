@@ -20,13 +20,19 @@ a local check mirrors a CI step.
 | WebAssembly | `scripts/build-wasm-package.sh`, then `node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs` | `crates/trustgraph-wasm`, `tests/js/` | `wasm` |
 | JS interop | `node tests/js/interop.mjs <build>` | `tests/js/interop.mjs` | `wasm`, `node-<os>` |
 | types | `pnpm run typecheck` | `bindings/`, `tests/js/types.ts` | `wasm` |
+| wasm package types | `pnpm run typecheck:wasm` (after the WebAssembly build): links the built package into `tests/js/node_modules` and resolves it through its `exports` map, as a bundler (`init`, `initSync` and the shared API) and as Node `nodenext` (`require` and `import`: the shared API, no `initSync`) | `bindings/trustgraph-wasm.d.ts`, the `types` conditions of `crates/trustgraph-wasm/package.json`'s `exports`, `tests/js/types-wasm*`, `tests/js/link-wasm-package.mjs` | `wasm` |
+| export parity | `node tests/js/exports.mjs <build>…` (after a build): each build's exports match `bindings/trustgraph.d.ts`, and `tests/js/types.ts` calls every function | `bindings/trustgraph.d.ts`, `tests/js/types.ts`, the bindings' exports | `wasm` (both builds), `node-<os>` |
 | native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
+| native package | `node tests/js/pack.mjs` (after the native addon build): `npm pack`, install the tarball in a scratch project, check its files and that its exports match `bindings/trustgraph.d.ts`, run the smoke test | `crates/trustgraph-node/package.json`, `crates/trustgraph-node/index.js`, `tests/js/pack.mjs` | `npm` (`Native …` jobs on macOS and Windows) |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 
 The JS suites need Node (`.nvmrc`, latest LTS) and pnpm (`packageManager` in
 `package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
 target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
+When a version manager provides pnpm, a shell that has not activated it
+(an agent's non-interactive shell, say) does not find `pnpm`.
+Run it through the manager instead, e.g. `mise exec -- pnpm install --frozen-lockfile`.
 
 ## Running a suite
 
@@ -53,7 +59,7 @@ warning fails the `lint` check; pass the same flags locally:
    hides what the core's own build warns about), `scripts/check-core-purity.sh`,
    and `cargo test -p trustgraph-cli` (the CLI's end-to-end tests use the core).
 4. Bindings, `bindings/` or `tests/js/` changed: the WebAssembly or native
-   addon row above.
+   addon row above, and the export parity row on that build.
 5. Shell scripts changed: `shellcheck`.
 6. Docs only: nothing.
 
@@ -92,6 +98,8 @@ There are no owner gates (`--gate`) and no owner-only CI labels.
 - CLI behavior: `crates/trustgraph-cli/tests/cli.rs` (assert_cmd, with the
   `Env` helper for an isolated `TRUST_HOME`).
 - JS surface: `tests/js/smoke.mjs` (both JS builds), `tests/js/interop.mjs`.
+  A new binding function: declare it in `bindings/trustgraph.d.ts` and call it
+  in `tests/js/types.ts`, or `tests/js/exports.mjs` fails.
 
 ## Coverage
 

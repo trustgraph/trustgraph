@@ -133,8 +133,12 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
         // By index, as `JSON.stringify` and the native addon read it, never
         // through `Symbol.iterator` (#124). Every read can throw on a proxy.
         let length = js_sys::Reflect::get(value, &JsValue::from_str("length")).map_err(|_| unreadable(path))?;
+        let length = array_length(&length);
+        if length > api::MAX_INPUT_LENGTH {
+            return Err(api::INPUT_TOO_LONG.to_owned());
+        }
         let mut items = Vec::new();
-        for i in 0..array_length(&length) {
+        for i in 0..length {
             let len = path.len();
             path.push('/');
             path.push_str(&i.to_string());
@@ -208,7 +212,8 @@ fn non_finite(n: f64) -> String {
 }
 
 /// An array's `length` as an index bound: a proxy can report any value, so a
-/// non-number is 0, and `as` saturates (NaN and negatives are 0).
+/// non-number is 0, and `as` saturates (NaN and negatives are 0). The same
+/// rule as the native addon's.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn array_length(length: &JsValue) -> u32 {
     length.as_f64().map_or(0, |n| n as u32)

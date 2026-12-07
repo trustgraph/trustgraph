@@ -237,7 +237,10 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes a file readable only by its owner (on Unix).
+/// Writes a file readable only by its owner (on Unix). The mode given at
+/// open applies only to a new file, so an existing file (`--force` over a
+/// looser key file) is made `0600` on the open handle before the secret is
+/// written.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -246,7 +249,13 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)?.write_all(bytes)
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(bytes)
 }
 
 #[cfg(test)]
@@ -295,6 +304,27 @@ mod tests {
         let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
         home.save_identity("a", &identity).unwrap();
         assert_eq!(mode(&home.dids_dir()), 0o700);
+    }
+
+    // `--force` over a key file an older `trust` (or a copy) left `0644`.
+    #[cfg(unix)]
+    #[test]
+    fn overwriting_a_loose_key_file_makes_it_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_key("a", &Keypair::from_seed(&[1; 32]), false).unwrap();
+        fs::set_permissions(home.key_path("a"), fs::Permissions::from_mode(0o644)).unwrap();
+        home.save_key("a", &Keypair::from_seed(&[2; 32]), true).unwrap();
+        assert_eq!(mode(&home.key_path("a")), 0o600);
+        assert_eq!(home.load_key("a").unwrap().did(), Keypair::from_seed(&[2; 32]).did());
+
+        // The same for an identity key (pre-rotation), the other writer.
+        home.save_identity_key("a.next", &Keypair::from_seed(&[3; 32])).unwrap();
+        fs::set_permissions(home.identity_key_path("a.next"), fs::Permissions::from_mode(0o644)).unwrap();
+        home.save_identity_key("a.next", &Keypair::from_seed(&[4; 32])).unwrap();
+        assert_eq!(mode(&home.identity_key_path("a.next")), 0o600);
     }
 
     #[test]
