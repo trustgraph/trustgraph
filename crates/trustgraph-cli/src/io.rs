@@ -1,6 +1,6 @@
 //! Reading JSON input and writing JSON output.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 
@@ -11,7 +11,8 @@ use serde_json::{Map, Value as Json};
 
 /// Reads every JSON value from `path` (or stdin for `None` / `-`). Accepts a
 /// single document, NDJSON, or concatenated JSON; or whitespace-separated
-/// compact JWS tokens (`eyJ…`), returned as JSON strings.
+/// compact JWS tokens (`eyJ…`), returned as JSON strings. A leading UTF-8
+/// byte order mark is ignored.
 ///
 /// An object with the same key twice, at any depth, is an error naming the
 /// key: `serde_json` alone would keep the last one silently (RFC 8259 leaves
@@ -31,11 +32,12 @@ pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
     };
     let mut text = String::new();
     BufReader::new(reader).read_to_string(&mut text).with_context(|| format!("reading {name}"))?;
+    let text = strip_bom(&text);
     // Compact JWS tokens (`eyJ…`, e.g. application/vc+jwt) become JSON strings.
     let values = if text.trim_start().starts_with("eyJ") {
         text.split_whitespace().map(|token| Json::String(token.to_owned())).collect()
     } else {
-        serde_json::Deserializer::from_str(&text)
+        serde_json::Deserializer::from_str(text)
             .into_iter::<Unique>()
             .enumerate()
             .map(|(n, v)| {
@@ -47,6 +49,20 @@ pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
         bail!("{name}: no input");
     }
     Ok(values)
+}
+
+/// Reads the text file at `path`, without a leading UTF-8 byte order mark
+/// (see [`strip_bom`]).
+pub fn read_text(path: &Path) -> Result<String> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(strip_bom(&text).to_owned())
+}
+
+/// Drops a leading UTF-8 byte order mark (U+FEFF), which Windows editors and
+/// PowerShell write at the start of text files. RFC 8259 §8.1 lets a JSON
+/// parser ignore it.
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 /// A JSON value whose objects have no duplicate keys, at any depth.

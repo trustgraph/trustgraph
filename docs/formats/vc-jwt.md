@@ -14,7 +14,8 @@ trust convert --from vc-jwt sushi.jwt        # verify, then print the atom
 trust convert --from vc-jwt --to credential sushi.jwt | trust ...
 ```
 
-In code: `trustgraph_core::jose`, and `api::{sign_vc_jwt, verify_vc_jwt,
+Both directions: `--to vc-jwt` and `--from vc-jwt`. In code:
+`trustgraph_core::jose`, and `api::{sign_vc_jwt, verify_vc_jwt,
 verify_vc_jwt_with}` in Rust; `signVcJwt` / `verifyVcJwt` /
 `verifyVcJwtWith` in both JavaScript packages.
 `--to vc-jwt` signs with `--key` (default `default`), as the DID that key
