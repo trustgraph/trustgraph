@@ -65,6 +65,8 @@ reactive query. Passing your own seed to `keypairFromSeed` always works.
 source uses `std::fs`, `std::net`, `std::env`, `Timestamp::now`, `getrandom`
 and the like (outside the feature-gated `src/random.rs`), or if its default
 dependency tree gains `getrandom`, `rand`, `tokio`, `libc` or an HTTP client.
+The tree is resolved for `wasm32-unknown-unknown` and `x86_64-unknown-linux-gnu`,
+not the host, so the check gives the same answer on every machine.
 CI also builds the core alone with default features.
 
 ## One API, three wrappers
