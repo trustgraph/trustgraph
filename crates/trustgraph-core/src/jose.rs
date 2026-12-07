@@ -221,7 +221,26 @@ fn verify_with_key(jwt: &str, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result
 /// malformed.
 #[must_use]
 pub fn claimed_issuer(jwt: &str) -> Option<String> {
-    unverified_payload(jwt)?.get("issuer")?.as_str().map(str::to_owned)
+    issuer_to_resolve(jwt).ok()
+}
+
+/// As [`claimed_issuer`], but says why there is no issuer: the payload's
+/// decode error (a duplicate key, say), or that it has no string `issuer`.
+///
+/// # Errors
+///
+/// [`Error::InvalidCredential`] if the payload does not decode to an object
+/// with a string `issuer`.
+pub fn issuer_to_resolve(jwt: &str) -> Result<String> {
+    let segment = jwt
+        .split('.')
+        .nth(1)
+        .ok_or_else(|| bad("not a compact JWS: expected three base64url segments separated by `.`"))?;
+    decode_object(segment, "payload")?
+        .get("issuer")
+        .and_then(Json::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| bad("the payload has no string `issuer`"))
 }
 
 /// When a `vc+jwt` says it was signed, read without verifying anything: its
@@ -283,8 +302,11 @@ fn check_header(header: &Map<String, Json>) -> Result<()> {
 
 fn decode_object(segment: &str, what: &str) -> Result<Map<String, Json>> {
     let bytes = base64url::decode(segment).ok_or_else(|| bad(&format!("the {what} is not unpadded base64url")))?;
-    match serde_json::from_slice(&bytes) {
+    // A duplicate key is an error, as everywhere: plain `serde_json` would keep
+    // the last one, while another verifier might read the first.
+    match crate::json::from_slice(&bytes) {
         Ok(Json::Object(object)) => Ok(object),
+        Err(e) if e.is_data() => Err(bad(&format!("the {what} is not valid: {e}"))),
         _ => Err(bad(&format!("the {what} is not a JSON object"))),
     }
 }
@@ -571,5 +593,54 @@ mod tests {
         let short = format!("{}.{}", jwt.rsplit_once('.').unwrap().0, base64url::encode(&[0; 63]));
         assert!(verify(&short).unwrap_err().to_string().contains("signature"));
         assert!(!looks_like_jwt("{\"a\":1}"));
+    }
+
+    /// Signs `header` and `payload` exactly as given, so a test can sign
+    /// JSON text that no `Json` value prints (a duplicate key).
+    fn forge_text(header: &str, payload: &str, key: &Keypair) -> String {
+        let input = format!("{}.{}", base64url::encode(header.as_bytes()), base64url::encode(payload.as_bytes()));
+        format!("{input}.{}", base64url::encode(&key.sign(input.as_bytes())))
+    }
+
+    /// A signed token with the same claim twice has two readings (first wins
+    /// or last wins), so it is rejected rather than read as either.
+    #[test]
+    fn rejects_a_duplicate_key_in_the_header_or_payload() {
+        let (header, payload) = segments(&jwt());
+        let (header, payload) = (header.to_string(), payload.to_string());
+        // The honest token, re-signed from its own text, still verifies.
+        assert_eq!(verify(&forge_text(&header, &payload, &alice())).unwrap().atom, atom());
+
+        let twice = payload.replacen(r#""value":"0.9""#, r#""value":"-1","value":"0.9""#, 1);
+        assert_ne!(twice, payload);
+        let err = verify(&forge_text(&header, &twice, &alice())).unwrap_err().to_string();
+        assert!(err.contains("the payload is not valid: duplicate key `value`"), "{err}");
+        let err = api_verify(&forge_text(&header, &twice, &alice()));
+        assert!(err.contains("duplicate key `value`"), "{err}");
+
+        let twice = header.replacen(r#""alg":"Ed25519""#, r#""alg":"none","alg":"Ed25519""#, 1);
+        assert_ne!(twice, header);
+        let err = verify(&forge_text(&twice, &payload, &alice())).unwrap_err().to_string();
+        assert!(err.contains("the header is not valid: duplicate key `alg`"), "{err}");
+    }
+
+    fn api_verify(jwt: &str) -> String {
+        serde_json::to_string(&crate::api::verify_vc_jwt(jwt)).unwrap()
+    }
+
+    /// The resolved-issuer path reads the issuer before it verifies, so it
+    /// must report the duplicate key too, not a missing `issuer`.
+    #[test]
+    fn verify_with_a_resolved_issuer_names_a_duplicate_key() {
+        let (header, payload) = segments(&jwt());
+        let payload = payload.to_string();
+        let twice = payload.replacen(r#""value":"0.9""#, r#""value":"-1","value":"0.9""#, 1);
+        assert_ne!(twice, payload);
+        let forged = forge_text(&header.to_string(), &twice, &alice());
+        let resolved = DidDocument::for_did_key(&alice().did()).to_json();
+        let result = crate::api::verify_vc_jwt_with(&forged, &resolved);
+        assert!(!result.valid);
+        let err = result.error.unwrap();
+        assert!(err.contains("duplicate key `value`"), "{err}");
     }
 }

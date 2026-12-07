@@ -287,7 +287,7 @@ fn unchanged(index: &Json, cached: Option<&Followed>) -> bool {
 }
 
 fn read_index(text: &str) -> Result<Json> {
-    serde_json::from_str(text).context("index is not valid JSON")
+    trustgraph_core::json::from_str(text).context("index is not valid JSON")
 }
 
 /// The warning for a fetch of `requested` that redirects to a different,
@@ -368,7 +368,9 @@ impl Following {
     /// Loads the list. A missing file is an empty list.
     pub fn load(path: &Path) -> Result<Self> {
         match fs::read_to_string(path) {
-            Ok(json) => serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display())),
+            Ok(json) => {
+                trustgraph_core::json::from_str_as(&json).with_context(|| format!("parsing {}", path.display()))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }

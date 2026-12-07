@@ -132,9 +132,15 @@ as `JSON.stringify` does, never through `Symbol.iterator`, and both read a
 Proxy-wrapped array as an array, as `Array.isArray` does. A number that is a
 safe integer (up to 2^53-1 in size) reads as an integer, any other number as
 a float. A `Date`, `Map` or
-`Set` (or a subclass) throws `<argument>: a Date at <pointer> is not valid
-JSON` rather than reading as `{}`, and an options object with an unknown field
-throws `options: unknown field <name>`. A non-string where
+`Set` (or a subclass, or one from another realm such as `vm.runInNewContext`)
+throws `<argument>: a Date at <pointer> is not valid JSON` rather than reading
+as `{}`; a Proxy wrapping a Date, Map or Set from another realm still reads as
+an object, as a proxy has no internal slot to check. An options object with an
+unknown field throws `options: unknown field <name>`. JSON text the core parses
+(a `vc+jwt` token's header and payload, a feed's `atoms.ndjson` lines, a
+`did:webvh` `didLog` and `didWitness` for `resolveDidWebvh` and `verifyWith`)
+with the same key twice in one object fails with ``duplicate key `<name>` ``,
+as the CLI's input does. A non-string where
 a string is expected throws an error with `code: "StringExpected"` (in the
 WebAssembly build, a `TypeError` naming the function and argument), and
 `keypairFromSeed` takes only a `Uint8Array` (`code: "InvalidArg"`
