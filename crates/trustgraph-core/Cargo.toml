@@ -32,6 +32,7 @@ random = ["dep:getrandom"]
 
 [dev-dependencies]
 hex.workspace = true
+jsonschema.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 

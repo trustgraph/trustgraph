@@ -174,6 +174,7 @@ const resolution = tg.resolveDidWebvh(webvhDid, webvhLog);
 assert.equal(resolution.didDocument.id, webvhDid);
 assert.equal(resolution.didDocumentMetadata.versionNumber, 1);
 assert.deepEqual(tg.resolveDidWebvh(webvhDid, webvhLog, null), resolution);
+assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog, { version: 1 }), /options: unknown field `version`/);
 assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog.replace("Multikey", "MultiKey")), /entry hash/);
 assert.match(tg.verifyWith(items[0], { didLog: webvhLog }).error, /webvh/);
 // vc+jwt verifies against a resolved DID the same way.
@@ -231,6 +232,23 @@ assert.throws(() => tg.verify(), /^Error: credential is required$/);
 assert.equal(tg.verify(null).valid, false);
 assert.throws(() => tg.lens([items[0], undefined], alice.did), /items: undefined at \/1 is not valid JSON/);
 assert.throws(() => tg.parseAtom({ source: "urn:a", target: "urn:b", f() {} }), /atom: a function at \/f is not valid JSON/);
+// A Date, Map or Set throws, never reads as {} (#125); JSON.stringify would
+// turn a Date into a string and a Map or Set into {}.
+for (const [name, make] of [["Date", () => new Date(0)], ["Map", () => new Map([["x", 1]])], ["Set", () => new Set([1])]]) {
+  const what = `a ${name}`;
+  assert.throws(() => tg.canonicalAtom({ ...plainAtom, extra: make() }), new RegExp(`^Error: atom: ${what} at /extra is not valid JSON$`));
+  assert.throws(() => tg.canonicalAtom({ ...plainAtom, extra: { k: [make()] } }), new RegExp(`atom: ${what} at /extra/k/0 is not valid JSON`));
+  assert.throws(() => tg.lens([], alice.did, make()), new RegExp(`^Error: options: ${what} is not valid JSON$`));
+  assert.throws(() => tg.atomId({ ...plainAtom, content: make() }), new RegExp(`atom: ${what} at /content is not valid JSON`));
+}
+class MyMap extends Map {}
+assert.throws(() => tg.atomId({ ...plainAtom, extra: new MyMap() }), /atom: a Map at \/extra is not valid JSON/);
+assert.throws(() => tg.atomId({ ...plainAtom, extra: new Proxy({}, { getPrototypeOf: thrower }) }), wasm ? /^Error: atom: cannot read \/extra$/ : undefined);
+assert.equal(tg.atomId(plainAtom), tg.atomId({ ...plainAtom }), "usable after a throwing getPrototypeOf");
+// A misspelt option throws, never is ignored (#76).
+assert.throws(() => tg.lens(items, alice.did, { signedonly: true }), /options: unknown field `signedonly`/);
+assert.throws(() => tg.rollup(items, alice.did, { Depth: 2 }, now), /options: unknown field `Depth`/);
+assert.throws(() => tg.toIjvCsv(items, { negatives: "keep" }), /options: unknown field `negatives`/);
 // A BigInt is an integer when it fits i64 or u64, and throws otherwise (never
 // a string). Only own enumerable string keys are read, as JSON.stringify does.
 assert.equal(tg.canonicalAtom({ ...plainAtom, value: 1n }), tg.canonicalAtom(plainAtom));
@@ -275,5 +293,42 @@ iterated[Symbol.iterator] = function* () {
   yield { ...bare, value: "0.9" };
 };
 assert.equal(tg.toIjvCsv(iterated), "i,j,v\nurn:a,urn:b,0.5\n");
+
+// Every fallible export has a negative case (#54): a throw with its message,
+// or a `valid: false` result with its `error`. Same message in both builds.
+const noTarget = [{ source: "urn:a" }];
+const bogusKey = "zNotAKey";
+const badJwt = jwt.slice(0, -2) + (jwt.endsWith("AA") ? "BA" : "AA");
+const badAtoms = feed.atoms.replace('"value":"1"', '"value":"-1"');
+assert.throws(() => tg.keypairFromSeed(new Uint8Array(0)), /seed must be 32 bytes, got 0/);
+assert.throws(() => tg.credentialId({ ...items[0], extra: NaN }), /credential: NaN at \/extra is not valid JSON/);
+assert.throws(() => tg.normalizeId(""), /invalid content ID/);
+assert.throws(() => tg.toCredential(noTarget[0]), /missing field `target`/);
+assert.throws(() => tg.signAtom(plainAtom, bogusKey, now), /invalid key: `zNotAKey`/);
+assert.throws(() => tg.signAtom(plainAtom, alice.secretKeyMultibase, "yesterday"), /`yesterday` is not an RFC 3339 time/);
+assert.match(tg.verify(forged).error, /signature does not match the document/);
+assert.throws(() => tg.rollup(items, alice.did, null, "yesterday"), /`yesterday` is not an RFC 3339 time/);
+assert.throws(() => tg.rollup(items, alice.did, { decay: 2 }, now), /decay must be 0..=1, got 2/);
+assert.throws(() => tg.rollup(noTarget, alice.did, null, now), /item 1: missing field `target`/);
+assert.throws(() => tg.renderLens(items, alice.did, "dot", { decay: 2 }), /decay must be 0..=1, got 2/);
+assert.throws(() => tg.didDocumentUrl(alice.did), /not a did:web or did:webvh/);
+assert.throws(() => tg.resolveDidWebvh(webvhDid, ""), /the DID log is empty/);
+assert.match(tg.verifyWith(forged, tg.resolveDidKey(bob.did)).error, /signature does not match the document/);
+assert.throws(() => tg.fromReputons({ application: "x", reputons: [{}] }), /invalid reputon: missing field `rater`/);
+assert.throws(() => tg.buildFeed([items[0]], bogusKey, now), /invalid key: `zNotAKey`/);
+assert.throws(() => tg.buildFeed([items[0]], alice.secretKeyMultibase, "yesterday"), /`yesterday` is not an RFC 3339 time/);
+assert.match(tg.verifyFeed(feed.index, badAtoms).error, /does not match the digest/);
+assert.match(tg.verifyFeedWith(feed.index, badAtoms, aliceDoc).error, /does not match the digest/);
+assert.throws(() => tg.signVcJwt(plainAtom, bogusKey, now), /invalid key: `zNotAKey`/);
+assert.match(tg.verifyVcJwt(badJwt).error, /signature does not match the JWT/);
+assert.match(tg.verifyVcJwt("not.a.jwt").error, /vc\+jwt: the header is not unpadded base64url/);
+assert.match(tg.verifyVcJwtWith(badJwt, aliceDoc).error, /signature does not match the JWT/);
+assert.throws(() => tg.toPeerTrust(noTarget), /item 1: missing field `target`/);
+assert.throws(() => tg.toPeerTrust([forged]), /item 1: verification failed: signature does not match the document/);
+assert.throws(() => tg.fromPeerTrust({}), /not a CAIP-261 PeerTrustCredential/);
+assert.throws(() => tg.toIjvCsv(noTarget), /item 1: missing field `target`/);
+assert.throws(() => tg.toIjvCsv(items, { negative: "x" }), /options: unknown variant `x`/);
+assert.throws(() => tg.toAtprotoLabels(noTarget), /item 1: missing field `target`/);
+assert.throws(() => tg.toNostrLabels(noTarget), /item 1: missing field `target`/);
 
 console.log(`smoke test passed: ${process.argv[2]}`);

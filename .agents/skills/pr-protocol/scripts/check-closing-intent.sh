@@ -133,6 +133,27 @@ if [ "$EXPECT_SET" = 1 ] && ! expect_is_bare_numbers "$EXPECT"; then
   die "--expect takes bare issue numbers separated by spaces, got: $EXPECT"
 fi
 
+BODY="$(gh pr view "$PR" --json body --jq .body 2>/dev/null)" \
+  || die "cannot read PR $PR's body"
+REFS="$(gh pr view "$PR" --json headRefName,baseRefName \
+         --jq '"\(.headRefName)\t\(.baseRefName)"' 2>/dev/null)" \
+  || die "cannot read PR $PR's refs"
+BRANCH="${REFS%%$'\t'*}"; BASE="${REFS##*$'\t'}"
+
+# THE FORGE CHANNEL EXISTS ONLY ON A PR INTO THE DEFAULT BRANCH. GitHub fills
+# `closingIssuesReferences` only then; a fleet base like `next` reads `[]`
+# whatever the body says, so judging it there FAILed every fleet PR (#129,
+# seen on #120 and #127). Read the default from the repo, never from
+# AOS_BASE_BRANCH (that is the fleet base, the very thing that differs), and
+# the same way #120 reads it for pr-merge-land.sh. An empty or failed read
+# stops: guessing `main` would pass or fail a PR on a guess.
+DEFAULT_BRANCH="$(gh repo view --json defaultBranchRef \
+                   --jq .defaultBranchRef.name 2>/dev/null)" \
+  || die "cannot read the repo's default branch"
+[ -n "$DEFAULT_BRANCH" ] || die "cannot read the repo's default branch (empty)"
+FORGE_APPLIES=1
+[ "$BASE" = "$DEFAULT_BRANCH" ] || FORGE_APPLIES=0
+
 # closingIssuesReferences reads EMPTY for ~a minute right after `gh pr
 # create`, even with a correct `Closes #N` in the body (#1225, measured on
 # PR #1222) — a body edit that changes nothing populates it immediately,
@@ -142,26 +163,25 @@ fi
 # #1225 was filed over. A non-empty read is never retried — this cannot
 # distinguish a real "closes nothing" PR from the stale window, so it pays
 # the wait on every closes-nothing PR too rather than risk the false MISMATCH.
+# Off the default branch there is no forge channel to read, so no read and
+# no retry; into the default branch the retry runs exactly as before.
 CLOSING_RETRY_SLEEP="${CHECK_CLOSING_RETRY_SLEEP:-2}"
 CLOSING_RETRY_TRIES=3
 read_forge() {
   gh pr view "$PR" --json closingIssuesReferences \
     --jq '[.closingIssuesReferences[].number] | sort | .[]' 2>/dev/null
 }
-FORGE="$(read_forge)" || die "cannot read PR $PR"
-forge_tries=0
-while [ -z "$FORGE" ] && [ "$forge_tries" -lt "$CLOSING_RETRY_TRIES" ]; do
-  forge_tries=$((forge_tries + 1))
-  echo "RETRY     closingIssuesReferences empty, retrying ($forge_tries/$CLOSING_RETRY_TRIES) — it lags a PR create (#1225)"
-  sleep "$CLOSING_RETRY_SLEEP"
+FORGE=""
+if [ "$FORGE_APPLIES" = 1 ]; then
   FORGE="$(read_forge)" || die "cannot read PR $PR"
-done
-BODY="$(gh pr view "$PR" --json body --jq .body 2>/dev/null)" \
-  || die "cannot read PR $PR's body"
-REFS="$(gh pr view "$PR" --json headRefName,baseRefName \
-         --jq '"\(.headRefName)\t\(.baseRefName)"' 2>/dev/null)" \
-  || die "cannot read PR $PR's refs"
-BRANCH="${REFS%%$'\t'*}"; BASE="${REFS##*$'\t'}"
+  forge_tries=0
+  while [ -z "$FORGE" ] && [ "$forge_tries" -lt "$CLOSING_RETRY_TRIES" ]; do
+    forge_tries=$((forge_tries + 1))
+    echo "RETRY     closingIssuesReferences empty, retrying ($forge_tries/$CLOSING_RETRY_TRIES) — it lags a PR create (#1225)"
+    sleep "$CLOSING_RETRY_SLEEP"
+    FORGE="$(read_forge)" || die "cannot read PR $PR"
+  done
+fi
 
 # The commit channel is read from the REMOTE branch, not a local checkout: the
 # merge lands what origin has, and a local ref is routinely a stale copy or
@@ -190,6 +210,10 @@ BODY_PROSE="$(printf '%s\n' "$BODY" | sed 's/`[^`]*`//g')"
 BODY_NUMS="$(printf '%s\n' "$BODY_PROSE" | nums)"
 COMMIT_NUMS="$(printf '%s\n' "$COMMIT_TEXT" | nums)"
 FORGE_NUMS="$(setof "$(printf '%s' "$FORGE" | tr '\n' ' ')")"
+# What the PR DECLARES it closes: the forge's parse into the default branch;
+# off it, the body's own parse (code spans removed), which is what the forge
+# would read once the work reaches the default branch.
+if [ "$FORGE_APPLIES" = 1 ]; then DECLARED="$FORGE_NUMS"; else DECLARED="$BODY_NUMS"; fi
 
 # `printf '%s' ""` emits NO LINE, so a `sed 's/^$/none/'` on it has nothing
 # to match and prints nothing — an empty row reading as a value rather than as
@@ -198,7 +222,11 @@ row() { local v; v="$(echo $1)"; printf '%s' "${v:-$2}"; }
 
 FAIL=0
 echo "CLOSING INTENT #${PR}  (${BRANCH} -> ${BASE})"
-echo "  forge     $(row "$FORGE_NUMS" 'no closing reference')"
+if [ "$FORGE_APPLIES" = 1 ]; then
+  echo "  forge     $(row "$FORGE_NUMS" 'no closing reference')"
+else
+  echo "  forge     n/a — base ${BASE} is not the default branch ${DEFAULT_BRANCH}; GitHub links closing issues only into it, so the body stands in"
+fi
 echo "  body      $(row "$BODY_NUMS" 'no closing keyword')"
 echo "  commits   $(row "$COMMIT_NUMS" 'no closing keyword')"
 
@@ -258,14 +286,14 @@ fi
 # `-v` therefore returns everything, which is the correct answer when the
 # body declares nothing at all.
 EXTRA="$(printf '%s\n' $COMMIT_NUMS \
-         | grep -vxF -f <(printf '%s\n' $FORGE_NUMS) 2>/dev/null || true)"
+         | grep -vxF -f <(printf '%s\n' $DECLARED) 2>/dev/null || true)"
 if [ -n "$(echo $EXTRA)" ]; then
   echo "  MISMATCH  commit messages close $(echo $EXTRA), not declared in the body; they close on merge."
   echo "            Fix the COMMIT MESSAGE before the PR opens; after that the merger holds it."
   FAIL=1
 fi
 
-WILL_CLOSE="$(printf '%s\n%s\n' "$FORGE_NUMS" "$COMMIT_NUMS" | grep -E '^[0-9]+$' | sort -un)"
+WILL_CLOSE="$(printf '%s\n%s\n' "$DECLARED" "$COMMIT_NUMS" | grep -E '^[0-9]+$' | sort -un)"
 echo "  closes    $(row "$WILL_CLOSE" nothing)"
 
 if [ "$EXPECT_SET" = 1 ]; then

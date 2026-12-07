@@ -9,7 +9,8 @@ trust query | trust convert --to atproto-label
 trust query | trust convert --to nostr-label
 ```
 
-Export only, as **unsigned templates**. In code:
+Export only (there is no `--from` for either), as **unsigned templates**.
+In code:
 `trustgraph_core::export::labels`, `api::{to_atproto_labels,
 to_nostr_labels}`, and `toAtprotoLabels` / `toNostrLabels` in JavaScript.
 

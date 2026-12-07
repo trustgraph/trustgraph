@@ -757,6 +757,38 @@ fn query_table() {
     assert!(full.lines().nth(1).unwrap().starts_with("bafkrei"));
 }
 
+#[test]
+fn atom_input_must_be_an_object_with_unique_keys() {
+    let env = Env::new();
+    env.new_key("default");
+    for input in [r#"["did:key:z6MkA","urn:x"]"#, "[]", r#""urn:x""#, "1"] {
+        for cmd in [&["id"][..], &["sign"][..]] {
+            env.cmd()
+                .args(cmd)
+                .write_stdin(input)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("expected a JSON object"));
+        }
+    }
+    // Duplicate keys, at the top or nested, name the key instead of keeping the last.
+    let top = r#"{"source":"did:key:z6MkA","target":"urn:x","target":"urn:y"}"#;
+    let nested = r#"{"source":"did:key:z6MkA","target":"urn:x","extra":{"k":"a","k":"b"}}"#;
+    for (input, key) in [(top, "`target`"), (nested, "`k`")] {
+        for cmd in [&["id"][..], &["sign"][..], &["verify"][..]] {
+            env.cmd()
+                .args(cmd)
+                .write_stdin(input)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(format!("duplicate key {key}")));
+        }
+    }
+    // The same keys in separate objects are fine.
+    let ok = r#"{"source":"did:key:z6MkA","target":"urn:x","extra":{"target":"a"}}"#;
+    assert!(env.run(&["id"], ok).starts_with("bafkrei"));
+}
+
 impl Env {
     /// Runs `trust ARGS` with `stdin`, expecting exit code 1, empty stdout and
     /// `stderr` containing every one of `messages`.
