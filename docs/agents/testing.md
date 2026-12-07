@@ -25,6 +25,7 @@ a local check mirrors a CI step.
 | export parity | `node tests/js/exports.mjs <build>…` (after a build): each build's exports match `bindings/trustgraph.d.ts`, and `tests/js/types.ts` calls every function | `bindings/trustgraph.d.ts`, `tests/js/types.ts`, the bindings' exports | `wasm` (both builds), `node-<os>` |
 | native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
 | native package | `node tests/js/pack.mjs` (after the native addon build): `npm pack`, install the tarball in a scratch project, check its files and that its exports match `bindings/trustgraph.d.ts`, run the smoke test | `crates/trustgraph-node/package.json`, `crates/trustgraph-node/index.js`, `tests/js/pack.mjs` | `npm` (`Native …` jobs on macOS and Windows) |
+| wasm package files | `node tests/js/pack-wasm.mjs` (after the WebAssembly build): `npm pack --dry-run` the built package and check it ships every file its `types` and `exports` name | `crates/trustgraph-wasm/package.json`, `scripts/build-wasm-package.sh`, `tests/js/pack-wasm.mjs` | `npm` (`Package @trustgraph/trustgraph-wasm`) |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 
