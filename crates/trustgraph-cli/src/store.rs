@@ -105,6 +105,10 @@ impl StoreLock {
 /// On Windows, creating a file that another process is deleting fails with
 /// `ERROR_ACCESS_DENIED` (os error 5, `PermissionDenied`), not
 /// `AlreadyExists`: that is what a lock being released looks like there.
+/// The trade-off: a real access-denied there (a read-only store directory,
+/// say) is retried too, so it fails only once the lock timeout runs out,
+/// not at once. With no lock file left by then, the error is the real one
+/// (`creating lock file …`), not `the store is locked`.
 /// Other platforms retry `AlreadyExists` only.
 fn is_contention(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied)

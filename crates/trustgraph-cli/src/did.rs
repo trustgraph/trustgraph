@@ -196,7 +196,7 @@ fn resolve<W: Write>(home: &Home, offline: bool, args: &ResolveArgs, out: &mut O
         Some(path) => {
             let log = read_text(path)?;
             let witness = args.witness.as_deref().map(read_text).transpose()?;
-            Resolved::Log(resolver.add_webvh_log(&args.did, log, witness)?)
+            resolver.add_webvh_log(&args.did, log, witness)?
         }
         None => resolver.resolve(&args.did)?,
     };
@@ -206,7 +206,7 @@ fn resolve<W: Write>(home: &Home, offline: bool, args: &ResolveArgs, out: &mut O
         (None, None, Some(t)) => VersionQuery::Time(t),
         (None, None, None) => VersionQuery::Latest,
     };
-    match resolution {
+    match &*resolution {
         Resolved::Log(log) => out.json(&log.resolve(&query)?),
         Resolved::Document(_) if query != VersionQuery::Latest => bail!("only did:webvh DIDs have versions"),
         Resolved::Document(doc) => out.json(&json!({ "didDocument": doc.to_json(), "didDocumentMetadata": {} })),

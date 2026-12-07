@@ -710,15 +710,18 @@ pub fn parse_existing_contact_name(s: &str) -> Result<String, String> {
 /// the old rule (1 to 64 letters, digits, `-` and `_`) plus a leading `-`.
 /// Names made only of dashes (`-`, `--`) count.
 fn is_legacy_name(s: &str) -> bool {
-    s.len() <= 64 && s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    s.starts_with('-') && has_name_chars(s)
 }
 
 /// 1 to 64 letters, digits, `-` and `_`, not starting with `-`.
 fn is_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && !s.starts_with('-')
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !s.is_empty() && !s.starts_with('-') && has_name_chars(s)
+}
+
+/// At most 64 bytes, all ASCII letters, digits, `-` and `_`: the length and
+/// characters both [`is_name`] and [`is_legacy_name`] allow.
+fn has_name_chars(s: &str) -> bool {
+    s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[cfg(test)]
