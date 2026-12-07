@@ -173,3 +173,18 @@ fn with_no_replaces_query_lists_every_stored_atom_in_order() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.is_empty(), "{stderr}");
 }
+
+#[test]
+fn with_no_replaces_lens_counts_every_stored_atom() {
+    let home = Home::new();
+    let first = home.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let second = home.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.5"], "");
+    home.run(&["add"], &format!("{first}{second}"));
+    let (mut targets, stderr) = home.lens();
+    // The lens sorts by score, so compare as a set.
+    targets.sort();
+    let mut expected = [TYPO, FIXED];
+    expected.sort_unstable();
+    assert_eq!(targets, expected);
+    assert!(stderr.is_empty(), "{stderr}");
+}
