@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Fixture tests for scripts/check-action-pins.sh: each case writes a small
+# workflow, runs the script on it, and checks its exit code (0 pinned,
+# 1 unpinned, 2 unreadable or unparsable) and one line of its output.
+#
+#   usage: scripts/test/test_check_action_pins.sh
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-check-action-pins.XXXXXX")
+trap 'chmod -R u+r "$work"; rm -rf "$work"' EXIT
+pass=0 fail=0
+ok()  { echo "ok   - $1"; pass=$((pass + 1)); }
+bad() { echo "FAIL - $1"; fail=$((fail + 1)); }
+
+S=scripts/check-action-pins.sh
+WF=$work/ci.yml
+SHA=8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+
+# run <what> <code> [<text>]: run the script on $WF; expect exit <code> and,
+# when given, <text> somewhere in its stdout or stderr.
+run() {
+  local what=$1 want=$2 text=${3:-} got=0 out
+  out=$("$S" "$WF" 2>&1) || got=$?
+  if [ "$got" != "$want" ]; then
+    bad "$what: expected exit $want, got $got: $out"
+  elif [ -n "$text" ] && ! printf '%s\n' "$out" | grep -qF -- "$text"; then
+    bad "$what: output lacks \`$text\`: $out"
+  else
+    ok "$what"
+  fi
+}
+# line <what> <code> <text> <line>: a one-step workflow whose last line is
+# <line> (printf format, so \t and \r work), after a pinned step.
+line() {
+  # shellcheck disable=SC2059 # the line is a printf format on purpose
+  { printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@%s # v7\n' "$SHA"
+    printf "$4"; printf '\n'; } > "$WF"
+  run "$1" "$2" "$3"
+}
+
+# The repo's own workflows are pinned.
+got=0; out=$("$S" 2>&1) || got=$?
+if [ "$got" = 0 ]; then ok "repo workflows are pinned"; else bad "repo workflows: exit $got: $out"; fi
+
+# Pinned spellings pass.
+line "dash form" 0 "all 2 uses: lines" "      - uses: actions/setup-node@$SHA # v7"
+line "key form under a step" 0 "all 2 uses: lines" "      - name: x\n        uses: actions/setup-node@$SHA"
+line "double-quoted" 0 "all 2 uses: lines" "      - uses: \"actions/setup-node@$SHA\" # v7"
+line "single-quoted" 0 "all 2 uses: lines" "        uses: 'actions/setup-node@$SHA'"
+line "reusable workflow" 0 "all 2 uses: lines" "    uses: o/r/.github/workflows/w.yml@$SHA"
+line "local action" 0 "all 2 uses: lines" "      - uses: ./.github/actions/setup"
+line "quoted local action" 0 "all 2 uses: lines" "      - uses: \"./.github/actions/setup\""
+line "CRLF line end" 0 "all 2 uses: lines" "      - uses: actions/setup-node@$SHA # v7\r"
+line "whole-line comment" 0 "all 1 uses: lines" "      # - uses: actions/setup-node@v7"
+line "prose without a key" 0 "all 1 uses: lines" "      - run: echo this step uses no action"
+
+# Unpinned values fail (#255: two tags slipped past review).
+line "a tag" 1 "\`actions/setup-node@v7\` is not pinned" "      - uses: actions/setup-node@v7"
+line "a tag, key form" 1 "\`actions/setup-node@v7\` is not pinned" "        uses: actions/setup-node@v7 # $SHA"
+line "a quoted tag" 1 "\`actions/setup-node@v7\` is not pinned" "      - uses: \"actions/setup-node@v7\""
+line "a branch" 1 "\`actions/setup-node@main\` is not pinned" "      - uses: actions/setup-node@main"
+line "a short sha" 1 "is not pinned" "      - uses: actions/setup-node@8fccf15"
+line "an uppercase sha" 1 "is not pinned" "      - uses: actions/setup-node@8FCCF151E3BA8038C300F83B40C8FD1E94F9C5CE"
+line "a 41-hex ref" 1 "is not pinned" "      - uses: actions/setup-node@${SHA}0"
+line "no ref" 1 "\`actions/setup-node\` is not pinned" "      - uses: actions/setup-node"
+line "a docker image" 1 "is not pinned" "      - uses: docker://alpine:3"
+
+# Every unpinned line is reported, not just the first.
+printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n      - uses: c/d@v2\n' > "$WF"
+got=0; out=$("$S" "$WF" 2>&1) || got=$?
+if [ "$got" = 1 ] && printf '%s\n' "$out" | grep -qF 'a/b@v1' && printf '%s\n' "$out" | grep -qF 'c/d@v2'; then
+  ok "reports each unpinned line"
+else
+  bad "reports each unpinned line: exit $got: $out"
+fi
+
+# Shapes it does not read fail closed (exit 2), never pass.
+line "flow mapping" 2 "a shape this does not read" "      - {uses: actions/setup-node@v7}"
+line "quoted key" 2 "a shape this does not read" "      - \"uses\": actions/setup-node@v7"
+line "space before the colon" 2 "a shape this does not read" "      - uses : actions/setup-node@v7"
+line "value on the next line" 2 "a shape this does not read" "      - uses:\n          actions/setup-node@v7"
+line "anchor" 2 "a shape this does not read" "      - uses: &a actions/setup-node@v7"
+line "alias" 2 "a shape this does not read" "      - uses: *a"
+line "an expression" 2 "a shape this does not read" "      - uses: \${{ matrix.action }}"
+line "block scalar" 2 "a shape this does not read" "      - uses: >-\n          actions/setup-node@v7"
+line "tab indent" 2 "a shape this does not read" "\t- uses: actions/setup-node@$SHA"
+line "text after the value" 2 "a shape this does not read" "      - uses: actions/setup-node@$SHA v7"
+line "unclosed quote" 2 "a shape this does not read" "      - uses: \"actions/setup-node@$SHA"
+line "text after the quote" 2 "a shape this does not read" "      - uses: \"actions/setup-node@$SHA\"x"
+line "comment with no space" 2 "a shape this does not read" "      - uses: actions/setup-node@$SHA#v7"
+line "carriage return inside" 2 "a shape this does not read" "      - uses: actions/setup-node@$SHA\r # v7"
+line "a key in a trailing comment" 2 "a shape this does not read" "      - run: echo # uses: x@v1"
+
+# A parse error wins over an unpinned line elsewhere: exit 2.
+printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n      - {uses: c/d@v2}\n' > "$WF"
+run "parse error and unpinned line" 2 "a shape this does not read"
+
+# A last line with no newline is still read.
+printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1' > "$WF"
+run "no newline at the end" 1 "\`a/b@v1\` is not pinned"
+
+# Missing or unreadable files exit 2.
+rm -f "$WF"
+run "missing workflow" 2 "cannot read $WF"
+printf 'jobs: {}\n' > "$WF"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$WF"
+  run "unreadable workflow" 2 "cannot read $WF"
+  chmod 644 "$WF"
+fi
+mkdir "$work/dir.yml"
+WF=$work/dir.yml run "a directory" 2 "cannot read $work/dir.yml"
+
+# A CRLF line end with no comment after the value still reads as pinned.
+line "CRLF line end, no comment" 0 "all 2 uses: lines" "      - uses: actions/setup-node@$SHA\r"
+# Only `./` is local: another leading `.` is checked.
+line "a dot that is not ./" 1 "\`.github/actions/x@v1\` is not pinned" "      - uses: .github/actions/x@v1"
+
+# With no arguments: .yaml files are read too, and no workflow files exit 2.
+repo=$work/repo
+mkdir -p "$repo/scripts" "$repo/.github/workflows"
+cp "$S" "$repo/scripts/"
+got=0; out=$("$repo/$S" 2>&1) || got=$?
+if [ "$got" = 2 ] && printf '%s\n' "$out" | grep -qF 'no workflow files'; then ok "no workflow files"; else bad "no workflow files: exit $got: $out"; fi
+printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n' > "$repo/.github/workflows/w.yaml"
+got=0; out=$("$repo/$S" 2>&1) || got=$?
+if [ "$got" = 1 ] && printf '%s\n' "$out" | grep -qF 'a/b@v1'; then ok ".yaml workflow"; else bad ".yaml workflow: exit $got: $out"; fi
+
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]
