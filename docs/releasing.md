@@ -7,7 +7,7 @@ A release is one git tag, `vX.Y.Z`, and ships:
 |---|---|---|
 | `trustgraph-core`, `trustgraph-cli` | crates.io | release-plz ([`release-plz.yml`](../.github/workflows/release-plz.yml), [`release-plz.toml`](../release-plz.toml)) |
 | `trust` binaries for Linux (glibc and musl), macOS (x86_64, Arm) and, experimentally, Windows (x86_64); shell and PowerShell installers; checksums and build attestations | GitHub Release | dist ([`release.yml`](../.github/workflows/release.yml), generated from [`dist-workspace.toml`](../dist-workspace.toml)) |
-| `@trustgraph/trustgraph` (native, 8 per-platform packages plus the root) and `@trustgraph/trustgraph-wasm` | npm, with provenance | [`npm.yml`](../.github/workflows/npm.yml) |
+| `@trustgraph/trustgraph` (native, 8 per-platform packages plus the root: macOS x86_64 and Arm, Linux glibc and musl on x86_64 and Arm, and, experimentally, Windows `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`) and `@trustgraph/trustgraph-wasm` | npm, with provenance | [`npm.yml`](../.github/workflows/npm.yml) |
 | CHANGELOG.md, version bump | release PR | release-plz |
 
 `trustgraph-wasm` and `trustgraph-node` are `publish = false` on crates.io;
@@ -96,9 +96,11 @@ or never run (they need a tag); pull requests need no secrets.
 5. **Optional:** protect `v*` tags and the `main` branch so that only the
    release-plz token (or admins) can create release tags.
 
-Windows support is experimental. CI builds and tests on Windows and releases
-include the Windows binary, the PowerShell installer and the Windows npm
-packages, but nobody has tried them on a real Windows machine yet.
+Windows support is experimental: built and tested in CI, not tried by hand.
+Releases include the Windows binary, the PowerShell installer and the Windows
+npm packages (`x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`). CI
+smoke-tests the x86_64 npm package; the Arm64 one is cross-built and not
+run.
 
 ## Checking the pipeline without publishing
 
@@ -128,6 +130,14 @@ packages, but nobody has tried them on a real Windows machine yet.
   why Dependabot skips it; bump its actions in `[dist.github-action-commits]`.
   To upgrade dist, change `cargo-dist-version` and run `dist generate` with
   that version.
+- **Action pins:** every `uses:` in `npm.yml`, `release.yml` and
+  `release-plz.yml` is pinned to a full commit SHA, with the tag it was taken
+  from as a comment (`actions/checkout@<sha> # v7`). Dependabot bumps the pins
+  in `npm.yml` and `release-plz.yml`. For `release.yml`, put the new
+  `"<sha> # <tag>"` in `[dist.github-action-commits]` and run `dist generate`.
+  `dtolnay/rust-toolchain` is pinned to a commit of its `stable` branch with
+  `toolchain: stable`; Dependabot ignores it, so bump it by hand. Find a
+  tag's commit with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
 - **Targets:** the `trust` binaries are listed in `dist-workspace.toml`; the
   native npm targets in `crates/trustgraph-node/package.json` (`napi.targets`)
   and the matrix in `npm.yml`.
