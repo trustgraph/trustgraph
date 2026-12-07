@@ -94,6 +94,15 @@ struct Reader<'env> {
     is_prototype_of: Unknown<'env>,
     /// `Date.prototype`, `Map.prototype` and `Set.prototype`.
     prototypes: Vec<(Unknown<'env>, &'static str)>,
+    /// `Object.prototype`.
+    object_prototype: Unknown<'env>,
+    /// `Reflect.apply` again, for the brand checks, whose result is unused.
+    apply_brand: Function<'env, FnArgs<(Unknown<'env>, Unknown<'env>, Vec<Unknown<'env>>)>, Unknown<'env>>,
+    /// Brand checks for a `Date`, `Map` or `Set` from another realm (#174):
+    /// `Date.prototype.getTime`, `Map.prototype.has` and `Set.prototype.has`
+    /// each throw unless their `this` has the internal slot, and read no
+    /// property and call no proxy trap.
+    brands: Vec<(Unknown<'env>, &'static str)>,
 }
 
 impl<'env> Reader<'env> {
@@ -103,6 +112,12 @@ impl<'env> Reader<'env> {
         let object = global.get_named_property_unchecked::<Object<'env>>("Object")?;
         let prototype = |constructor: &str| -> Result<Unknown<'env>> {
             global.get_named_property_unchecked::<Object<'env>>(constructor)?.get_named_property("prototype")
+        };
+        let method = |constructor: &str, name: &str| -> Result<Unknown<'env>> {
+            global
+                .get_named_property_unchecked::<Object<'env>>(constructor)?
+                .get_named_property::<Object<'env>>("prototype")?
+                .get_named_property(name)
         };
         Ok(Self {
             is_array: global.get_named_property_unchecked::<Object<'env>>("Array")?.get_named_property("isArray")?,
@@ -118,15 +133,34 @@ impl<'env> Reader<'env> {
                 (prototype("Map")?, "a Map"),
                 (prototype("Set")?, "a Set"),
             ],
+            object_prototype: prototype("Object")?,
+            apply_brand: reflect.get_named_property("apply")?,
+            brands: vec![
+                (method("Date", "getTime")?, "a Date"),
+                (method("Map", "has")?, "a Map"),
+                (method("Set", "has")?, "a Set"),
+            ],
         })
     }
 
     /// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125):
     /// `<constructor>.prototype.isPrototypeOf(value)`, as the WebAssembly
-    /// package checks it.
+    /// package checks it, finds one from this realm (a subclass, a proxy of
+    /// one). A value that does not inherit this realm's `Object.prototype`
+    /// (one from another realm, as `vm.runInNewContext` makes, #174) gets a
+    /// brand check too. Plain objects from this realm, the common case, never
+    /// reach the brand checks, which throw on every non-match.
     fn not_json_object(&self, value: Unknown<'env>) -> Result<Option<&'static str>> {
         for &(prototype, what) in &self.prototypes {
             if self.apply.call(FnArgs::from((self.is_prototype_of, prototype, vec![value])))? {
+                return Ok(Some(what));
+            }
+        }
+        if self.apply.call(FnArgs::from((self.is_prototype_of, self.object_prototype, vec![value])))? {
+            return Ok(None);
+        }
+        for &(brand, what) in &self.brands {
+            if self.apply_brand.call(FnArgs::from((brand, value, vec![]))).is_ok() {
                 return Ok(Some(what));
             }
         }
