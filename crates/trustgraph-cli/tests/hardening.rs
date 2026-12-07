@@ -161,3 +161,42 @@ fn the_keys_directory_is_private() {
     env.cmd().args(["key", "new", "second"]).assert().success();
     assert_eq!(mode(), 0o700);
 }
+
+// An older `trust` let a key or contact be named `-x`. It stays refused, but
+// every command that reads an existing name says how to rename or remove it.
+#[test]
+fn a_legacy_dash_name_is_told_how_to_rename_it() {
+    let env = Env::new();
+    env.cmd().args(["key", "new", "legacy"]).assert().success();
+    let keys = env.home.path().join("keys");
+    std::fs::rename(keys.join("legacy.json"), keys.join("-x.json")).unwrap();
+
+    let rename = || {
+        predicate::str::contains("may not start with `-`")
+            .and(predicate::str::contains("rename `keys/-x.json`"))
+            .and(predicate::str::contains("trust info"))
+    };
+    for args in [
+        &["key", "show", "--", "-x"][..],
+        &["key", "export", "--", "-x"],
+        &["did", "show", "--", "-x"],
+        &["sign", "--key=-x"],
+        &["publish", "--key=-x", "--out", "feed"],
+        &["did", "webvh", "rotate", "--key=-x"],
+    ] {
+        env.cmd().args(args).write_stdin("").assert().code(2).stderr(rename());
+    }
+    env.cmd().args(["sign"]).env("TRUST_KEY", "-x").write_stdin("").assert().code(2).stderr(rename());
+    env.cmd()
+        .args(["contact", "rm", "--", "-bob"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("may not start with `-`").and(predicate::str::contains("contacts.json")));
+
+    // A new name gets only the rule: there is nothing to rename.
+    env.cmd()
+        .args(["key", "new", "--", "-y"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("may not start with `-`").and(predicate::str::contains("rename").not()));
+}

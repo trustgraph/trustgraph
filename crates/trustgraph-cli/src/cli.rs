@@ -149,13 +149,13 @@ pub enum KeyCommand {
     /// Show an identity's DID and public key
     Show {
         /// Name of the key
-        #[arg(default_value = "default", value_parser = parse_key_name)]
+        #[arg(default_value = "default", value_parser = parse_existing_key_name)]
         name: String,
     },
     /// Print a key's secret (secretKeyMultibase). Keep it safe!
     Export {
         /// Name of the key
-        #[arg(default_value = "default", value_parser = parse_key_name)]
+        #[arg(default_value = "default", value_parser = parse_existing_key_name)]
         name: String,
     },
     /// Import a secret key (secretKeyMultibase) from stdin
@@ -177,7 +177,7 @@ pub enum DidCommand {
     /// has one, otherwise its did:key
     Show {
         /// Name of the key
-        #[arg(default_value = "default", value_parser = parse_key_name)]
+        #[arg(default_value = "default", value_parser = parse_existing_key_name)]
         name: String,
     },
     /// did:web: sign as your own domain (a did.json you host)
@@ -307,7 +307,7 @@ pub enum ContactCommand {
     #[command(alias = "remove")]
     Rm {
         /// Name of the contact
-        #[arg(value_parser = parse_key_name)]
+        #[arg(value_parser = parse_existing_contact_name)]
         name: String,
     },
 }
@@ -373,7 +373,7 @@ pub struct RateArgs {
 #[derive(Debug, Args)]
 pub struct KeyArg {
     /// Name of the key to use
-    #[arg(long, env = "TRUST_KEY", default_value = "default", value_parser = parse_key_name)]
+    #[arg(long, env = "TRUST_KEY", default_value = "default", value_parser = parse_existing_key_name)]
     pub key: String,
 }
 
@@ -434,7 +434,7 @@ pub struct PublishArgs {
 
     /// Name of the key whose atoms to publish. If the key signs as a
     /// did:web or did:webvh, the feed is that DID's
-    #[arg(long, visible_alias = "as", env = "TRUST_KEY", default_value = "default", value_parser = parse_key_name)]
+    #[arg(long, visible_alias = "as", env = "TRUST_KEY", default_value = "default", value_parser = parse_existing_key_name)]
     pub key: String,
 }
 
@@ -668,18 +668,50 @@ fn parse_key_value(s: &str) -> Result<(String, String), String> {
     }
 }
 
+const NAME_RULE: &str = "names may contain only letters, digits, `-` and `_`, and may not start with `-`";
+
 /// A key or contact name: 1 to 64 letters, digits, `-` and `_`, not
 /// starting with `-` (which would read as a flag: `--key -x`).
 pub fn parse_key_name(s: &str) -> Result<String, String> {
-    if !s.is_empty()
+    if is_name(s) { Ok(s.to_owned()) } else { Err(NAME_RULE.into()) }
+}
+
+/// The name of an existing key. Same rule as [`parse_key_name`], but a name
+/// an older `trust` could save (`-x`) is told how to rename its files.
+pub fn parse_existing_key_name(s: &str) -> Result<String, String> {
+    match parse_key_name(s) {
+        Err(rule) if is_legacy_name(s) => Err(format!(
+            "{rule}. A key an older `trust` saved as `{s}` must be renamed: rename `keys/{s}.json`, and any \
+             `dids/{s}.*` files, to a name without the leading `-` (`trust info` shows the `trust` home)"
+        )),
+        parsed => parsed,
+    }
+}
+
+/// The name of an existing contact. Same rule as [`parse_key_name`], but a
+/// name an older `trust` could save (`-x`) is told how to remove it.
+pub fn parse_existing_contact_name(s: &str) -> Result<String, String> {
+    match parse_key_name(s) {
+        Err(rule) if is_legacy_name(s) => Err(format!(
+            "{rule}. To remove a contact an older `trust` saved as `{s}`, delete it from `contacts.json` \
+             (`trust info` shows where), or use it as `@{s}`"
+        )),
+        parsed => parsed,
+    }
+}
+
+/// A name that breaks only the leading-`-` rule (an older `trust` saved
+/// such names).
+fn is_legacy_name(s: &str) -> bool {
+    s.len() <= 64 && s.starts_with('-') && is_name(s.trim_start_matches('-'))
+}
+
+/// 1 to 64 letters, digits, `-` and `_`, not starting with `-`.
+fn is_name(s: &str) -> bool {
+    !s.is_empty()
         && s.len() <= 64
         && !s.starts_with('-')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        Ok(s.to_owned())
-    } else {
-        Err("names may contain only letters, digits, `-` and `_`, and may not start with `-`".into())
-    }
 }
 
 #[cfg(test)]
@@ -717,6 +749,20 @@ mod tests {
         assert!(parse_key_name("--force").is_err());
         assert!(parse_key_name("x-").is_ok());
         assert!(parse_key_name("_x").is_ok());
+        // A name an older `trust` saved (`-x`) is refused on read paths too,
+        // but told how to rename or remove it.
+        let key = parse_existing_key_name("-x").unwrap_err();
+        assert!(key.contains("may not start with `-`") && key.contains("keys/-x.json"), "{key}");
+        let contact = parse_existing_contact_name("-x").unwrap_err();
+        assert!(contact.contains("may not start with `-`") && contact.contains("contacts.json"), "{contact}");
+        assert!(parse_existing_key_name("work-2").is_ok());
+        assert!(parse_existing_contact_name("bob").is_ok());
+        // Anything else wrong gets only the rule: no path is ever echoed.
+        assert!(parse_existing_key_name("--x").unwrap_err().contains("keys/--x.json"));
+        for bad in ["", "-", "--", "-../x", "../etc", "a/b", "-a/b", "-é", &format!("-{}", "a".repeat(64))] {
+            assert_eq!(parse_existing_key_name(bad).unwrap_err(), NAME_RULE, "{bad}");
+            assert_eq!(parse_existing_contact_name(bad).unwrap_err(), NAME_RULE, "{bad}");
+        }
     }
 
     #[test]
