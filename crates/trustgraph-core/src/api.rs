@@ -50,6 +50,30 @@ pub const MAX_INPUT_LENGTH: u32 = 10_000_000;
 /// [`MAX_INPUT_LENGTH`], prefixed with the argument's name.
 pub const INPUT_TOO_LONG: &str = "input array longer than 10000000 items";
 
+/// The longest string, in UTF-8 bytes, the JavaScript bindings accept: a
+/// string argument, or a string anywhere in a JSON argument (an atom's
+/// `content`, say). Both bindings check each string as they read it. The
+/// string has already been copied out of JavaScript by then (in the
+/// WebAssembly build, into its memory), so the cap bounds the work done on
+/// it, not that copy.
+pub const MAX_STRING_BYTES: usize = 16_777_216;
+
+/// The error both JavaScript bindings throw for a string longer than
+/// [`MAX_STRING_BYTES`]: prefixed with the argument's name, and followed by
+/// ` at <JSON Pointer>` for a string inside a JSON argument.
+pub const STRING_TOO_LONG: &str = "string longer than 16777216 bytes";
+
+/// The `code` both JavaScript bindings give an argument they cannot read as
+/// JSON (not JSON, nested too deeply, cyclic, unreadable): the code of
+/// [`Error::InvalidInput`]. Every error from the core carries
+/// [`Error::code`].
+pub const INVALID_INPUT_CODE: &str = "InvalidInput";
+
+/// The `code` both JavaScript bindings give an argument over
+/// [`MAX_INPUT_LENGTH`] or [`MAX_STRING_BYTES`]: the code of
+/// [`Error::InputTooLarge`].
+pub const INPUT_TOO_LARGE_CODE: &str = "InputTooLarge";
+
 /// The core's version.
 #[must_use]
 pub fn version() -> &'static str {
@@ -718,6 +742,39 @@ mod tests {
     #[test]
     fn input_too_long_names_the_limit() {
         assert!(INPUT_TOO_LONG.ends_with(&format!(" {MAX_INPUT_LENGTH} items")));
+    }
+
+    #[test]
+    fn string_too_long_names_the_limit() {
+        assert!(STRING_TOO_LONG.ends_with(&format!(" {MAX_STRING_BYTES} bytes")));
+    }
+
+    #[test]
+    fn binding_codes_are_the_core_codes() {
+        assert_eq!(Error::InvalidInput(String::new()).code(), INVALID_INPUT_CODE);
+        assert_eq!(Error::InputTooLarge(String::new()).code(), INPUT_TOO_LARGE_CODE);
+    }
+
+    #[test]
+    fn error_codes_are_variant_names() {
+        let json = serde_json::from_str::<Json>("{").unwrap_err();
+        let codes = [
+            (Error::InvalidValue { input: String::new(), reason: "" }, "InvalidValue"),
+            (Error::InvalidAtom(String::new()), "InvalidAtom"),
+            (Error::InvalidId(String::new()), "InvalidId"),
+            (Error::InvalidKey(String::new()), "InvalidKey"),
+            (Error::InvalidCredential(String::new()), "InvalidCredential"),
+            (Error::InvalidDid(String::new()), "InvalidDid"),
+            (Error::InvalidFeed(String::new()), "InvalidFeed"),
+            (Error::Verification(String::new()), "Verification"),
+            (Error::InvalidReputon(String::new()), "InvalidReputon"),
+            (Error::InvalidInput(String::new()), "InvalidInput"),
+            (Error::InputTooLarge(String::new()), "InputTooLarge"),
+            (Error::Json(json), "Json"),
+        ];
+        for (error, code) in codes {
+            assert_eq!(error.code(), code);
+        }
     }
 
     fn signed(target: &str, value: &str) -> Json {
