@@ -212,6 +212,7 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent).with_context(creating)?;
     }
+    #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is Unix-only.
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
