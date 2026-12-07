@@ -17,7 +17,9 @@ const me = generateKeypair();
 ```
 
 Under the `node` condition the package loads the `.wasm` itself and exports
-the shared API only.
+the shared API only. That build is CommonJS and its types are too
+(`trustgraph.d.cts`), so both `require` and `import` type-check under
+`module` `node16`, `node18`, `node20` and `nodenext`.
 
 Build with `scripts/build-wasm-package.sh` (output in `target/npm/trustgraph-wasm`).
 The package is not on npm yet: build it, then install it from that folder
@@ -75,6 +77,10 @@ pages cannot fetch the `.wasm`):
 
 - **Node:** `import * as tg from "@trustgraph/trustgraph-wasm"` resolves to the
   CommonJS build, which loads the `.wasm` itself. No `init()`.
+- **Bundling for Node** (`esbuild --platform=node`, for example): the bundle
+  gets that same build, but TypeScript with `"moduleResolution": "bundler"`
+  reads the browser types, so calls to `init` and `initSync` still typecheck.
+  Set `"customConditions": ["node"]` under `compilerOptions` in your tsconfig.
 - **No `fetch`** (Convex queries and mutations): call
   `tg.initSync({ module: wasmBytes })` with the bytes of
   `trustgraph_wasm_bg.wasm` instead of `await init()`.
