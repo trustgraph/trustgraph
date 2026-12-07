@@ -26,6 +26,57 @@
 // proxy trap, a revoked proxy) throws "<argument>: cannot read <JSON
 // Pointer>" (or "cannot read the input"), e.g. "atom: cannot read /content",
 // never the exception itself.
+//
+// A string over 16 MiB (16,777,216 UTF-8 bytes) throws, as an argument
+// ("verifyVcJwt: jwt: string longer than 16777216 bytes") or anywhere in a
+// JSON argument ("atom: string longer than 16777216 bytes at /content"). The
+// string has already been copied in by then (into wasm memory, in the
+// WebAssembly package), so the cap bounds the work, not that copy.
+//
+// Every error thrown has a stable `code` (see `ErrorCode`), the same in both
+// packages for the same input, and the same message. Branch on `code`, not on
+// the message.
+
+/**
+ * The `code` of an error either package throws. Codes never change once
+ * published; a new kind of error gets a new code.
+ *
+ * - `StringExpected`: a non-string where a string is expected (a `TypeError`
+ *   in the WebAssembly package).
+ * - `InvalidArg`: `keypairFromSeed` got something other than a `Uint8Array`.
+ * - `InvalidInput`: an argument is not valid JSON (`NaN`, a `Date`, `undefined`,
+ *   cyclic, nested over 128 levels, unreadable), is missing, or is out of range
+ *   (e.g. `depth: 0`, a time that is not RFC 3339).
+ * - `InputTooLarge`: an array over 10,000,000 items or a string over 16 MiB.
+ * - `Json`: an argument has the wrong shape: a missing or unknown field, a wrong
+ *   type, or a field that does not parse (e.g. an atom's `value` of `"2"`).
+ * - `InvalidValue`: a trust value is out of range (mostly reported as `Json`,
+ *   while an atom is read).
+ * - `InvalidAtom`, `InvalidId`, `InvalidKey`, `InvalidCredential`, `InvalidDid`,
+ *   `InvalidFeed`, `InvalidReputon`: that kind of input is malformed.
+ * - `Verification`: a proof does not verify (the `verify*` functions report it
+ *   in their result instead of throwing).
+ * - `Random`: no secure random source (`generateKeypair`).
+ *
+ * Any other code is a failure inside the binding itself (a napi status name in
+ * the native package).
+ */
+export type ErrorCode =
+  | "StringExpected"
+  | "InvalidArg"
+  | "InvalidInput"
+  | "InputTooLarge"
+  | "Json"
+  | "InvalidValue"
+  | "InvalidAtom"
+  | "InvalidId"
+  | "InvalidKey"
+  | "InvalidCredential"
+  | "InvalidDid"
+  | "InvalidFeed"
+  | "InvalidReputon"
+  | "Verification"
+  | "Random";
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {

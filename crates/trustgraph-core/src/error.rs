@@ -55,9 +55,41 @@ pub enum Error {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// An argument to an API call was larger than the API accepts (see
+    /// [`crate::api::MAX_STRING_BYTES`] and [`crate::api::MAX_INPUT_LENGTH`]).
+    #[error("input too large: {0}")]
+    InputTooLarge(String),
+
     /// JSON (de)serialization failed.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+}
+
+impl Error {
+    /// A stable code for the kind of error: the variant's name, e.g.
+    /// `"InvalidAtom"` or `"Json"`. The JavaScript packages put it on the
+    /// errors they throw as `code`, so callers can branch on the kind without
+    /// matching messages. A code never changes once published; a new kind of
+    /// error gets a new code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidValue { .. } => "InvalidValue",
+            Self::InvalidAtom(_) => "InvalidAtom",
+            Self::InvalidId(_) => "InvalidId",
+            Self::InvalidKey(_) => "InvalidKey",
+            Self::InvalidCredential(_) => "InvalidCredential",
+            Self::InvalidDid(_) => "InvalidDid",
+            Self::InvalidFeed(_) => "InvalidFeed",
+            Self::Verification(_) => "Verification",
+            #[cfg(feature = "random")]
+            Self::Random(_) => "Random",
+            Self::InvalidReputon(_) => "InvalidReputon",
+            Self::InvalidInput(_) => "InvalidInput",
+            Self::InputTooLarge(_) => "InputTooLarge",
+            Self::Json(_) => "Json",
+        }
+    }
 }
 
 /// Shorthand for `Result<T, trustgraph_core::Error>`.

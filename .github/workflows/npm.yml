@@ -18,10 +18,14 @@ on:
       - .github/workflows/npm.yml
       - scripts/npm-publish.sh
       - scripts/build-wasm-package.sh
+      - scripts/wasm-bindgen-version.sh
       - crates/trustgraph-node/package.json
       - crates/trustgraph-node/index.js
       - tests/js/pack.mjs
       - crates/trustgraph-wasm/package.json
+      - bindings/*.d.ts
+      - tests/js/smoke.mjs
+      - crates/trustgraph-core/tests/vectors/didwebvh/basic-create/did.jsonl
   workflow_dispatch:
 
 permissions:
@@ -243,7 +247,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: wasm-bindgen version from Cargo.lock
         id: wasm-bindgen
-        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(scripts/wasm-bindgen-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
