@@ -276,4 +276,41 @@ iterated[Symbol.iterator] = function* () {
 };
 assert.equal(tg.toIjvCsv(iterated), "i,j,v\nurn:a,urn:b,0.5\n");
 
+// Every fallible export has a negative case (#54): a throw with its message,
+// or a `valid: false` result with its `error`. Same message in both builds.
+const noTarget = [{ source: "urn:a" }];
+const bogusKey = "zNotAKey";
+const badJwt = jwt.slice(0, -2) + (jwt.endsWith("AA") ? "BA" : "AA");
+const badAtoms = feed.atoms.replace('"value":"1"', '"value":"-1"');
+assert.throws(() => tg.keypairFromSeed(new Uint8Array(0)), /seed must be 32 bytes, got 0/);
+assert.throws(() => tg.credentialId({ ...items[0], extra: NaN }), /credential: NaN at \/extra is not valid JSON/);
+assert.throws(() => tg.normalizeId(""), /invalid content ID/);
+assert.throws(() => tg.toCredential(noTarget[0]), /missing field `target`/);
+assert.throws(() => tg.signAtom(plainAtom, bogusKey, now), /invalid key: `zNotAKey`/);
+assert.throws(() => tg.signAtom(plainAtom, alice.secretKeyMultibase, "yesterday"), /`yesterday` is not an RFC 3339 time/);
+assert.match(tg.verify(forged).error, /signature does not match the document/);
+assert.throws(() => tg.rollup(items, alice.did, null, "yesterday"), /`yesterday` is not an RFC 3339 time/);
+assert.throws(() => tg.rollup(items, alice.did, { decay: 2 }, now), /decay must be 0..=1, got 2/);
+assert.throws(() => tg.rollup(noTarget, alice.did, null, now), /item 1: missing field `target`/);
+assert.throws(() => tg.renderLens(items, alice.did, "dot", { decay: 2 }), /decay must be 0..=1, got 2/);
+assert.throws(() => tg.didDocumentUrl(alice.did), /not a did:web or did:webvh/);
+assert.throws(() => tg.resolveDidWebvh(webvhDid, ""), /the DID log is empty/);
+assert.match(tg.verifyWith(forged, tg.resolveDidKey(bob.did)).error, /signature does not match the document/);
+assert.throws(() => tg.fromReputons({ application: "x", reputons: [{}] }), /invalid reputon: missing field `rater`/);
+assert.throws(() => tg.buildFeed([items[0]], bogusKey, now), /invalid key: `zNotAKey`/);
+assert.throws(() => tg.buildFeed([items[0]], alice.secretKeyMultibase, "yesterday"), /`yesterday` is not an RFC 3339 time/);
+assert.match(tg.verifyFeed(feed.index, badAtoms).error, /does not match the digest/);
+assert.match(tg.verifyFeedWith(feed.index, badAtoms, aliceDoc).error, /does not match the digest/);
+assert.throws(() => tg.signVcJwt(plainAtom, bogusKey, now), /invalid key: `zNotAKey`/);
+assert.match(tg.verifyVcJwt(badJwt).error, /signature does not match the JWT/);
+assert.match(tg.verifyVcJwt("not.a.jwt").error, /vc\+jwt: the header is not unpadded base64url/);
+assert.match(tg.verifyVcJwtWith(badJwt, aliceDoc).error, /signature does not match the JWT/);
+assert.throws(() => tg.toPeerTrust(noTarget), /item 1: missing field `target`/);
+assert.throws(() => tg.toPeerTrust([forged]), /item 1: verification failed: signature does not match the document/);
+assert.throws(() => tg.fromPeerTrust({}), /not a CAIP-261 PeerTrustCredential/);
+assert.throws(() => tg.toIjvCsv(noTarget), /item 1: missing field `target`/);
+assert.throws(() => tg.toIjvCsv(items, { negative: "x" }), /options: unknown variant `x`/);
+assert.throws(() => tg.toAtprotoLabels(noTarget), /item 1: missing field `target`/);
+assert.throws(() => tg.toNostrLabels(noTarget), /item 1: missing field `target`/);
+
 console.log(`smoke test passed: ${process.argv[2]}`);
