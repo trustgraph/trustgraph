@@ -99,6 +99,19 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 | `--negative <NEGATIVE>` | For `ijv-csv`: `drop` (default) or `keep` zero and negative values |
 | `--key <KEY>` | The key that signs `--to vc-jwt` |
 
+### The store lock
+
+`trust add`, `trust rate` and `trust pull` hold `atoms.ndjson.lock` next to
+the store while each appends, so several runs can add at once. The file holds
+the process id of the run that holds it. A run that finds it waits up to 10
+seconds, then fails with `the store is locked: … held by process <pid>`.
+
+`trust` never deletes a lock it did not make: it cannot tell for sure on
+every platform whether that process is still running, and a reused process
+id would make a live lock look stale. If process `<pid>` is not running
+(`ps -p <pid>` on Linux and macOS, `tasklist /FI "PID eq <pid>"` on Windows),
+a crashed run left the file behind: delete it.
+
 ### Reading the store
 
 **`trust query`**
