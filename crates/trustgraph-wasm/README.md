@@ -81,6 +81,12 @@ pages cannot fetch the `.wasm`):
   gets that same build, but TypeScript with `"moduleResolution": "bundler"`
   reads the browser types, so calls to `init` and `initSync` still typecheck.
   Set `"customConditions": ["node"]` under `compilerOptions` in your tsconfig.
+  A bundle that inlines the package builds without error but fails when it
+  loads: CommonJS output throws `ENOENT` for `trustgraph_wasm_bg.wasm` next
+  to the bundle, and ESM output throws `__dirname is not defined`. Either
+  keep the package out of the bundle (`esbuild --packages=external`, or
+  `--external:@trustgraph/trustgraph-wasm`), or, for CommonJS output, copy
+  `node/trustgraph_wasm_bg.wasm` from the package next to the bundle.
 - **No `fetch`** (Convex queries and mutations): call
   `tg.initSync({ module: wasmBytes })` with the bytes of
   `trustgraph_wasm_bg.wasm` instead of `await init()`.
