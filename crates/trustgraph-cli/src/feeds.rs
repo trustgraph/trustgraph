@@ -102,8 +102,10 @@ impl Location {
 
 /// The authority of `input` (what follows `scheme://`, or the start when
 /// there is no scheme) up to the first `/`, `?` or `#`, and where it starts.
+/// A `://` after the first `/`, `?`, `#` or `@` is not a scheme's
+/// (`user:pw@host/?next=https://x` has none).
 fn authority(input: &str) -> (usize, &str) {
-    let start = input.find("://").map_or(0, |i| i + 3);
+    let start = input.find("://").filter(|&i| !input[..i].contains(['/', '?', '#', '@'])).map_or(0, |i| i + 3);
     let rest = &input[start..];
     (start, rest.split(['/', '?', '#']).next().unwrap_or_default())
 }
@@ -361,7 +363,13 @@ mod tests {
         // An `@` past the host is a path, not a user name.
         assert_eq!(web_url("https://example.com/@alice/"), "https://example.com/@alice/index.json");
         assert_eq!(redact_userinfo("https://example.com/a@b"), "https://example.com/a@b");
+        assert_eq!(redact_userinfo("https://example.com?a@b"), "https://example.com?a@b");
+        assert_eq!(redact_userinfo("https://example.com#a@b"), "https://example.com#a@b");
         assert_eq!(redact_userinfo("https://u:p@h:1/x?y@z"), "https://***@h:1/x?y@z");
+        // A URL in the query of a URL with no scheme does not hide its password.
+        assert_eq!(redact_userinfo("u:hunter2@h/?next=https://x"), "***@h/?next=https://x");
+        let err = Location::parse("u:hunter2@h/?next=https://x").unwrap_err().to_string();
+        assert!(!err.contains("hunter2"), "{err}");
     }
 
     #[test]
