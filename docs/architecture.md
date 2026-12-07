@@ -217,11 +217,12 @@ The policy is in `docs/DEVELOPMENT.md`, "Node versions". In short:
 
 - **The floor is Node 22**, the oldest release line still maintained, so the
   packages work in every Convex Node runtime still receiving updates. The
-  `engines` fields of the root and both packages say `>= 22`, and
-  `.tool-versions` pins 22 for mise.
+  `engines` fields of both packages say `>= 22`, and CI tests 22.0.0
+  (`.node-floor`). The root `package.json` (the contributor toolchain) says
+  what the locked dev dependencies need, `^22.20 || ^24.12 || >=25`.
 - **CI** runs the suites on the latest LTS (`.nvmrc` says `lts/*`, so CI
   moves to the next LTS when it is promoted) and the smoke tests on the
-  floor, on every OS the native addon is tested on.
+  floor release, on every OS the native addon is tested on.
 
 ## Building
 

@@ -7,7 +7,8 @@
 #
 # A `vX.Y.Z` tag builds, tests and publishes them with provenance. Pull
 # requests that touch this pipeline, and manual runs, do everything except the
-# upload (`pnpm publish --dry-run`), so they need no secrets.
+# upload (`pnpm publish --dry-run`): the publish jobs, the only ones with
+# id-token: write and NPM_TOKEN, run on a tag push alone.
 name: npm
 
 on:
@@ -21,8 +22,12 @@ on:
       - scripts/wasm-bindgen-version.sh
       - crates/trustgraph-node/package.json
       - crates/trustgraph-node/index.js
+      - crates/trustgraph-node/README.md
       - tests/js/pack.mjs
       - crates/trustgraph-wasm/package.json
+      - crates/trustgraph-wasm/README.md
+      - tests/js/pack-wasm.mjs
+      - LICENSE
       - bindings/*.d.ts
       - tests/js/smoke.mjs
       - crates/trustgraph-core/tests/vectors/didwebvh/basic-create/did.jsonl
@@ -49,9 +54,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      dry-run: ${{ steps.version.outputs.dry-run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Version from Cargo.toml, checked against the tag
         id: version
         run: |
@@ -61,9 +67,6 @@ jobs:
               echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
               exit 1
             }
-            echo "dry-run=" >> "$GITHUB_OUTPUT"
-          else
-            echo "dry-run=--dry-run" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "npm version $version ${GITHUB_REF_TYPE}"
@@ -87,6 +90,8 @@ jobs:
           - { host: ubuntu-latest, target: aarch64-unknown-linux-musl, flags: -x }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -147,10 +152,12 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, image: "node:lts-slim" }
           - { target: x86_64-unknown-linux-musl, image: "node:lts-alpine" }
           - { target: aarch64-unknown-linux-musl, image: "node:lts-alpine" }
-          # Oldest supported Node.
+          # Oldest supported line, newest 22.x; ci.yml tests the 22.0.0 floor.
           - { target: x86_64-unknown-linux-gnu, image: "node:22-slim" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: "bindings-{${{ matrix.target }},loader}"
@@ -161,18 +168,20 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w "${{ matrix.image }}" \
             node tests/js/smoke.mjs crates/trustgraph-node/index.js
 
-  native-publish:
-    name: Publish @trustgraph/trustgraph
+  # Each package is built, assembled and dry-run published by a job with no
+  # publish credentials, on every run; a tag push then publishes that same
+  # package from a job of its own, the only one with id-token: write and
+  # NPM_TOKEN (`permissions:` takes no expressions, so the jobs are split).
+  native-package:
+    name: Package @trustgraph/trustgraph
     needs: [version, native, native-test-linux]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write  # npm provenance and trusted publishing
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      DRY_RUN: ${{ needs.version.outputs.dry-run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -210,11 +219,57 @@ jobs:
             }
             fs.writeFileSync("package.json", JSON.stringify(root, null, 2) + "\n");
           '
-          # The root package ships no .node of its own ("files" has *.node
-          # for a local pack); the platform packages carry them.
-          if ls ./*.node 2>/dev/null; then echo "::error::a .node in the root package"; exit 1; fi
           ls -lR npm
           cat package.json
+      # "files" has *.node for a local pack, so check what npm would pack for
+      # the root package: no .node at any depth.
+      - name: The root package packs no .node
+        working-directory: crates/trustgraph-node
+        run: |
+          npm pack --dry-run --json | node -e '
+            const [pkg] = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const nodes = pkg.files.map((f) => f.path).filter((p) => p.endsWith(".node"));
+            if (nodes.length) {
+              console.log("::error::a .node in the root package: " + nodes.join(", "));
+              process.exit(1);
+            }
+            console.log("root package: " + pkg.files.length + " files, no .node");
+          '
+      - name: Dry-run publish per-platform packages, then the root package
+        working-directory: crates/trustgraph-node
+        run: |
+          for dir in npm/*/; do ../../scripts/npm-publish.sh "$dir" --dry-run; done
+          ../../scripts/npm-publish.sh . --dry-run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-native
+          path: |
+            crates/trustgraph-node/package.json
+            crates/trustgraph-node/binding.js
+            crates/trustgraph-node/npm/
+          if-no-files-found: error
+
+  native-publish:
+    name: Publish @trustgraph/trustgraph
+    needs: native-package
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # npm provenance and trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # No pnpm install and no cache: publishing needs no dependencies.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-native
+          path: crates/trustgraph-node
       - name: npm token (optional; trusted publishing needs none)
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -225,21 +280,19 @@ jobs:
       - name: Publish per-platform packages, then the root package
         working-directory: crates/trustgraph-node
         run: |
-          for dir in npm/*/; do ../../scripts/npm-publish.sh "$dir" $DRY_RUN; done
-          ../../scripts/npm-publish.sh . $DRY_RUN
+          for dir in npm/*/; do ../../scripts/npm-publish.sh "$dir"; done
+          ../../scripts/npm-publish.sh .
 
-  wasm:
-    name: Publish @trustgraph/trustgraph-wasm
+  wasm-package:
+    name: Package @trustgraph/trustgraph-wasm
     needs: version
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write  # npm provenance and trusted publishing
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      DRY_RUN: ${{ needs.version.outputs.dry-run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -265,6 +318,36 @@ jobs:
       - name: Set the version
         working-directory: target/npm/trustgraph-wasm
         run: pnpm pkg set version="$VERSION"
+      - name: The package ships every file its types and exports name
+        run: node tests/js/pack-wasm.mjs target/npm/trustgraph-wasm
+      - run: scripts/npm-publish.sh target/npm/trustgraph-wasm --dry-run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-wasm
+          path: target/npm/trustgraph-wasm/
+          if-no-files-found: error
+
+  wasm-publish:
+    name: Publish @trustgraph/trustgraph-wasm
+    needs: wasm-package
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # npm provenance and trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # No pnpm install and no cache: publishing needs no dependencies.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-wasm
+          path: target/npm/trustgraph-wasm
       - name: npm token (optional; trusted publishing needs none)
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -272,4 +355,4 @@ jobs:
           if [ -n "$NPM_TOKEN" ]; then
             echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" >> ~/.npmrc
           fi
-      - run: scripts/npm-publish.sh target/npm/trustgraph-wasm $DRY_RUN
+      - run: scripts/npm-publish.sh target/npm/trustgraph-wasm

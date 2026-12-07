@@ -12,8 +12,9 @@ a local check mirrors a CI step.
 | core alone | `cargo clippy -p trustgraph-core --all-targets --locked` | `crates/trustgraph-core` | `lint` |
 | rustdoc | `cargo doc --workspace --no-deps --locked` | all Rust | `lint` |
 | core purity | `scripts/check-core-purity.sh` | `crates/trustgraph-core` | `lint` |
-| shell | `shellcheck install.sh scripts/*.sh` | `install.sh`, `scripts/` | `lint` |
+| shell | `shellcheck install.sh scripts/*.sh scripts/test/*.sh` | `install.sh`, `scripts/` | `lint` |
 | CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
+| CI check names script | `scripts/test/test_check_ci_checks.sh` (fixture tests: exit codes, trailing comments, renamed jobs, job and `name:` shapes it does not read, CRLF) | `scripts/check-ci-checks.sh` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
@@ -25,12 +26,13 @@ a local check mirrors a CI step.
 | export parity | `node tests/js/exports.mjs <build>…` (after a build): each build's exports match `bindings/trustgraph.d.ts`, and `tests/js/types.ts` calls every function | `bindings/trustgraph.d.ts`, `tests/js/types.ts`, the bindings' exports | `wasm` (both builds), `node-<os>` |
 | native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
 | native package | `node tests/js/pack.mjs` (after the native addon build): `npm pack`, install the tarball in a scratch project, check its files and that its exports match `bindings/trustgraph.d.ts`, run the smoke test | `crates/trustgraph-node/package.json`, `crates/trustgraph-node/index.js`, `tests/js/pack.mjs` | `npm` (`Native …` jobs on macOS and Windows) |
+| wasm package files | `node tests/js/pack-wasm.mjs` (after the WebAssembly build): `npm pack --dry-run` the built package and check it ships every file its `types` and `exports` name | `crates/trustgraph-wasm/package.json`, `scripts/build-wasm-package.sh`, `tests/js/pack-wasm.mjs` | `npm` (`Package @trustgraph/trustgraph-wasm`) |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 
-The JS suites need Node 22 or newer (`docs/DEVELOPMENT.md`, "Node versions":
-mise runs the floor from `.tool-versions`, CI also runs the latest LTS from
-`.nvmrc`) and pnpm (`packageManager` in
+The JS suites need Node 22.20+, 24.12+ or 25+ (root `package.json` `engines`; `docs/DEVELOPMENT.md`, "Node versions":
+mise runs the newest 22.x from `.tool-versions`, CI runs the latest LTS from
+`.nvmrc` and the smoke tests on the floor release in `.node-floor`) and pnpm (`packageManager` in
 `package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
 target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
 When a version manager provides pnpm, a shell that has not activated it
@@ -64,7 +66,10 @@ warning fails the `lint` check; pass the same flags locally:
 4. Bindings, `bindings/` or `tests/js/` changed: the WebAssembly or native
    addon row above, and the export parity row on that build.
 5. Shell scripts changed: `shellcheck`.
-6. Docs only: nothing.
+6. `.github/workflows/ci.yml` or `.aos-pr-skills.env` changed:
+   `scripts/check-ci-checks.sh`. `scripts/check-ci-checks.sh` changed: also
+   `scripts/test/test_check_ci_checks.sh`.
+7. Docs only: nothing.
 
 ## Full suite and merge gates
 
