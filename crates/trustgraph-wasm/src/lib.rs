@@ -48,6 +48,21 @@ extern "C" {
 
     #[wasm_bindgen(thread_local_v2, js_namespace = Set, js_name = prototype)]
     static SET_PROTOTYPE: Prototype;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = Object, js_name = prototype)]
+    static OBJECT_PROTOTYPE: Prototype;
+
+    // Brand checks for a `Date`, `Map` or `Set` from another realm (#174):
+    // each throws unless its `this` has the internal slot, and reads no
+    // property and calls no proxy trap.
+    #[wasm_bindgen(thread_local_v2, js_namespace = ["Date", "prototype"], js_name = getTime)]
+    static DATE_GET_TIME: js_sys::Function;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = ["Map", "prototype"], js_name = has)]
+    static MAP_HAS: js_sys::Function;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = ["Set", "prototype"], js_name = has)]
+    static SET_HAS: js_sys::Function;
 }
 
 fn error(message: &str) -> JsValue {
@@ -173,10 +188,23 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
 }
 
 /// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125): the
-/// same check as the native addon's.
+/// same check as the native addon's. `<constructor>.prototype.isPrototypeOf`
+/// finds one from this realm (a subclass, a proxy of one); a value that does
+/// not inherit this realm's `Object.prototype` (one from another realm, as
+/// `vm.runInNewContext` makes, #174) gets a brand check too. Plain objects
+/// from this realm, the common case, never reach the brand checks, which
+/// throw on every non-match.
 fn not_json_object(value: &JsValue) -> Result<Option<&'static str>, JsValue> {
     for (prototype, what) in [(&DATE_PROTOTYPE, "a Date"), (&MAP_PROTOTYPE, "a Map"), (&SET_PROTOTYPE, "a Set")] {
         if prototype.with(|prototype| prototype.try_is_prototype_of(value))? {
+            return Ok(Some(what));
+        }
+    }
+    if OBJECT_PROTOTYPE.with(|prototype| prototype.try_is_prototype_of(value))? {
+        return Ok(None);
+    }
+    for (brand, what) in [(&DATE_GET_TIME, "a Date"), (&MAP_HAS, "a Map"), (&SET_HAS, "a Set")] {
+        if brand.with(|brand| brand.call0(value)).is_ok() {
             return Ok(Some(what));
         }
     }

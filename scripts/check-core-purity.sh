@@ -26,9 +26,12 @@ fi
 #    Resolve for explicit targets, never the host: on aarch64 macOS the host
 #    tree has sha2 -> cpufeatures -> libc (CPU feature detection, not I/O),
 #    which would make the answer depend on the machine. wasm32 is the target
-#    purity protects; x86_64 Linux is the CI host. `cargo tree --target` needs
-#    neither target installed.
-for target in wasm32-unknown-unknown x86_64-unknown-linux-gnu; do
+#    purity protects; x86_64 Linux is the CI host. x86_64 macOS and x86_64
+#    Windows catch dependencies gated on cfg(target_os = "macos") or
+#    cfg(windows); x86_64 keeps cpufeatures off libc there too, so no
+#    allowance is needed. `cargo tree --target` needs none of these targets
+#    installed.
+for target in wasm32-unknown-unknown x86_64-unknown-linux-gnu x86_64-apple-darwin x86_64-pc-windows-msvc; do
   deps=$(cargo tree --quiet --package trustgraph-core --edges normal --prefix none --target "$target" | awk '{print $1}' | sort -u)
   for crate in getrandom rand rand_core tokio async-std mio reqwest hyper ureq libc; do
     if grep -qx "$crate" <<<"$deps"; then

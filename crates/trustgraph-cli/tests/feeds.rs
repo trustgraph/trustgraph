@@ -759,3 +759,36 @@ fn stalled_did_hosts_time_out() {
         assert!(started.elapsed() < std::time::Duration::from_secs(15), "{path}: {:?}", started.elapsed());
     }
 }
+
+/// See #176: a duplicate key in `index.json` or in an `atoms.ndjson` line is
+/// an error, even where the signature checks out for the last value (which
+/// plain `serde_json` keeps), and nothing is stored.
+#[test]
+fn follow_rejects_duplicate_keys_in_the_index_and_atoms() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.5");
+    let dir = tempfile::tempdir().unwrap();
+    alice.publish(dir.path(), &[]);
+    let path = dir.path().to_str().unwrap();
+    let index_path = dir.path().join("index.json");
+    let index = fs::read_to_string(&index_path).unwrap();
+
+    let twice = index.replacen("\"atomCount\":", "\"atomCount\":99,\"atomCount\":", 1);
+    assert_ne!(twice, index);
+    fs::write(&index_path, twice).unwrap();
+    bob.cmd().args(["follow", path]).assert().failure().stderr(predicate::str::contains("duplicate key `atomCount`"));
+
+    fs::write(&index_path, &index).unwrap();
+    let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    let twice = atoms.replacen("\"value\":\"0.5\"", "\"value\":\"-1\",\"value\":\"0.5\"", 1);
+    assert_ne!(twice, atoms);
+    resign(dir.path(), &alice.keypair(), &twice);
+    bob.cmd()
+        .args(["follow", path])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("line 1").and(predicate::str::contains("duplicate key `value`")));
+
+    assert_eq!(bob.run(&["query"]), "");
+    assert_eq!(bob.run(&["following"]), "");
+}

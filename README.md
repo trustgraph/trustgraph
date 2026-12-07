@@ -160,7 +160,9 @@ or concatenated JSON (or `vc+jwt` tokens, one per line); a leading UTF-8 byte
 order mark, as Windows editors and PowerShell write, is ignored. So is one at
 the start of a secret piped to `trust key import`, or of a feed's `index.json`
 (but not of its `atoms.ndjson`, whose digest covers its exact bytes). An object with
-the same key twice is an error, and an atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
+the same key twice, at any depth, is an error: in input, in a `vc+jwt` token's
+header and payload, and in the feeds, store and DID documents and logs that
+`trust` reads. An atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
