@@ -5,6 +5,9 @@
 //!
 //! To regenerate after an intended change (which for v1 should be never):
 //! `TRUSTGRAPH_BLESS=1 cargo test -p trustgraph-core --test vectors`.
+//!
+//! The vectors are also checked against the published JSON Schemas in
+//! `schema/v1/`, as `tests/js/interop.mjs` does with ajv.
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
@@ -12,6 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use jsonschema::{Registry, Validator};
 use serde_json::{Value as Json, json};
 use trustgraph_core::context::{TRUSTGRAPH_V1, TRUSTGRAPH_V1_DOCUMENT};
 use trustgraph_core::{ContentId, Keypair, TrustAtom, credential, feed};
@@ -237,4 +241,119 @@ fn published_context_is_the_bundled_one() {
         published, TRUSTGRAPH_V1_DOCUMENT,
         "schema/v1/context.jsonld must be byte-identical to the bundled context"
     );
+}
+
+/// The two v1 JSON Schemas (draft 2020-12): `(atom, credential)`. Offline:
+/// the credential schema's `$ref`s to `trust-atom.schema.json` resolve to
+/// the local file through its `$id`, and nothing is fetched.
+fn schemas() -> (Validator, Validator) {
+    let read = |file: &str| -> Json {
+        serde_json::from_str(&std::fs::read_to_string(repo().join("schema/v1").join(file)).unwrap()).unwrap()
+    };
+    let atom = read("trust-atom.schema.json");
+    let credential = read("trust-atom-credential.schema.json");
+    let registry = Registry::new().add(atom["$id"].as_str().unwrap(), atom.clone()).unwrap().prepare().unwrap();
+    let build =
+        |schema: &Json| jsonschema::draft202012::options().offline().with_registry(&registry).build(schema).unwrap();
+    (build(&atom), build(&credential))
+}
+
+/// Fails the test with every schema error in `doc`, if any.
+fn assert_schema_ok(schema: &Validator, doc: &Json, what: &str) {
+    let errors: Vec<String> = schema.iter_errors(doc).map(|e| format!("{} at `{}`", e, e.instance_path())).collect();
+    assert!(errors.is_empty(), "{what} fails the schema:\n{}", errors.join("\n"));
+}
+
+fn read_vector(path: &str) -> Json {
+    serde_json::from_str(&std::fs::read_to_string(repo().join("test-vectors/v1").join(path)).unwrap()).unwrap()
+}
+
+#[test]
+fn valid_vectors_match_the_json_schemas() {
+    let (atom_schema, credential_schema) = schemas();
+    for name in ["basic", "minimal", "replaces"] {
+        assert_schema_ok(&atom_schema, &read_vector(&format!("{name}/atom.json")), &format!("{name}/atom.json"));
+        for file in ["credential.json", "credential.signed.json"] {
+            let path = format!("{name}/{file}");
+            assert_schema_ok(&credential_schema, &read_vector(&path), &path);
+        }
+    }
+    // The feed's atoms are signed credentials too (its index is a different
+    // credential type, which these schemas do not describe).
+    let atoms = std::fs::read_to_string(repo().join("test-vectors/v1/feed/atoms.ndjson")).unwrap();
+    assert_eq!(atoms.lines().count(), 3);
+    for (i, line) in atoms.lines().enumerate() {
+        assert_schema_ok(
+            &credential_schema,
+            &serde_json::from_str(line).unwrap(),
+            &format!("feed/atoms.ndjson line {}", i + 1),
+        );
+    }
+}
+
+#[test]
+fn freshly_signed_credentials_match_the_credential_schema() {
+    let (atom_schema, credential_schema) = schemas();
+    let key = Keypair::from_secret_multibase(SECRET).unwrap();
+    let did = key.did().to_string();
+    let replaced =
+        credential::sign_atom(&TrustAtom::new(&did, "urn:isbn:0451450523"), &key, time("2026-11-01T00:00:00Z"))
+            .unwrap();
+    // What `trust sign` emits for a did:key identity, from atoms that use
+    // each field: no timestamp (signing stamps one), sub-second times,
+    // negative and boundary values, URI topics, extra fields and replaces.
+    let atoms = [
+        TrustAtom::new(&did, "https://sushi.example"),
+        TrustAtom::new(&did, "did:web:alice.example")
+            .with_content("rust, code review")
+            .with_value("1".parse().unwrap())
+            .with_timestamp(time("2026-11-02T10:20:30.123456789Z"))
+            .with_extra("via", "meetup")
+            .with_extra("note", ""),
+        TrustAtom::new(&did, "urn:isbn:0451450523")
+            .with_content("https://schema.org/Review")
+            .with_value("-1".parse().unwrap())
+            .with_timestamp(time("2026-11-03T00:00:00Z"))
+            .with_replaces(credential::credential_id(&replaced).unwrap()),
+        TrustAtom::new(&did, "ipfs://bafkreidni6r6c2l23ssdh74k2ld465hr7rxhb2cwr2w6lcerwb62sydine")
+            .with_value("-0.000000001".parse().unwrap()),
+        TrustAtom::new(&did, "mailto:bob@example.com").with_value("0".parse().unwrap()),
+    ];
+    for (i, atom) in atoms.iter().enumerate() {
+        assert_schema_ok(&atom_schema, &serde_json::to_value(atom).unwrap(), &format!("atom {i}"));
+        assert_schema_ok(
+            &credential_schema,
+            &credential::to_credential(atom).unwrap(),
+            &format!("unsigned credential {i}"),
+        );
+        let signed = credential::sign_atom(atom, &key, time("2026-11-04T05:06:07.890Z")).unwrap();
+        assert_eq!(credential::verify_atom(&signed).unwrap().source, did);
+        assert_schema_ok(&credential_schema, &signed, &format!("signed credential {i}"));
+    }
+}
+
+#[test]
+fn invalid_vectors_fail_the_credential_schema() {
+    let (_, credential_schema) = schemas();
+    let reasons: BTreeMap<String, String> = serde_json::from_value(read_vector("invalid/reasons.json")).unwrap();
+    // Every file in the directory, so a new vector cannot be missed.
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(repo().join("test-vectors/v1/invalid")).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        let name = file.strip_suffix(".json").unwrap().to_owned();
+        if name == "reasons" {
+            continue;
+        }
+        let doc = read_vector(&format!("invalid/{file}"));
+        // A schema cannot check signatures: the tampered credential is
+        // well-formed, and only verification rejects it (tested above).
+        assert_eq!(
+            credential_schema.is_valid(&doc),
+            name == "tampered",
+            "invalid/{file} against the credential schema"
+        );
+        names.push(name);
+    }
+    names.sort();
+    assert_eq!(names, reasons.keys().cloned().collect::<Vec<_>>(), "invalid/ and invalid/reasons.json disagree");
 }

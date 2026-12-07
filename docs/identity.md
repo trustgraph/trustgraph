@@ -144,6 +144,14 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
   fetched again.
+- Each DID is looked up at most once per run, and the outcome is
+  remembered until the command exits, even when it can't be cached (an
+  unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
+  from one issuer cost one fetch, and an unreachable issuer one timeout.
+- When the DID that fails to resolve is your own (a key in this trust
+  home signs for it), the error says so: it is most likely not published
+  yet. `trust lens --signed-only` and `trust query --signed-only` skip
+  your own ratings until it is.
 - `--offline` (or `TRUST_OFFLINE=1`) never touches the network and uses the
   cache, however old. `trust follow` and `trust pull` then only read local
   feeds.

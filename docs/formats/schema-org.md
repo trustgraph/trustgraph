@@ -9,8 +9,8 @@ crawlers read, Trust Graph exports them as [schema.org] `Review`s with a
 trust query --source "$(trust key show | jq -r .did)" | trust convert --to schema-org --pretty
 ```
 
-Export only. In code: `trustgraph_core::export::schema_org`,
-`api::to_schema_org`, and `toSchemaOrg` in JavaScript.
+Export only: there is no `--from schema-org`. In code:
+`trustgraph_core::export::schema_org`, `api::to_schema_org`, and `toSchemaOrg` in JavaScript.
 
 ```json
 {

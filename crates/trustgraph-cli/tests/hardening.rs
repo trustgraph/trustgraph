@@ -233,3 +233,133 @@ fn a_legacy_name_of_only_dashes_is_told_how_to_rename_it() {
         .code(2)
         .stderr(predicate::str::contains("may not start with `-`").and(predicate::str::contains("contacts.json")));
 }
+
+/// Writes `following.json` with one entry per feed, as an older `trust`
+/// could have saved them.
+fn write_following(env: &Env, feeds: &[&str]) {
+    let feeds: Vec<_> = feeds.iter().map(|feed| serde_json::json!({ "feed": feed })).collect();
+    let following = serde_json::json!({ "feeds": feeds }).to_string();
+    std::fs::write(env.home.path().join("following.json"), following).unwrap();
+}
+
+fn stdout(output: &std::process::Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+#[test]
+fn pull_and_following_print_no_password_of_an_old_followed_feed_on_stdout() {
+    let env = Env::new();
+    // The second password has a raw `/` in it (see #162).
+    let stored = ["https://user:s3cret@127.0.0.1:9/a/index.json", "https://user:hun/ter2@127.0.0.1:9/b/index.json"];
+    let shown = ["https://***@127.0.0.1:9/a/index.json", "https://***@127.0.0.1:9/b/index.json"];
+    write_following(&env, &stored);
+
+    // See #157: each failed feed's JSON names it without its password.
+    let pulled = env.cmd().arg("pull").write_stdin("").assert().code(1).get_output().clone();
+    let (out, err) = (stdout(&pulled), String::from_utf8(pulled.stderr).unwrap());
+    let reports: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reports.iter().map(|r| r["feed"].as_str().unwrap()).collect::<Vec<_>>(), shown, "{out}");
+    for text in [&out, &err] {
+        assert!(!text.contains("s3cret") && !text.contains("hun") && !text.contains("ter2"), "{text}");
+    }
+
+    let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+    let feeds: Vec<serde_json::Value> = listed.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(feeds.iter().map(|f| f["feed"].as_str().unwrap()).collect::<Vec<_>>(), shown, "{listed}");
+    let table = stdout(env.cmd().args(["following", "--format", "table"]).assert().success().get_output());
+    assert!(table.contains(shown[0]) && table.contains(shown[1]), "{table}");
+    for text in [&listed, &table] {
+        assert!(!text.contains("s3cret") && !text.contains("hun") && !text.contains("ter2"), "{text}");
+    }
+}
+
+#[test]
+fn unfollow_finds_an_old_followed_feed_without_its_password() {
+    let env = Env::new();
+    let unfollow = |feed: &str| {
+        let out = stdout(env.cmd().args(["unfollow", feed]).assert().success().get_output());
+        assert!(!out.contains("s3cret"), "{out}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()
+    };
+    let remaining = || {
+        let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+        listed
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["feed"].clone())
+            .collect::<Vec<_>>()
+    };
+    let (secret, other) = ("https://user:s3cret@127.0.0.1:9/a/index.json", "https://127.0.0.1:9/b/index.json");
+
+    // See #163: by the URL without its password, as typed or resolved...
+    write_following(&env, &[secret, other]);
+    assert_eq!(unfollow("https://127.0.0.1:9/a")["feed"], "https://127.0.0.1:9/a/index.json");
+    assert_eq!(remaining(), [other]);
+    // ...or as `trust following` shows it.
+    write_following(&env, &[secret, other]);
+    assert_eq!(unfollow("https://***@127.0.0.1:9/a/index.json")["following"], false);
+    assert_eq!(remaining(), [other]);
+
+    // Two feeds that differ only in their password: refused, nothing removed.
+    let both = [secret, "https://bob:hunter2@127.0.0.1:9/a/index.json"];
+    write_following(&env, &both);
+    let err = env.stderr(&["unfollow", "https://127.0.0.1:9/a"]);
+    assert!(err.contains("matches 2 followed feeds"), "{err}");
+    assert!(!err.contains("s3cret") && !err.contains("hunter2"), "{err}");
+    assert_eq!(remaining().len(), 2);
+    // Given in full, just that one goes.
+    unfollow(secret);
+    assert_eq!(remaining(), ["https://***@127.0.0.1:9/a/index.json"]);
+    // A plain feed and the same one with a password: the plain one goes first.
+    write_following(&env, &[secret, "https://127.0.0.1:9/a/index.json"]);
+    unfollow("https://127.0.0.1:9/a");
+    assert_eq!(remaining(), ["https://***@127.0.0.1:9/a/index.json"]);
+}
+
+#[test]
+fn unfollow_by_a_path_that_only_looks_like_it_has_a_password() {
+    // A local feed's path is matched as given, not with a `…:…@` stripped
+    // as if it were a user name and password (every Windows path has a `:`).
+    // Windows allows no `:` in a file name: there, the drive's `:` comes
+    // before the `@` (`C:\…\x@z`).
+    let env = Env::new();
+    let dir = tempfile::tempdir().unwrap();
+    let feed = dir.path().join(if cfg!(windows) { "x@z" } else { "x:y@z" });
+    std::fs::create_dir(&feed).unwrap();
+    let feed = feed.to_str().unwrap();
+    env.cmd().args(["follow", "--no-pull", feed]).assert().success();
+    let out = stdout(env.cmd().args(["unfollow", feed]).assert().success().get_output());
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["following"], false, "{out}");
+    let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+    assert!(listed.is_empty(), "{listed}");
+}
+
+#[test]
+fn unfollow_by_a_missing_path_shaped_like_a_password_removes_nothing() {
+    // A path is never stripped of a `…:…@` as if it were a user name and
+    // password: the missing `…/me:x@example.com` (or, on Windows,
+    // `C:\…\me@example.com`) is not example.com.
+    let env = Env::new();
+    let feeds = ["https://example.com/.well-known/trust/index.json", "file:///old/feeds/me:x@example.com/index.json"];
+    for missing in ["/old/feeds/me:x@example.com", r"C:\old\feeds\me@example.com"] {
+        write_following(&env, &feeds);
+        let err = env.stderr(&["unfollow", missing]);
+        assert!(err.contains("not following"), "{missing}: {err}");
+        let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+        let listed: Vec<_> = listed.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).collect();
+        assert_eq!(listed.iter().map(|f| f["feed"].as_str().unwrap()).collect::<Vec<_>>(), feeds, "{missing}");
+    }
+}
+
+#[test]
+fn a_password_with_a_raw_at_then_a_raw_slash_is_hidden_in_errors() {
+    let env = Env::new();
+    for args in [
+        &["follow", "--no-pull", "https://user:p@ss/word@127.0.0.1:9/feed"][..],
+        &["pull", "https://user:p@ss/word@127.0.0.1:9/feed"],
+        &["unfollow", "https://user:p@ss/word@127.0.0.1:9/feed"],
+    ] {
+        let err = env.stderr(args);
+        assert!(!err.contains("ss/word") && !err.contains("user:"), "{args:?}: {err}");
+        assert!(err.contains("***@127.0.0.1:9/feed"), "{args:?}: {err}");
+    }
+}

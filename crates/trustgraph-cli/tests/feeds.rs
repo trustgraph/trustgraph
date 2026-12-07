@@ -36,7 +36,9 @@ impl User {
 
     fn cmd(&self) -> Command {
         let mut cmd = Command::cargo_bin("trust").unwrap();
-        cmd.env("TRUST_HOME", self.home.path()).env_remove("TRUST_KEY");
+        // Tests that want offline say `--offline`; an ambient TRUST_OFFLINE
+        // would stop every fetch before it reached the test server.
+        cmd.env("TRUST_HOME", self.home.path()).env_remove("TRUST_KEY").env_remove("TRUST_OFFLINE");
         // Talk to the local test server directly, never through a proxy.
         for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
             cmd.env_remove(var);
