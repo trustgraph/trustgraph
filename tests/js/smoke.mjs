@@ -329,6 +329,18 @@ for (const length of [2 ** 32 - 1, 10_000_001]) {
 assert.equal(elementReads, 0);
 assert.equal(tg.toIjvCsv(longArray(2)), "i,j,v\nurn:a,urn:b,0.5\n");
 assert.equal(elementReads, 2);
+// The cap is inclusive: an array of exactly 10,000,000 items passes the
+// length check and its elements are read (#199). The first read throws, so
+// the case runs in bounded time.
+const atCap = new Proxy([], {
+  get(target, key) {
+    if (key === "length") return 10_000_000;
+    if (typeof key === "string" && /^\d+$/.test(key)) throw new Error("element read");
+    return Reflect.get(target, key);
+  },
+});
+assert.throws(() => tg.toIjvCsv(atCap), /^Error: items: cannot read \/0$/);
+assert.throws(() => tg.atomId({ ...plainAtom, extra: { k: atCap } }), /^Error: atom: cannot read \/extra\/k\/0$/);
 // A safe integer reads as an integer in both builds, whatever its size; a
 // larger one as a float (#123). The canonical bytes and IDs are the same as
 // for the BigInt.
