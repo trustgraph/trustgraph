@@ -278,7 +278,8 @@ fn lines<W: Write, T: serde::Serialize>(out: &mut Output<W>, values: &[T]) -> Re
 }
 
 /// All or nothing: every item is read and verified before the first one is
-/// written, so a bad item (named by its number) leaves the store unchanged.
+/// written, so a bad item (named by its number) leaves the store unchanged,
+/// and the items are written as one batch, so a failed write stores none.
 fn add<W: Write>(home: &Home, resolver: &Resolver, args: &InputArgs, out: &mut Output<W>) -> Result<Outcome> {
     let mut records = Vec::new();
     for (n, json) in read_items(args)? {
@@ -286,10 +287,9 @@ fn add<W: Write>(home: &Home, resolver: &Resolver, args: &InputArgs, out: &mut O
         let credential_id = record.credential_id().with_context(|| format!("item {n}"))?;
         records.push((record, credential_id));
     }
-    let mut store = home.open_store()?;
-    for (record, credential_id) in records {
-        let id = record.id;
-        let added = store.add(record)?;
+    let ids: Vec<_> = records.iter().map(|(record, credential_id)| (record.id, *credential_id)).collect();
+    let added = home.open_store()?.add_all(records.into_iter().map(|(record, _)| record).collect())?;
+    for ((id, credential_id), added) in ids.into_iter().zip(added) {
         match credential_id {
             Some(credential_id) => {
                 out.json(&json!({ "id": id, "added": added, "signed": true, "credentialId": credential_id }))?;
@@ -853,12 +853,8 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
         bail!("feed was updated {}, before the copy already pulled ({last})", verified.index.updated);
     }
     let count = verified.records.len();
-    let mut added = 0;
-    for record in verified.records {
-        if store.add(record)? {
-            added += 1;
-        }
-    }
+    // All or none: the whole feed goes in as one batch.
+    let added = store.add_all(verified.records)?.into_iter().filter(|added| *added).count();
     entry.owner = Some(owner);
     entry.updated = Some(verified.index.updated);
     entry.digest = Some(verified.index.atoms_digest.to_string());

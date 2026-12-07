@@ -160,7 +160,8 @@ or concatenated JSON (or `vc+jwt` tokens, one per line). Add `--pretty` to any c
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
-so an atom is stored once. If a crashed run leaves that file behind, `trust
+so an atom is stored once. A run's new atoms go in as one append: if the
+write fails (a full disk), none of them stay stored. If a crashed run leaves that file behind, `trust
 add` says so after 10 seconds; delete it when no other `trust` is running.
 
 **Output formats.** Output is JSON (one object per line) unless you ask for
