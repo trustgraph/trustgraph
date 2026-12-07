@@ -29,7 +29,9 @@
 //
 // A string over 16 MiB (16,777,216 UTF-8 bytes) throws, as an argument
 // ("verifyVcJwt: jwt: string longer than 16777216 bytes") or anywhere in a
-// JSON argument ("atom: string longer than 16777216 bytes at /content"). The
+// JSON argument ("atom: string longer than 16777216 bytes at /content"), an
+// object key included: its error names the object that holds it ("atom:
+// string longer than 16777216 bytes at /x (an object key)"). The
 // string has already been copied in by then (into wasm memory, in the
 // WebAssembly package), so the cap bounds the work, not that copy.
 //

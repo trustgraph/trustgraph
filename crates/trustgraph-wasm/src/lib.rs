@@ -90,6 +90,14 @@ fn string_too_long(path: &str) -> InputError {
     (api::INPUT_TOO_LARGE_CODE, message)
 }
 
+/// An object key longer than [`api::MAX_STRING_BYTES`]: `path` is the JSON
+/// Pointer of the object that holds it. The key itself stays out of the
+/// message, which would otherwise carry the over-cap string.
+fn key_too_long(path: &str) -> InputError {
+    let (code, message) = string_too_long(path);
+    (code, format!("{message} (an object key)"))
+}
+
 /// A `TypeError` carrying the `code` the native addon gives the same mistake.
 fn type_error(message: &str, code: &str) -> JsValue {
     let error = js_sys::TypeError::new(message);
@@ -207,6 +215,9 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
         let mut map = serde_json::Map::new();
         for key in try_keys(object).map_err(|_| unreadable(path))?.iter() {
             let key = key.as_string().unwrap_or_default();
+            if key.len() > api::MAX_STRING_BYTES {
+                return Err(key_too_long(path));
+            }
             let len = path.len();
             path.push('/');
             path.push_str(&key.replace('~', "~0").replace('/', "~1"));
