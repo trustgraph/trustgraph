@@ -8,11 +8,12 @@ a local check mirrors a CI step.
 | suite | command | tree | CI check |
 | :--- | :--- | :--- | :--- |
 | format | `cargo fmt --all --check` | all Rust | `lint` |
-| lint | `cargo clippy --workspace --all-targets --locked` | all Rust | `lint` |
+| lint | `cargo clippy --workspace --all-targets --locked` (also on Rust 1.85: `cargo +1.85 clippy ...`) | all Rust | `lint`, `msrv` |
 | core alone | `cargo clippy -p trustgraph-core --all-targets --locked` | `crates/trustgraph-core` | `lint` |
 | rustdoc | `cargo doc --workspace --no-deps --locked` | all Rust | `lint` |
 | core purity | `scripts/check-core-purity.sh` | `crates/trustgraph-core` | `lint` |
 | shell | `shellcheck install.sh scripts/*.sh` | `install.sh`, `scripts/` | `lint` |
+| CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
@@ -20,14 +21,16 @@ a local check mirrors a CI step.
 | WebAssembly | `scripts/build-wasm-package.sh`, then `node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs` | `crates/trustgraph-wasm`, `tests/js/` | `wasm` |
 | JS interop | `node tests/js/interop.mjs <build>` | `tests/js/interop.mjs` | `wasm`, `node-<os>` |
 | types | `pnpm run typecheck` | `bindings/`, `tests/js/types.ts` | `wasm` |
-| wasm package types | `pnpm run typecheck:wasm` (after the WebAssembly build): links the built package into `tests/js/node_modules` and resolves it through its `exports` map, as a bundler (`init`, `initSync` and the shared API) and as Node `nodenext` and `node16` (`require` and `import`: the shared API, no `initSync`; `node16` catches CommonJS types read as ESM, TS1479) | `bindings/trustgraph-wasm.d.ts`, the `types` conditions of `crates/trustgraph-wasm/package.json`'s `exports`, `tests/js/types-wasm*`, `tests/js/link-wasm-package.mjs` | `wasm` |
+| wasm package types | `pnpm run typecheck:wasm` (after the WebAssembly build): links the built package into `tests/js/node_modules` and resolves it through its `exports` map, as a bundler (`init`, `initSync` and the shared API) and as Node `nodenext` and `node16` (`require` and `import`: the shared API, no `initSync`; `node16` catches CommonJS types read as ESM, TS1479, and also loads the web type entry `trustgraph-wasm.d.ts` by relative path, so an extensionless relative import in it fails, TS2834) | `bindings/trustgraph-wasm.d.ts`, the `types` conditions of `crates/trustgraph-wasm/package.json`'s `exports`, `tests/js/types-wasm*`, `tests/js/link-wasm-package.mjs` | `wasm` |
 | export parity | `node tests/js/exports.mjs <build>…` (after a build): each build's exports match `bindings/trustgraph.d.ts`, and `tests/js/types.ts` calls every function | `bindings/trustgraph.d.ts`, `tests/js/types.ts`, the bindings' exports | `wasm` (both builds), `node-<os>` |
 | native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
 | native package | `node tests/js/pack.mjs` (after the native addon build): `npm pack`, install the tarball in a scratch project, check its files and that its exports match `bindings/trustgraph.d.ts`, run the smoke test | `crates/trustgraph-node/package.json`, `crates/trustgraph-node/index.js`, `tests/js/pack.mjs` | `npm` (`Native …` jobs on macOS and Windows) |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 
-The JS suites need Node (`.nvmrc`, latest LTS) and pnpm (`packageManager` in
+The JS suites need Node 22 or newer (`docs/DEVELOPMENT.md`, "Node versions":
+mise runs the floor from `.tool-versions`, CI also runs the latest LTS from
+`.nvmrc`) and pnpm (`packageManager` in
 `package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
 target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
 When a version manager provides pnpm, a shell that has not activated it

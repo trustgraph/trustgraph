@@ -427,7 +427,7 @@ cargo test --workspace --locked           # unit, property, end-to-end and doc t
 scripts/check-core-purity.sh              # the core must stay free of I/O
 
 # JavaScript / TypeScript (pnpm workspace, from the repo root)
-# Node: the version in .nvmrc (latest LTS), with any version manager
+# Node 22 or newer (docs/DEVELOPMENT.md, "Node versions"): mise reads .tool-versions (the floor), nvm reads .nvmrc (latest LTS)
 pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node   # native addon
 scripts/build-wasm-package.sh             # WebAssembly package → target/npm/trustgraph-wasm
 node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs

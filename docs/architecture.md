@@ -148,6 +148,21 @@ WebAssembly build, a `TypeError` naming the function and argument), and
 `keypairFromSeed` takes only a `Uint8Array` (`code: "InvalidArg"`
 otherwise).
 
+A string over 16 MiB (16,777,216 UTF-8 bytes, `api::MAX_STRING_BYTES`) throws
+`<function>: <argument>: string longer than 16777216 bytes` as an argument,
+or `<argument>: string longer than 16777216 bytes at <pointer>` inside a JSON
+argument (an atom's `content`, say). Both builds check each string as they
+read it, after it has been copied in (into wasm memory, in the WebAssembly
+build), so the cap bounds the work done on it, not that copy.
+
+Every error either package throws has a stable `code`, the same in both for
+the same input, beside the same message. For an error from the core it is
+the variant's name (`trustgraph_core::Error::code`: `InvalidAtom`,
+`InvalidKey`, `Json`, …); the binding's own input checks use `InvalidInput`
+(not JSON, too deep, cyclic, unreadable, missing) and `InputTooLarge` (the
+array and string caps). `ErrorCode` in
+[`bindings/trustgraph.d.ts`](../bindings/trustgraph.d.ts) lists them all.
+
 ## Where each build fits
 
 | Need | Use | Why |
@@ -170,6 +185,8 @@ otherwise).
   binding.
 - For speed, verify credentials once when they are written, store the atoms,
   and pass plain atoms to `lens` in queries.
+- In a browser, run large `lens` jobs in a Web Worker: the call is
+  synchronous, and 20,000 items took about 1.8 s on the main thread (#77).
 
 ## Measured performance
 
@@ -196,12 +213,15 @@ CI fails if the wasm grows past 1 MiB.
 
 ## Node versions
 
-- **Development and CI** use the latest Node LTS: `.nvmrc` says `lts/*`
-  (Node 24 today), so CI moves to the next LTS automatically when it is
-  promoted. The root `package.json` asks for Node 24 or newer.
-- **The published packages** support Node 22 and newer, the oldest release
-  line still maintained, so they work in every Convex Node runtime still
-  receiving updates. CI runs the smoke test on Node 22 to keep that promise.
+The policy is in `docs/DEVELOPMENT.md`, "Node versions". In short:
+
+- **The floor is Node 22**, the oldest release line still maintained, so the
+  packages work in every Convex Node runtime still receiving updates. The
+  `engines` fields of the root and both packages say `>= 22`, and
+  `.tool-versions` pins 22 for mise.
+- **CI** runs the suites on the latest LTS (`.nvmrc` says `lts/*`, so CI
+  moves to the next LTS when it is promoted) and the smoke tests on the
+  floor, on every OS the native addon is tested on.
 
 ## Building
 
@@ -215,7 +235,7 @@ pnpm install
 # WebAssembly package → target/npm/trustgraph-wasm (web/ + node/ builds)
 rustup target add wasm32-unknown-unknown
 # Without wasm-bindgen, the build script stops and prints this line with the version.
-cargo install wasm-bindgen-cli --version <wasm-bindgen version in Cargo.lock>
+cargo install wasm-bindgen-cli --version "$(scripts/wasm-bindgen-version.sh)"
 scripts/build-wasm-package.sh
 
 # Native package for this machine → crates/trustgraph-node
