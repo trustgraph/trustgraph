@@ -13,9 +13,10 @@ It denies a Bash command that would delete, by `rm`, `rmdir`, `unlink`, or `find
 - a glob that matches one of those (`/tmp/*`, `/tmp/claude-*/*`).
 A path below a session directory (`.../<session>/scratchpad/foo`) is allowed, and so is every other command.
 
-It reads each part of a command list (`;`, `&&`, `||`, `|`, newlines), skips shell keywords (`if`, `then`, `do`,
-`!`, `{`, ...) and wrappers (`sudo`, `command`, `env`, `xargs`, ...), follows `cd`, and reads the script of
-`bash -c` / `sh -c` / `eval`. It reads the uid written as `$UID`, `$EUID` or `$(id -u)`, and `${TMPDIR:-/tmp}`.
+It reads each part of a command list (`;`, `&&`, `||`, `|`, newlines, with `\\` line continuations and `#`
+comments), skips shell keywords (`if`, `then`, `do`, `!`, `{`, ...) and wrappers (`sudo`, `command`, `env`,
+`xargs`, ...), follows `cd`, and reads the script of `bash -c` / `sh -c` / `eval`. It reads the uid written as
+`$UID`, `$EUID` or `$(id -u)`, and `${TMPDIR:-/tmp}`.
 Best effort: exotic shell syntax (such as a path held in a variable) can get past it. It fails open: on any error
 it prints nothing and exits 0.
 A denial is the PreToolUse JSON `permissionDecision: "deny"` on stdout, with exit 0.
@@ -60,6 +61,8 @@ GLOB_CHARS = re.compile(r"[*?\[]")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 UID_DIR = re.compile(r"^claude-\d+$")
+# An odd run of backslashes before a newline: the last one escapes it (a line continuation).
+CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
 MAX_DEPTH = 4  # nested `bash -c` levels read
 
 
@@ -181,6 +184,11 @@ def drop_heredocs(command: str) -> str:
 
 def tokens(command: str) -> list[str]:
     command = UID_FORMS.sub(lambda _: uid(), drop_heredocs(command)).replace("`", " ; ")
+    # The shell joins a line ending in an unescaped `\` to the next. shlex would split them.
+    command = CONTINUATION.sub(r"\1", command)
+    # shlex reads a `# comment` through its newline, which would join the next line to this one: a `;` after
+    # each newline still ends the command.
+    command = command.replace("\n", "\n;")
     lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True

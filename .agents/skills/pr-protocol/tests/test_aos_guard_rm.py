@@ -112,6 +112,17 @@ DENIED = [
     "for d in a b; do rm -rf /tmp/claude-501; done",
     "if ! sudo rm -rf /tmp; then :; fi",
     "if [ -d \"/tmp/claude-$(id -u)\" ]; then rm -rf \"/tmp/claude-$(id -u)\"; fi",
+    # a `# comment` ends at its newline; the next line is a command
+    "cd /tmp  # go to tmp\nrm -rf claude-501",
+    "echo cleaning # step 1\nrm -rf /tmp/claude-501",
+    # a `\` line continuation joins two lines into one command
+    "rm -rf \\\n  /tmp/claude-501",
+    "rm -rf /tmp/foo \\\n  /tmp/claude-501",
+    "find /tmp/claude-501 \\\n  -name '*.output' -delete",
+    "rm -rf /tmp/claude-\\\n501",
+    "echo foo\\\\\nrm -rf /tmp/claude-501",  # `\\` is a literal backslash: the newline still ends the line
+    # a wrapper's value
+    "timeout 10 rm -rf /tmp/claude-501",
 ]
 
 
@@ -160,6 +171,11 @@ ALLOWED = [
     "while read -r f; do rm -f \"$f\"; done < list.txt",
     "{ echo /tmp/claude-501; }",
     "if [ -d /tmp/claude-501 ]; then echo yes; fi",
+    # comments and line continuations
+    "ls /tmp/claude-501  # then rm -rf /tmp/claude-501\necho ok",
+    f"rm -rf \\\n  {SESSION}/scratchpad/foo",
+    # a redirection's fd number is not an operand (`2` from this cwd would be a session directory)
+    f"cd /tmp/claude-501 && rm -rf {SESSION_ID}/scratchpad/foo 2>/dev/null",
 ]
 
 
