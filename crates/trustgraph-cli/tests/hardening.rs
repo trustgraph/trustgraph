@@ -242,3 +242,19 @@ fn unfollow_finds_an_old_followed_feed_without_its_password() {
     unfollow("https://127.0.0.1:9/a");
     assert_eq!(remaining(), ["https://***@127.0.0.1:9/a/index.json"]);
 }
+
+#[test]
+fn unfollow_by_a_path_that_only_looks_like_it_has_a_password() {
+    // A local feed's path is matched as given, not with a `…:…@` stripped
+    // as if it were a user name and password (every Windows path has a `:`).
+    let env = Env::new();
+    let dir = tempfile::tempdir().unwrap();
+    let feed = dir.path().join("x:y@z");
+    std::fs::create_dir(&feed).unwrap();
+    let feed = feed.to_str().unwrap();
+    env.cmd().args(["follow", "--no-pull", feed]).assert().success();
+    let out = stdout(env.cmd().args(["unfollow", feed]).assert().success().get_output());
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["following"], false, "{out}");
+    let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+    assert!(listed.is_empty(), "{listed}");
+}

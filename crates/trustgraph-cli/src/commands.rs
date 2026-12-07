@@ -756,7 +756,8 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     // one (`trust following` shows it as `https://***@host/…`) by the same
     // URL without it, so long as only one feed matches.
     let bare = feeds::strip_userinfo(feed);
-    let resolved = Location::parse(&bare).map(|l| l.name()).ok();
+    // A local path can hold a `:` and an `@` too, so resolve it as typed first.
+    let resolved = Location::parse(feed).or_else(|_| Location::parse(&bare)).map(|l| l.name()).ok();
     let is = |stored: &str| stored == feed || stored == bare || Some(stored) == resolved.as_deref();
     let before = following.feeds.len();
     if !following.feeds.iter().any(|f| is(&f.feed)) {
