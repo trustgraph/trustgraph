@@ -403,15 +403,7 @@ fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a 
             Some(problem) => eprintln!("warning: ignored the replaces of stored atom {}: {problem}", record.id),
         }
     }
-    let supersession = Supersession::new(replacing);
-    let mut current = Vec::with_capacity(records.len());
-    for &record in records {
-        match record.credential_id()? {
-            Some(id) if supersession.is_replaced(&record.atom, id) => {}
-            _ => current.push(record),
-        }
-    }
-    Ok(current)
+    Ok(Supersession::new(replacing).filter(records)?)
 }
 
 fn query<W: Write>(home: &Home, offline: bool, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {

@@ -108,14 +108,24 @@ impl Supersession {
     ///
     /// Fails only if a credential cannot be serialized.
     pub fn current<'a>(records: &[&'a Record]) -> Result<Vec<&'a Record>> {
-        let supersession = Self::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom));
-        if supersession.is_empty() {
+        Self::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom)).filter(records)
+    }
+
+    /// The records this supersession has not replaced, in their original
+    /// order. When nothing is replaced, they come back as they are, with no
+    /// credential ID computed.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if a credential cannot be serialized.
+    pub fn filter<'a>(&self, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
+        if self.is_empty() {
             return Ok(records.to_vec());
         }
         let mut current = Vec::with_capacity(records.len());
         for &record in records {
             match record.credential_id()? {
-                Some(id) if supersession.is_replaced(&record.atom, id) => {}
+                Some(id) if self.is_replaced(&record.atom, id) => {}
                 _ => current.push(record),
             }
         }
@@ -226,6 +236,26 @@ mod tests {
         let current = Supersession::current(&all).unwrap();
         assert_eq!(current, [&fixed, &other, &hostile, &unsigned_claim]);
         assert_eq!(Supersession::current(&[&other, &unsigned]).unwrap(), [&other, &unsigned]);
+    }
+
+    #[test]
+    fn filter_keeps_the_records_a_supersession_has_not_replaced() {
+        let alice = Keypair::from_seed(&[1; 32]);
+        let sign = |atom: TrustAtom| {
+            Record::from_json(credential::sign_atom(&atom, &alice, Timestamp::UNIX_EPOCH).unwrap()).unwrap()
+        };
+        let typo = sign(atom(alice.did().as_str(), "https://sushi.exmaple", "sushi"));
+        let fixed = sign(
+            atom(alice.did().as_str(), "https://sushi.example", "sushi")
+                .with_replaces(typo.credential_id().unwrap().unwrap()),
+        );
+        let unsigned = record(alice.did().as_str(), "https://x.example", "x");
+        let all = [&unsigned, &typo, &fixed];
+        // Built from a subset of the records: only `fixed` may replace.
+        assert_eq!(Supersession::new([&fixed.atom]).filter(&all).unwrap(), [&unsigned, &fixed]);
+        // Nothing replaced: the records as they are, in order.
+        assert_eq!(Supersession::default().filter(&all).unwrap(), all);
+        assert_eq!(Supersession::new([&typo.atom, &unsigned.atom]).filter(&all).unwrap(), all);
     }
 
     #[test]
