@@ -1,6 +1,6 @@
 //! What each subcommand does.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -319,35 +319,29 @@ fn record(resolver: &Resolver, json: Json) -> Result<Record> {
 /// Checks stored credentials again. The store is a plain file, so a stored
 /// credential is verified again rather than trusted.
 ///
-/// Each `did:web` or `did:webvh` issuer is resolved at most once per run
-/// before its records are checked: a failure is remembered, so an
-/// unreachable issuer costs one lookup, not one per record.
+/// A `did:web` or `did:webvh` issuer is resolved before its records are
+/// checked, and the resolver remembers each lookup for the run (see
+/// [`Resolver::resolve`]): an unreachable issuer costs one lookup, not one
+/// per record.
 struct StoredCheck {
     resolver: Resolver,
-    /// Issuer → why it does not resolve (`None`: it resolves).
-    issuers: HashMap<String, Option<String>>,
 }
 
 impl StoredCheck {
     /// With `offline`, a `did:web` or `did:webvh` issuer verifies only from
     /// the DID cache, and nothing is fetched.
     fn new(home: &Home, offline: bool) -> Result<Self> {
-        Ok(Self { resolver: Resolver::new(home, offline)?, issuers: HashMap::new() })
+        Ok(Self { resolver: Resolver::new(home, offline)? })
     }
 
     /// Why `stored` is not a signed record whose credential verifies and
     /// holds the stored atom, or `None` if it is one.
-    fn problem(&mut self, stored: &Record) -> Option<String> {
+    fn problem(&self, stored: &Record) -> Option<String> {
         let Some(credential) = &stored.credential else { return Some("it is not signed".to_owned()) };
         let issuer = credential::from_credential(credential).ok().map(|atom| atom.source);
         if let Some(issuer) = issuer.filter(|i| !i.starts_with("did:key:")) {
-            let resolver = &self.resolver;
-            let failure = self
-                .issuers
-                .entry(issuer)
-                .or_insert_with_key(|issuer| resolver.resolve(issuer).err().map(|err| format!("{err:#}")));
-            if let Some(failure) = failure {
-                return Some(format!("its issuer does not resolve: {failure}"));
+            if let Err(err) = self.resolver.resolve(&issuer) {
+                return Some(format!("its issuer does not resolve: {err:#}"));
             }
         }
         mismatch(stored, record(&self.resolver, credential.clone()))
@@ -378,7 +372,7 @@ fn checked<'a>(
     if !q.signed_only {
         return Ok(records.collect());
     }
-    let mut check = StoredCheck::new(home, offline)?;
+    let check = StoredCheck::new(home, offline)?;
     Ok(records
         .filter(|stored| {
             if !stored.is_signed() {
@@ -401,7 +395,7 @@ fn checked<'a>(
 /// otherwise it is ignored with a warning on stderr. Never fetches: a
 /// `did:web` or `did:webvh` issuer verifies only from the DID cache.
 fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
-    let mut check = StoredCheck::new(home, true)?;
+    let check = StoredCheck::new(home, true)?;
     let mut replacing = Vec::new();
     for record in records.iter().filter(|r| r.is_signed() && r.atom.replaces.is_some()) {
         match check.problem(record) {

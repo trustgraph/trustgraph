@@ -11,7 +11,8 @@ trust query | trust convert --to caip-261           # one credential per source 
 trust convert --from caip-261 their.ndjson | trust add
 ```
 
-In code: `trustgraph_core::export::caip261`, `api::{to_peer_trust,
+Both directions: `--to caip-261` and `--from caip-261`. In code:
+`trustgraph_core::export::caip261`, `api::{to_peer_trust,
 from_peer_trust}`, and `toPeerTrust` / `fromPeerTrust` in JavaScript.
 
 ## Export

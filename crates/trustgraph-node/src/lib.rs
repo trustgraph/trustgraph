@@ -115,6 +115,9 @@ fn to_json<'env>(
             Value::Array(items)
         }
         ValueType::Object => {
+            if let Some(what) = not_json_object(value).map_err(napi)? {
+                return Err(not_json(what, path));
+            }
             enter(value, parents)?;
             let object = Object::from_unknown(value).map_err(napi)?;
             let mut map = serde_json::Map::new();
@@ -131,6 +134,20 @@ fn to_json<'env>(
         }
         _ => return Err(not_json("a symbol", path)),
     })
+}
+
+/// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125):
+/// `value instanceof` each global constructor, as the WebAssembly package
+/// checks it.
+fn not_json_object(value: Unknown<'_>) -> Result<Option<&'static str>> {
+    let env = Env::from_raw(value.value().env);
+    let global = env.get_global()?;
+    for (constructor, what) in [("Date", "a Date"), ("Map", "a Map"), ("Set", "a Set")] {
+        if value.instanceof(global.get_named_property::<Unknown<'_>>(constructor)?)? {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
 }
 
 /// A `BigInt` as a JSON integer, when it fits `i64` or `u64` (as the
