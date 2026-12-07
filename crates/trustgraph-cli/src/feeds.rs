@@ -204,8 +204,8 @@ pub fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
 /// shows as `https://***@host/`, not `https://***@ss/word@host/`. An `@` in
 /// the path hides the host too (`https://u:pw@host/@alice` → `https://***@alice`):
 /// that `pw@host/` could be the password, so this is the safe side.
-/// A feed an older `trust` stored with a password is never pulled (its URL
-/// is refused), so hiding all of it costs no pull.
+/// A feed an older `trust` stored with a password that `userinfo` catches
+/// is never pulled (its URL is refused), so hiding all of it costs no pull.
 pub fn redact_userinfo_in_message(input: &str) -> std::borrow::Cow<'_, str> {
     match (userinfo(input), input.rfind('@')) {
         (Some((start, _)), Some(last)) => format!("{}***{}", &input[..start], &input[last..]).into(),
