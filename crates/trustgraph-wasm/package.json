@@ -17,11 +17,14 @@
     "wasm"
   ],
   "type": "module",
-  "types": "./trustgraph.d.ts",
+  "types": "./trustgraph-wasm.d.ts",
   "exports": {
     ".": {
-      "types": "./trustgraph.d.ts",
-      "node": "./node/trustgraph_wasm.cjs",
+      "node": {
+        "types": "./trustgraph.d.ts",
+        "default": "./node/trustgraph_wasm.cjs"
+      },
+      "types": "./trustgraph-wasm.d.ts",
       "default": "./web/trustgraph_wasm.js"
     },
     "./trustgraph_wasm_bg.wasm": "./web/trustgraph_wasm_bg.wasm"
@@ -29,7 +32,8 @@
   "files": [
     "web/",
     "node/",
-    "trustgraph.d.ts"
+    "trustgraph.d.ts",
+    "trustgraph-wasm.d.ts"
   ],
   "sideEffects": false,
   "engines": {

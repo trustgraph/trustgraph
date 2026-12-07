@@ -20,6 +20,8 @@ on:
       - scripts/build-wasm-package.sh
       - scripts/wasm-bindgen-version.sh
       - crates/trustgraph-node/package.json
+      - crates/trustgraph-node/index.js
+      - tests/js/pack.mjs
       - crates/trustgraph-wasm/package.json
   workflow_dispatch:
 
@@ -107,21 +109,27 @@ jobs:
       - name: Build
         working-directory: crates/trustgraph-node
         shell: bash
-        run: pnpm exec napi build --platform --release --target ${{ matrix.target }} ${{ matrix.flags }}
+        run: pnpm exec napi build --platform --release --js binding.js --target ${{ matrix.target }} ${{ matrix.flags }}
       - name: Smoke test
         if: matrix.test
         run: node tests/js/smoke.mjs crates/trustgraph-node/index.js
+      # The contributor recipe (crates/trustgraph-node/README.md): npm pack,
+      # install the tarball in a scratch project, require it there.
+      - name: Pack, install and require the package
+        if: matrix.test
+        run: node tests/js/pack.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bindings-${{ matrix.target }}
           path: crates/trustgraph-node/*.node
           if-no-files-found: error
-      # The loader is the same for every target; keep one copy.
+      # napi-rs's loader is the same for every target; keep one copy. The
+      # entry point, index.js, is tracked.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         with:
           name: bindings-loader
-          path: crates/trustgraph-node/index.js
+          path: crates/trustgraph-node/binding.js
           if-no-files-found: error
 
   native-test-linux:
@@ -177,10 +185,13 @@ jobs:
         working-directory: crates/trustgraph-node
         run: |
           pnpm pkg set version="$VERSION"
-          mv artifacts/index.js .
+          mv artifacts/binding.js .
           cp ../../bindings/trustgraph.d.ts ../../LICENSE .
           pnpm exec napi create-npm-dirs
           pnpm exec napi artifacts --output-dir artifacts
+          # napi artifacts also writes every binary into the package root; the
+          # root package ships none (the platform packages carry them).
+          rm -f ./*.node
           # The root package depends on every platform package; npm installs
           # only the one whose os/cpu/libc match.
           node -e '
@@ -196,6 +207,9 @@ jobs:
             }
             fs.writeFileSync("package.json", JSON.stringify(root, null, 2) + "\n");
           '
+          # The root package ships no .node of its own ("files" has *.node
+          # for a local pack); the platform packages carry them.
+          if ls ./*.node 2>/dev/null; then echo "::error::a .node in the root package"; exit 1; fi
           ls -lR npm
           cat package.json
       - name: npm token (optional; trusted publishing needs none)
