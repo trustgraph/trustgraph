@@ -8,8 +8,10 @@
 # plain or quoted ('...' or "..."), and only a ` # comment` after it. Any
 # other line with a `uses` key (`- {uses: x}`, `"uses": x`, `uses :`, a value
 # on the next line, a plain value that does not start with a letter, digit,
-# `.` or `/`: an anchor, alias, block scalar or expression) fails, so no
-# spelling hides a tag.
+# `.` or `/`: an anchor, alias, block scalar or expression) fails. A key
+# that never spells `uses` on its line (an explicit `? uses` key, an escaped
+# `"\x75ses"`, an alias key) is not seen. Any 40-hex ref passes: text alone
+# cannot tell a SHA from a branch named with 40 hex digits.
 # Whole-line comments are skipped. A CRLF line end reads as LF.
 #
 #   usage: scripts/check-action-pins.sh [<workflow>...]

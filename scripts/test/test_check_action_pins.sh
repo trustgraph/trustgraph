@@ -109,6 +109,23 @@ if [ "$(id -u)" != 0 ]; then
   run "unreadable workflow" 2 "cannot read $WF"
   chmod 644 "$WF"
 fi
+mkdir "$work/dir.yml"
+WF=$work/dir.yml run "a directory" 2 "cannot read $work/dir.yml"
+
+# A CRLF line end with no comment after the value still reads as pinned.
+line "CRLF line end, no comment" 0 "all 2 uses: lines" "      - uses: actions/setup-node@$SHA\r"
+# Only `./` is local: another leading `.` is checked.
+line "a dot that is not ./" 1 "\`.github/actions/x@v1\` is not pinned" "      - uses: .github/actions/x@v1"
+
+# With no arguments: .yaml files are read too, and no workflow files exit 2.
+repo=$work/repo
+mkdir -p "$repo/scripts" "$repo/.github/workflows"
+cp "$S" "$repo/scripts/"
+got=0; out=$("$repo/$S" 2>&1) || got=$?
+if [ "$got" = 2 ] && printf '%s\n' "$out" | grep -qF 'no workflow files'; then ok "no workflow files"; else bad "no workflow files: exit $got: $out"; fi
+printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n' > "$repo/.github/workflows/w.yaml"
+got=0; out=$("$repo/$S" 2>&1) || got=$?
+if [ "$got" = 1 ] && printf '%s\n' "$out" | grep -qF 'a/b@v1'; then ok ".yaml workflow"; else bad ".yaml workflow: exit $got: $out"; fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
