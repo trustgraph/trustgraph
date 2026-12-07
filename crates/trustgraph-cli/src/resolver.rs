@@ -19,6 +19,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -66,8 +67,9 @@ pub struct Resolver {
     /// DIDs whose next resolution skips the cache (and `resolved`).
     bypass_cache: RefCell<HashSet<String>>,
     /// What each `did:web` and `did:webvh` resolved to in this run, or why
-    /// it did not resolve.
-    resolved: RefCell<HashMap<String, Result<Resolved, String>>>,
+    /// it did not resolve. Shared, so a hit costs a reference count, not a
+    /// copy of a whole `did:webvh` log.
+    resolved: RefCell<HashMap<String, Result<Rc<Resolved>, String>>>,
 }
 
 impl Resolver {
@@ -107,7 +109,7 @@ impl Resolver {
         match first {
             Err(_) if remote && !self.offline && !self.fetched.borrow().contains(did) => {
                 self.bypass_cache.borrow_mut().insert(did.to_owned());
-                check(&self.resolve(did)?)
+                check(&*self.resolve(did)?)
             }
             result => result,
         }
@@ -120,14 +122,17 @@ impl Resolver {
     /// or the network. Only [`Self::with_resolved`]'s one refetch after a
     /// failed signature looks it up again; if that refetch fails, the
     /// earlier outcome stands.
-    pub fn resolve(&self, did: &str) -> Result<Resolved> {
+    ///
+    /// The result is shared with the memo: a repeat lookup hands out the
+    /// same value, without copying it.
+    pub fn resolve(&self, did: &str) -> Result<Rc<Resolved>> {
         let (did, rest) = did::split_did_url(did);
         if !rest.is_empty() {
             bail!("expected a DID, not a DID URL: `{did}{rest}`");
         }
         let method = Method::of(did)?;
         match method {
-            Method::Key => return Ok(Resolved::did_key(&did.parse::<Did>()?)),
+            Method::Key => return Ok(Rc::new(Resolved::did_key(&did.parse::<Did>()?))),
             Method::Web | Method::WebVh => {}
             _ => bail!("cannot resolve `{did}`: only did:key, did:web and did:webvh are supported"),
         }
@@ -139,10 +144,10 @@ impl Resolver {
         }
         let outcome =
             if method == Method::Web { self.resolve_web(did) } else { self.resolve_webvh(did).map(Resolved::Log) };
-        let outcome = outcome.map_err(|err| self.explain_own_did(did, err));
+        let outcome = outcome.map(Rc::new).map_err(|err| self.explain_own_did(did, err));
         let mut resolved = self.resolved.borrow_mut();
         if outcome.is_ok() || !refetch || !resolved.contains_key(did) {
-            resolved.insert(did.to_owned(), outcome.as_ref().map(Clone::clone).map_err(|err| format!("{err:#}")));
+            resolved.insert(did.to_owned(), outcome.as_ref().map(Rc::clone).map_err(|err| format!("{err:#}")));
         }
         outcome
     }
@@ -213,11 +218,13 @@ impl Resolver {
 
     /// Verifies a `did:webvh` log given by the user (for example, from a
     /// file), and caches it so that later offline verification can use it.
-    pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<DidLog> {
+    /// Later lookups of `did` in this run share the returned value.
+    pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<Rc<Resolved>> {
         let verified = webvh::verify_log(did, &log, witness.as_deref(), Some(Timestamp::now()))?;
         self.store(&Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness });
-        self.resolved.borrow_mut().insert(did.to_owned(), Ok(Resolved::Log(verified.clone())));
-        Ok(verified)
+        let resolved = Rc::new(Resolved::Log(verified));
+        self.resolved.borrow_mut().insert(did.to_owned(), Ok(Rc::clone(&resolved)));
+        Ok(resolved)
     }
 
     /// A usable cache entry: a fresh one, or (offline) any valid one.
@@ -371,5 +378,31 @@ impl Resolver {
                 error: Some(format!("{err:#}")),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
+
+    use super::*;
+    use trustgraph_core::Keypair;
+
+    /// A repeat lookup of a `did:webvh` shares the memo's value: no copy of
+    /// the verified log per hit (#187).
+    #[test]
+    fn repeat_lookups_share_the_memoized_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let keypair = Keypair::from_seed(&[7; 32]);
+        let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+
+        let added = resolver.add_webvh_log(&did, log, None).unwrap();
+        let first = resolver.resolve(&did).unwrap();
+        let second = resolver.resolve(&did).unwrap();
+        assert!(matches!(*first, Resolved::Log(_)));
+        assert!(Rc::ptr_eq(&added, &first), "the lookup shares what add_webvh_log memoized");
+        assert!(Rc::ptr_eq(&first, &second), "a repeat lookup shares the first one's value");
     }
 }
