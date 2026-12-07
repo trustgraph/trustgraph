@@ -33,7 +33,7 @@ a local check mirrors a CI step.
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 
 The JS suites need Node 22.20+, 24.12+ or 25+ (root `package.json` `engines`; `docs/DEVELOPMENT.md`, "Node versions":
-mise runs the newest 22.x from `.tool-versions`, CI runs the latest LTS from
+mise runs the newest installed 22.x from `.tool-versions`, CI runs the latest LTS from
 `.nvmrc` and the smoke tests on the floor release in `.node-floor`) and pnpm (`packageManager` in
 `package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
 target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.

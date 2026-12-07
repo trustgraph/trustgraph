@@ -86,12 +86,13 @@ Commit titles, not by the merger ([`releasing.md`](releasing.md)).
   dependencies declare `^22.13.0` and `^22.20 || ^24.12 || >=25` (the
   `@napi-rs/lzma` packages). The root `package.json` (private, never
   published) declares that range, and `.tool-versions` says `node 22`, which
-  mise resolves to the newest 22.x. Check:
+  mise resolves to the newest installed 22.x. Check:
   `grep -oE 'engines: \{node: [^}]*\}' pnpm-lock.yaml | sort | uniq -c`.
   The CI floor steps run no `pnpm install`, so the dev range does not bind
   them.
 - **Locally.** mise reads `.tool-versions` before `.nvmrc`, so a mise shell
-  runs the newest 22.x. nvm and shells without mise read `.nvmrc`, which says
+  runs the newest installed 22.x; `mise install node@22` installs the newest
+  released one. nvm and shells without mise read `.nvmrc`, which says
   `lts/*` (the latest LTS).
 - **CI** tests both. The `wasm` and `node-<os>` jobs run their suites on the
   latest LTS (`.nvmrc`), then run the smoke tests again on the floor
