@@ -10,7 +10,8 @@ use serde_json::Value as Json;
 
 /// Reads every JSON value from `path` (or stdin for `None` / `-`). Accepts a
 /// single document, NDJSON, or concatenated JSON; or whitespace-separated
-/// compact JWS tokens (`eyJ…`), returned as JSON strings.
+/// compact JWS tokens (`eyJ…`), returned as JSON strings. A leading UTF-8
+/// byte order mark is ignored.
 pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
     let (reader, name): (Box<dyn Read>, String) = match path {
         Some(p) if p.as_os_str() != "-" => (
@@ -26,11 +27,12 @@ pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
     };
     let mut text = String::new();
     BufReader::new(reader).read_to_string(&mut text).with_context(|| format!("reading {name}"))?;
+    let text = strip_bom(&text);
     // Compact JWS tokens (`eyJ…`, e.g. application/vc+jwt) become JSON strings.
     let values = if text.trim_start().starts_with("eyJ") {
         text.split_whitespace().map(|token| Json::String(token.to_owned())).collect()
     } else {
-        serde_json::Deserializer::from_str(&text)
+        serde_json::Deserializer::from_str(text)
             .into_iter::<Json>()
             .enumerate()
             .map(|(n, v)| v.with_context(|| format!("{name}: item {} is not valid JSON", n + 1)))
@@ -40,6 +42,13 @@ pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
         bail!("{name}: no input");
     }
     Ok(values)
+}
+
+/// Drops a leading UTF-8 byte order mark (U+FEFF), which Windows editors and
+/// PowerShell write at the start of text files. RFC 8259 §8.1 lets a JSON
+/// parser ignore it.
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 /// Writes JSON values, one per line (or pretty-printed).
