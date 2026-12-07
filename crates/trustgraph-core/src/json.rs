@@ -241,12 +241,15 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for StrictVisitor<'_, V> {
         self.inner.visit_unit()
     }
 
+    // `Some`, newtype and enum keep the key slot: a map keyed by
+    // `Option<String>`, `struct Nt(String)` or a unit-variant enum still
+    // records its keys.
     fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<V::Value, D::Error> {
-        self.inner.visit_some(Strict { de: deserializer, key: None })
+        self.inner.visit_some(Strict { de: deserializer, key: self.key })
     }
 
     fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<V::Value, D::Error> {
-        self.inner.visit_newtype_struct(Strict { de: deserializer, key: None })
+        self.inner.visit_newtype_struct(Strict { de: deserializer, key: self.key })
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {
@@ -258,7 +261,7 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for StrictVisitor<'_, V> {
     }
 
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<V::Value, A::Error> {
-        self.inner.visit_enum(StrictEnum(data))
+        self.inner.visit_enum(StrictEnum { data, key: self.key })
     }
 }
 
@@ -272,16 +275,17 @@ impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for StrictSeed<S> {
     }
 }
 
-/// A seed for a map key: read through [`Strict`], recording the key's text.
+/// A seed for a map key or an enum variant: read through [`Strict`],
+/// recording the text in `key` when set.
 struct KeySeed<'k, S> {
     seed: S,
-    key: &'k mut Option<String>,
+    key: Option<&'k mut Option<String>>,
 }
 
 impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for KeySeed<'_, S> {
     type Value = S::Value;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<S::Value, D::Error> {
-        self.seed.deserialize(Strict { de: deserializer, key: Some(self.key) })
+        self.seed.deserialize(Strict { de: deserializer, key: self.key })
     }
 }
 
@@ -308,7 +312,7 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for StrictMap<A> {
 
     fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, A::Error> {
         let mut key = None;
-        let value = self.map.next_key_seed(KeySeed { seed, key: &mut key })?;
+        let value = self.map.next_key_seed(KeySeed { seed, key: Some(&mut key) })?;
         if let Some(key) = key {
             if self.seen.contains(&key) {
                 return Err(de::Error::custom(format_args!("duplicate key `{key}`")));
@@ -327,18 +331,24 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for StrictMap<A> {
     }
 }
 
-struct StrictEnum<A>(A);
+/// An enum; when it is a map key, `key` records the variant's name.
+struct StrictEnum<'k, A> {
+    data: A,
+    key: Option<&'k mut Option<String>>,
+}
 
-impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for StrictEnum<A> {
+impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for StrictEnum<'_, A> {
     type Error = A::Error;
-    type Variant = StrictEnum<A::Variant>;
+    type Variant = StrictVariant<A::Variant>;
     fn variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<(T::Value, Self::Variant), A::Error> {
-        let (value, variant) = self.0.variant_seed(StrictSeed(seed))?;
-        Ok((value, StrictEnum(variant)))
+        let (value, variant) = self.data.variant_seed(KeySeed { seed, key: self.key })?;
+        Ok((value, StrictVariant(variant)))
     }
 }
 
-impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for StrictEnum<A> {
+struct StrictVariant<A>(A);
+
+impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for StrictVariant<A> {
     type Error = A::Error;
     fn unit_variant(self) -> Result<(), A::Error> {
         self.0.unit_variant()
@@ -432,6 +442,16 @@ mod tests {
             #[serde(default)]
             kind: Option<Kind>,
         }
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+        struct Nt(String);
+        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+        enum Key {
+            A,
+            B,
+        }
+        type ByNt = std::collections::BTreeMap<Nt, u8>;
+        type ByKey = std::collections::BTreeMap<Key, u8>;
+        type ByOpt = std::collections::BTreeMap<Option<String>, u8>;
         for text in [
             r#"{"name":"n","name":"m"}"#,
             r#"{"name":"n","items":[{"k":1,"k":2}]}"#,
@@ -453,6 +473,21 @@ mod tests {
         assert!(from_str_as::<Map<String, Json>>(r#"{"a":1,"a":2}"#).is_err());
         assert!(from_str_as::<Vec<Json>>(r#"[{"a":1},{"a":1,"a":2}]"#).is_err());
         assert_eq!(from_str_as::<Json>(ok).unwrap(), from_str(ok).unwrap());
+        // Maps keyed by a newtype, an enum or an `Option` record their keys too.
+        for (text, err) in [
+            (r#"{"a":1,"a":2}"#, from_str_as::<ByNt>(r#"{"a":1,"a":2}"#).err()),
+            (r#"{"A":1,"A":2}"#, from_str_as::<ByKey>(r#"{"A":1,"A":2}"#).err()),
+            (r#"{"a":1,"a":2} as Option"#, from_str_as::<ByOpt>(r#"{"a":1,"a":2}"#).err()),
+            (
+                r#"{"x":{"a":1,"a":2}}"#,
+                from_str_as::<std::collections::BTreeMap<String, ByNt>>(r#"{"x":{"a":1,"a":2}}"#).err(),
+            ),
+        ] {
+            let err = err.unwrap_or_else(|| panic!("{text}: accepted"));
+            assert!(err.to_string().starts_with("duplicate key `"), "{text}: {err}");
+        }
+        assert_eq!(from_str_as::<ByNt>(r#"{"a":1,"b":2}"#).unwrap().len(), 2);
+        assert_eq!(from_str_as::<ByKey>(r#"{"A":1,"B":2}"#).unwrap().len(), 2);
     }
 
     #[test]
