@@ -282,9 +282,10 @@ fn parse_time(at: &str) -> Result<jiff::Timestamp> {
     at.parse().map_err(|_| Error::InvalidInput(format!("`{at}` is not an RFC 3339 time")))
 }
 
-/// Options for [`lens`] and [`rollup`]. Missing fields take their defaults.
+/// Options for [`lens`] and [`rollup`]. Missing fields take their defaults;
+/// an unknown field (a misspelt option) is an error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct LensRequest {
     /// Maximum hops, `1..=10` (default 3).
     pub depth: usize,
@@ -437,9 +438,10 @@ pub fn resolve_did_key(did: &str) -> Result<Json> {
     Ok(DidDocument::for_did_key(&did.parse::<Did>()?).to_json())
 }
 
-/// Options for [`resolve_did_webvh`]. All optional.
+/// Options for [`resolve_did_webvh`]. All optional; an unknown field is an
+/// error.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct WebvhOptions {
     /// The contents of `did-witness.json`, for DIDs that use witnesses.
     pub did_witness: Option<String>,
@@ -866,6 +868,11 @@ mod tests {
         let request: LensRequest = serde_json::from_str(r#"{"topic":"sushi","signedOnly":true}"#).unwrap();
         assert_eq!(request.depth, 3);
         assert!(request.signed_only);
+        // A misspelt option is an error, not a silently ignored field (#76).
+        let err = serde_json::from_str::<LensRequest>(r#"{"signedonly":true}"#).unwrap_err();
+        assert!(err.to_string().contains("unknown field `signedonly`"), "{err}");
+        let err = serde_json::from_value::<WebvhOptions>(json!({ "version": 1 })).unwrap_err();
+        assert!(err.to_string().contains("unknown field `version`"), "{err}");
     }
 
     #[test]
