@@ -176,7 +176,8 @@ read, or block them; that includes an `https://` feed that redirects to
 `http://` (the warning names where it landed). A URL with a user name or password
 (`https://user:pw@host/`) is refused: feeds are public, so `trust` sends no
 credentials. Its errors show such a URL as `https://***@host/`, even when
-the password holds a raw `/`, `?` or `#`, or the input is no URL at all
+the password holds a raw `/`, `?` or `#` (unless what comes before it reads
+as a port, as in `user:12/34@host`), or the input is no URL at all
 (`https:/user:pw@host/`), and it is never stored. A feed an older `trust`
 stored with one shows the same way in `trust following`, `trust pull`
 and `trust unfollow`; `trust unfollow` finds it by its URL without the

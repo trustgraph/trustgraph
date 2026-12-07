@@ -121,6 +121,9 @@ fn authority(input: &str) -> (usize, &str) {
 /// before the first of them is not a host and port (`user:pa`), they run to
 /// the last `@` of all. Input with no scheme is not a URL at all; there, a
 /// `:` anywhere before the last `@` is enough (`https:/user:pw@host/`).
+/// What still reads as a host and port is not caught: a password that is all
+/// digits up to a raw `/` (`user:12/34@host`), or a bare user name with one
+/// (`tok/en@host`); URL parsers read those as host `user` or `tok` too.
 fn userinfo(input: &str) -> Option<(usize, usize)> {
     let (start, authority) = authority(input);
     if let Some(at) = authority.rfind('@') {
