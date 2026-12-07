@@ -154,3 +154,31 @@ fn every_vector_fails_when_any_entry_is_altered() {
         }
     }
 }
+
+/// A `did-witness.json` with the same key twice is refused, even where the
+/// last value (which plain `serde_json` keeps) makes a valid witness file.
+#[test]
+fn rejects_a_duplicate_key_in_the_witness_file() {
+    let scenario = dir().join("witness-threshold");
+    let log = read(&scenario.join("did.jsonl")).unwrap();
+    let witness = read(&scenario.join("did-witness.json")).unwrap();
+    let did = last_id(&log);
+    webvh::verify_log(&did, &log, Some(&witness), None).unwrap();
+
+    let twice = witness.replacen(r#""versionId": ""#, r#""versionId": "1-QmUnknown", "versionId": ""#, 1);
+    assert_ne!(twice, witness);
+    let err = webvh::verify_log(&did, &log, Some(&twice), None).unwrap_err().to_string();
+    assert!(err.contains("duplicate key `versionId`"), "{err}");
+}
+
+/// A log line with the same key twice reads as asking for no witnesses;
+/// `verify_log` refuses that line anyway.
+#[test]
+fn a_duplicate_key_line_uses_no_witnesses() {
+    let log = read(&dir().join("witness-threshold/did.jsonl")).unwrap();
+    assert!(webvh::uses_witnesses(&log));
+    let twice = log.replacen(r#""versionTime":"#, r#""versionTime":"1999-01-01T00:00:00Z","versionTime":"#, 1);
+    assert_ne!(twice, log);
+    assert!(!webvh::uses_witnesses(&twice));
+    assert!(webvh::verify_log(&last_id(&log), &twice, None, None).is_err());
+}
