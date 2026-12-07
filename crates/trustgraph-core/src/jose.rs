@@ -221,7 +221,26 @@ fn verify_with_key(jwt: &str, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result
 /// malformed.
 #[must_use]
 pub fn claimed_issuer(jwt: &str) -> Option<String> {
-    unverified_payload(jwt)?.get("issuer")?.as_str().map(str::to_owned)
+    issuer_to_resolve(jwt).ok()
+}
+
+/// As [`claimed_issuer`], but says why there is no issuer: the payload's
+/// decode error (a duplicate key, say), or that it has no string `issuer`.
+///
+/// # Errors
+///
+/// [`Error::InvalidCredential`] if the payload does not decode to an object
+/// with a string `issuer`.
+pub fn issuer_to_resolve(jwt: &str) -> Result<String> {
+    let segment = jwt
+        .split('.')
+        .nth(1)
+        .ok_or_else(|| bad("not a compact JWS: expected three base64url segments separated by `.`"))?;
+    decode_object(segment, "payload")?
+        .get("issuer")
+        .and_then(Json::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| bad("the payload has no string `issuer`"))
 }
 
 /// When a `vc+jwt` says it was signed, read without verifying anything: its
@@ -607,5 +626,21 @@ mod tests {
 
     fn api_verify(jwt: &str) -> String {
         serde_json::to_string(&crate::api::verify_vc_jwt(jwt)).unwrap()
+    }
+
+    /// The resolved-issuer path reads the issuer before it verifies, so it
+    /// must report the duplicate key too, not a missing `issuer`.
+    #[test]
+    fn verify_with_a_resolved_issuer_names_a_duplicate_key() {
+        let (header, payload) = segments(&jwt());
+        let payload = payload.to_string();
+        let twice = payload.replacen(r#""value":"0.9""#, r#""value":"-1","value":"0.9""#, 1);
+        assert_ne!(twice, payload);
+        let forged = forge_text(&header.to_string(), &twice, &alice());
+        let resolved = DidDocument::for_did_key(&alice().did()).to_json();
+        let result = crate::api::verify_vc_jwt_with(&forged, &resolved);
+        assert!(!result.valid);
+        let err = result.error.unwrap();
+        assert!(err.contains("duplicate key `value`"), "{err}");
     }
 }
