@@ -85,3 +85,35 @@ pages cannot fetch the `.wasm`):
   `tg.initSync({ module: wasmBytes })` with the bytes of
   `trustgraph_wasm_bg.wasm` instead of `await init()`.
 - **The native package** `@trustgraph/trustgraph` needs no initialization.
+
+## Errors and limits
+
+Every error has a stable `code` (`ErrorCode` in the
+[types](https://github.com/trustgraph/trustgraph/blob/main/bindings/trustgraph.d.ts)),
+the same as the native package throws for the same input, with the same
+message:
+
+```js
+try {
+  tg.signAtom(atom, me.secretKeyMultibase, new Date().toISOString());
+} catch (e) {
+  if (e.code === "InvalidAtom") showFieldError(e.message);
+  else throw e;
+}
+```
+
+The codes: `StringExpected` (a `TypeError`), `InvalidArg`, `InvalidInput`,
+`InputTooLarge`, `Json`, `InvalidValue`, `InvalidAtom`, `InvalidId`,
+`InvalidKey`, `InvalidCredential`, `InvalidDid`, `InvalidFeed`,
+`InvalidReputon`, `Verification` and `Random`.
+
+A string over 16 MiB (16,777,216 UTF-8 bytes), as an argument or anywhere in
+a JSON argument (an atom's `content`), throws `InputTooLarge`, as does an
+array over 10,000,000 items. The string is already copied into wasm memory
+when it is checked, so the cap bounds the work, not that copy; and wasm
+memory, once grown, stays grown for the page's life. Check sizes before the
+call if your input is untrusted.
+
+Every call is synchronous and blocks the thread it runs on. Run large `lens`
+jobs in a Web Worker: `lens` over 20,000 items took about 1.8 s on a
+browser's main thread.
