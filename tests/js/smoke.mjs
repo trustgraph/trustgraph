@@ -329,6 +329,63 @@ for (const length of [2 ** 32 - 1, 10_000_001]) {
 assert.equal(elementReads, 0);
 assert.equal(tg.toIjvCsv(longArray(2)), "i,j,v\nurn:a,urn:b,0.5\n");
 assert.equal(elementReads, 2);
+// The cap is inclusive: an array of exactly 10,000,000 items passes the
+// length check and its elements are read (#199). The first read throws, so
+// the case runs in bounded time.
+const atCap = new Proxy([], {
+  get(target, key) {
+    if (key === "length") return 10_000_000;
+    if (typeof key === "string" && /^\d+$/.test(key)) throw new Error("element read");
+    return Reflect.get(target, key);
+  },
+});
+assert.throws(() => tg.toIjvCsv(atCap), /^Error: items: cannot read \/0$/);
+assert.throws(() => tg.atomId({ ...plainAtom, extra: { k: atCap } }), /^Error: atom: cannot read \/extra\/k\/0$/);
+
+// Every error carries a stable `code` (#92): the core error's kind, or the
+// input check's, the same in both builds and with the same message. One input
+// per code the API throws; `InvalidValue`, `Verification` and `Random` are
+// documented but not thrown here (a bad `value` fails as `Json` while the
+// atom is read; buildFeed reports a bad signature as `InvalidFeed`).
+for (const [code, call, message] of [
+  ["InvalidAtom", () => tg.atomId({ ...plainAtom, source: "not a uri" }), /^invalid trust atom: source must not contain whitespace/],
+  ["InvalidId", () => tg.normalizeId("nope"), /^invalid content ID: `nope` is not a CIDv1/],
+  ["InvalidKey", () => tg.resolveDidKey("did:example:x"), /^invalid key: `did:example:x` is not a did:key$/],
+  ["InvalidCredential", () => tg.parseAtom({ "@context": [], foo: 1 }), /^invalid credential: `foo` is not allowed/],
+  ["InvalidDid", () => tg.didDocumentUrl("did:web:"), /^invalid DID: `did:web:`: /],
+  ["InvalidFeed", () => tg.buildFeed([{}], alice.secretKeyMultibase, now), /^invalid feed: atom 1: invalid credential: not signed$/],
+  ["InvalidReputon", () => tg.fromReputons({ application: "x", reputons: [{}] }), /^invalid reputon: missing field `rater`$/],
+  ["InvalidInput", () => tg.lens(items, alice.did, { depth: 0 }), /^invalid input: depth must be 1..=10, got 0$/],
+  ["InvalidInput", () => tg.signAtom(nanAtom, alice.secretKeyMultibase, now), /^atom: NaN at \/value is not valid JSON$/],
+  ["InvalidInput", () => tg.verify(), /^credential is required$/],
+  ["InvalidInput", () => tg.verify(cyclic), /^credential: cyclic input$/],
+  ["Json", () => tg.atomId({ target: bob.did }), /^missing field `source`$/],
+  ["Json", () => tg.atomId({ ...plainAtom, value: "2" }), /^invalid trust value `2`: /],
+  ["Json", () => tg.lens(items, alice.did, { bogus: 1 }), /^options: unknown field `bogus`/],
+  ["InputTooLarge", () => tg.toIjvCsv(longArray(10_000_001)), /^items: input array longer than 10000000 items$/],
+]) {
+  assert.throws(call, { name: "Error", code, message }, code);
+}
+
+// Strings over 16 MiB (UTF-8 bytes) throw `InputTooLarge`, as an argument and
+// anywhere in a JSON argument (#77). The cap is inclusive.
+const overCap = "x".repeat(16_777_217);
+const stringAtCap = overCap.slice(1);
+assert.throws(() => tg.signAtom({ ...plainAtom, content: overCap }, alice.secretKeyMultibase, now), {
+  name: "Error",
+  code: "InputTooLarge",
+  message: "atom: string longer than 16777216 bytes at /content",
+});
+assert.throws(() => tg.verifyVcJwt(overCap), { code: "InputTooLarge", message: "verifyVcJwt: jwt: string longer than 16777216 bytes" });
+assert.throws(() => tg.signAtom(plainAtom, alice.secretKeyMultibase, overCap), {
+  code: "InputTooLarge",
+  message: "signAtom: created: string longer than 16777216 bytes",
+});
+assert.throws(() => tg.lens(items, alice.did, { topic: overCap }), { code: "InputTooLarge", message: "options: string longer than 16777216 bytes at /topic" });
+// Bytes, not characters: 2^23 + 1 two-byte characters are over the cap.
+assert.throws(() => tg.verifyVcJwt("é".repeat(8_388_609)), { code: "InputTooLarge" });
+assert.equal(tg.verifyVcJwt(stringAtCap).valid, false);
+assert.equal(tg.credentialId({ ...items[0], x: stringAtCap }).startsWith("bafkrei"), true);
 // A safe integer reads as an integer in both builds, whatever its size; a
 // larger one as a float (#123). The canonical bytes and IDs are the same as
 // for the BigInt.

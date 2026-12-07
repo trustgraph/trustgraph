@@ -680,8 +680,8 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     }
     let feed = feed::build_as(&credentials, &signer.keypair, &signer.owner(), now())?;
 
-    let dir = if args.well_known { args.out.join(feed::WELL_KNOWN_DIR) } else { args.out.clone() };
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let feed_dir = if args.well_known { args.out.join(feed::WELL_KNOWN_DIR) } else { args.out.clone() };
+    fs::create_dir_all(&feed_dir).with_context(|| format!("creating {}", feed_dir.display()))?;
     if args.well_known {
         // GitHub Pages (Jekyll) skips dot-directories such as .well-known unless the site has a .nojekyll file.
         let nojekyll = args.out.join(".nojekyll");
@@ -690,7 +690,7 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
         }
     }
     // Atoms first, then the index that vouches for them.
-    let (atoms_path, index_path) = (dir.join(feed::ATOMS_FILE), dir.join(feed::INDEX_FILE));
+    let (atoms_path, index_path) = (feed_dir.join(feed::ATOMS_FILE), feed_dir.join(feed::INDEX_FILE));
     write_replacing(&atoms_path, feed.atoms.as_bytes())?;
     let mut index = serde_json::to_string_pretty(&feed.index)?;
     index.push('\n');

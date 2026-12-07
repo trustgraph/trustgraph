@@ -6,7 +6,9 @@
 // condition) loads the .wasm itself and has the shared types only.
 //
 // scripts/build-wasm-package.sh copies this file next to `trustgraph.d.ts` and
-// `web/` in the package; the paths below resolve there.
-export * from "./trustgraph";
-export { default, initSync } from "./web/trustgraph_wasm";
-export type { InitInput, InitOutput, SyncInitInput } from "./web/trustgraph_wasm";
+// `web/` in the package; the paths below resolve there. They carry a `.js`
+// extension, which TypeScript maps to the `.d.ts` beside it: "nodenext" and
+// "node16" need it, and "bundler" accepts it.
+export * from "./trustgraph.js";
+export { default, initSync } from "./web/trustgraph_wasm.js";
+export type { InitInput, InitOutput, SyncInitInput } from "./web/trustgraph_wasm.js";

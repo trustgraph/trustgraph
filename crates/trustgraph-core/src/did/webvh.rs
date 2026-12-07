@@ -317,7 +317,7 @@ fn with_implicit_services(state: &Json) -> Result<Json> {
 /// `did-witness.json` too). Does not verify the log.
 #[must_use]
 pub fn uses_witnesses(log: &str) -> bool {
-    log.lines().filter_map(|line| serde_json::from_str::<Json>(line).ok()).any(|entry| {
+    log.lines().filter_map(|line| crate::json::from_str(line).ok()).any(|entry| {
         entry["parameters"]["witness"].get("witnesses").and_then(Json::as_array).is_some_and(|w| !w.is_empty())
     })
 }
@@ -526,7 +526,7 @@ fn verify_entry(
     now: Option<Timestamp>,
 ) -> Result<Version> {
     let entry: Map<String, Json> =
-        serde_json::from_str(line).map_err(|e| invalid(format!("not a JSON object: {e}")))?;
+        crate::json::from_str_as(line).map_err(|e| invalid(format!("not a JSON object: {e}")))?;
     if entry.len() != ENTRY_KEYS.len() || !ENTRY_KEYS.iter().all(|k| entry.contains_key(*k)) {
         return Err(invalid(format!("an entry must have exactly {}", ENTRY_KEYS.join(", "))));
     }
@@ -641,7 +641,7 @@ fn verify_entry(
 }
 
 fn verify_witnesses(versions: &[Version], witness_file: &str) -> Result<()> {
-    let records: Vec<Json> = serde_json::from_str(witness_file)
+    let records: Vec<Json> = crate::json::from_str_as(witness_file)
         .map_err(|e| invalid(format!("did-witness.json is not a JSON array: {e}")))?;
     // (index of the approved version, witness DID) for every valid proof.
     let mut approvals: Vec<(usize, String)> = Vec::new();
@@ -987,6 +987,17 @@ mod tests {
                 .is_err()
         );
         assert!(verify_log("did:web:example.com", &log, None, None).is_err());
+    }
+
+    /// A log line with the same key twice is rejected, even where the last
+    /// value (which plain `serde_json` keeps) is the signed one.
+    #[test]
+    fn rejects_a_duplicate_key_in_a_log_line() {
+        let (did, log) = create_identity("example.com", &key(1), &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let twice = log.replacen(r#""versionTime":"#, r#""versionTime":"1999-01-01T00:00:00Z","versionTime":"#, 1);
+        assert_ne!(twice, log);
+        let err = verify_log(&did, &twice, None, None).unwrap_err().to_string();
+        assert!(err.contains("duplicate key `versionTime`"), "{err}");
     }
 
     #[test]

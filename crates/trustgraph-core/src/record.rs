@@ -135,7 +135,7 @@ impl Supersession {
 
 /// Filters over records. Empty fields match everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Query {
     /// Only atoms from this source.
     pub source: Option<String>,
@@ -278,5 +278,12 @@ mod tests {
     fn query_deserializes_from_camel_case_json() {
         let q: Query = serde_json::from_str(r#"{"topic":"sushi","signedOnly":true}"#).unwrap();
         assert_eq!(q, Query { topic: Some("sushi".into()), signed_only: true, ..Query::default() });
+    }
+
+    #[test]
+    fn query_rejects_unknown_keys() {
+        // A misspelt filter must not quietly match everything.
+        let err = serde_json::from_str::<Query>(r#"{"signedonly":true}"#).unwrap_err().to_string();
+        assert!(err.contains("unknown field `signedonly`"), "{err}");
     }
 }

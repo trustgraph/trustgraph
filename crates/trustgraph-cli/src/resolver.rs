@@ -142,7 +142,7 @@ impl Resolver {
         let outcome = outcome.map_err(|err| self.explain_own_did(did, err));
         let mut resolved = self.resolved.borrow_mut();
         if outcome.is_ok() || !refetch || !resolved.contains_key(did) {
-            resolved.insert(did.to_owned(), outcome.as_ref().map(Clone::clone).map_err(|err| format!("{err:#}")));
+            resolved.insert(did.to_owned(), outcome.as_ref().map_err(|err| format!("{err:#}")).cloned());
         }
         outcome
     }
@@ -169,7 +169,7 @@ impl Resolver {
 
     fn resolve_web(&self, did: &str) -> Result<Resolved> {
         let parse = |body: &str| -> Result<DidDocument> {
-            let json: Json = serde_json::from_str(body).context("did.json is not JSON")?;
+            let json = trustgraph_core::json::from_str(body).context("did.json is not JSON")?;
             let doc = DidDocument::from_json(&json)?;
             if doc.id != did {
                 bail!("did.json is for `{}`, not `{did}`", doc.id);

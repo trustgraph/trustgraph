@@ -345,3 +345,21 @@ fn resolve_other_dids() {
     let atom = env.run(&["atom", "-t", "https://x.example", "--sign"], "");
     assert_eq!(env.verify(&["--offline"], &atom)[0]["valid"], true);
 }
+
+/// See #176: a did.json with the same key twice is refused, not read as its
+/// last value.
+#[test]
+fn did_json_with_a_duplicate_key_is_refused() {
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    let atom = env.run(&["atom", "--key", "org", "-t", "https://sushi.example", "-v", "1", "--sign"], "");
+    let text = env.read("did.json");
+    let twice = text.replacen("\"id\":", "\"id\":\"did:web:evil.example\",\"id\":", 1);
+    assert_ne!(twice, text);
+    env.server.publish("/.well-known/did.json", twice);
+    let result = &env.verify(&[], &atom)[0];
+    assert_eq!(result["valid"], false, "{result}");
+    assert!(result["error"].as_str().unwrap().contains("duplicate key `id`"), "{result}");
+}

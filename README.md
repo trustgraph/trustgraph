@@ -158,7 +158,9 @@ at a time, for scripts that want the pieces.
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
 or concatenated JSON (or `vc+jwt` tokens, one per line); a leading UTF-8 byte
 order mark, as Windows editors and PowerShell write, is ignored. An object with
-the same key twice is an error, and an atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
+the same key twice, at any depth, is an error: in input, in a `vc+jwt` token's
+header and payload, and in the feeds, store and DID documents and logs that
+`trust` reads. An atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
@@ -425,7 +427,7 @@ cargo test --workspace --locked           # unit, property, end-to-end and doc t
 scripts/check-core-purity.sh              # the core must stay free of I/O
 
 # JavaScript / TypeScript (pnpm workspace, from the repo root)
-# Node: the version in .nvmrc (latest LTS), with any version manager
+# Node 22 or newer (docs/DEVELOPMENT.md, "Node versions"): mise reads .tool-versions (the floor), nvm reads .nvmrc (latest LTS)
 pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node   # native addon
 scripts/build-wasm-package.sh             # WebAssembly package → target/npm/trustgraph-wasm
 node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
