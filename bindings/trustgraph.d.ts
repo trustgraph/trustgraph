@@ -10,9 +10,14 @@
 // a larger BigInt, functions, symbols and `undefined` anywhere else (a missing
 // argument, an array element) throw, e.g. "atom: NaN at /value is not valid
 // JSON" or "credential is required". An optional argument may be `undefined`
-// or `null`. Both also throw on JSON input nested over 128 levels deep or
-// cyclic, and on a non-string where a string is expected
-// (`code: "StringExpected"`).
+// or `null`. Unlike `JSON.stringify`, which turns a `Date` into a string and
+// a `Map` or `Set` into `{}`, both throw on a `Date`, `Map` or `Set` (e.g.
+// "options: a Date at /x is not valid JSON"): pass `date.toISOString()` or a
+// plain object or array instead. An options object (`LensOptions`,
+// `WebvhOptions`, `IjvCsvOptions`) with an unknown field throws, e.g.
+// "options: unknown field `signedonly`". Both also throw on JSON input nested
+// over 128 levels deep or cyclic, and on a non-string where a string is
+// expected (`code: "StringExpected"`).
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {

@@ -6,11 +6,18 @@
 //!
 //! This lives in the CLI, not in `trustgraph-core`, because the core does no
 //! I/O: other callers keep records wherever suits them.
+//!
+//! Several `trust` processes may add to one store at once. Each append holds
+//! a lock file next to the store (`atoms.ndjson.lock`) while it re-reads what
+//! other processes appended, checks for a duplicate and writes, so the store
+//! never holds the same record twice.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use trustgraph_core::{ContentId, Query, Record};
@@ -31,6 +38,59 @@ pub struct Store {
     warnings: Vec<String>,
     /// The file ends without a newline, so the next append must add one first.
     unterminated: bool,
+    /// Bytes of the file read so far, up to the end of its last complete
+    /// line. [`Store::add`] reads on from here to see other processes' appends.
+    loaded: u64,
+    /// How long [`Store::add`] waits for another process's lock.
+    lock_timeout: Duration,
+}
+
+/// How long [`Store::add`] waits for the lock file before giving up.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often [`Store::add`] retries a held lock.
+const LOCK_RETRY: Duration = Duration::from_millis(5);
+
+/// An exclusive lock on a store, held as a lock file created with
+/// `create_new` (atomic on every platform). Dropping it removes the file.
+struct StoreLock {
+    path: PathBuf,
+}
+
+impl StoreLock {
+    /// Creates the lock file, retrying while another process holds it.
+    fn acquire(path: PathBuf, timeout: Duration) -> Result<Self> {
+        let start = Instant::now();
+        loop {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    // Who holds it, for a person looking at a stale lock.
+                    // The lock is the file's existence, so a failed write is harmless.
+                    let _ = writeln!(file, "{}", std::process::id());
+                    return Ok(Self { path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && start.elapsed() < timeout => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    anyhow::bail!(
+                        "the store is locked: {} exists after waiting {}s. Another trust process may be \
+                         writing; if none is running, a crashed one left it behind and it is safe to delete",
+                        path.display(),
+                        timeout.as_secs_f32()
+                    );
+                }
+                Err(e) => return Err(e).with_context(|| format!("creating lock file {}", path.display())),
+            }
+        }
+    }
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        // Nothing to do on failure: the next add reports the stale lock.
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 impl Store {
@@ -40,14 +100,22 @@ impl Store {
     /// warning on stderr (see [`Store`]).
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let mut store =
-            Self { path, records: Vec::new(), ids: HashSet::new(), warnings: Vec::new(), unterminated: false };
+        let mut store = Self {
+            path,
+            records: Vec::new(),
+            ids: HashSet::new(),
+            warnings: Vec::new(),
+            unterminated: false,
+            loaded: 0,
+            lock_timeout: LOCK_TIMEOUT,
+        };
         let bytes = match fs::read(&store.path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
             Err(e) => return Err(e).with_context(|| format!("opening {}", store.path.display())),
         };
         store.unterminated = bytes.last().is_some_and(|&b| b != b'\n');
+        store.loaded = complete_len(&bytes);
         let line_count = bytes.split(|&b| b == b'\n').count();
         for (n, line) in bytes.split(|&b| b == b'\n').enumerate() {
             let last_unterminated = store.unterminated && n + 1 == line_count;
@@ -60,6 +128,32 @@ impl Store {
             }
         }
         Ok(store)
+    }
+
+    /// Loads the complete lines other processes appended since this store
+    /// last read the file, and notes whether it now ends mid-line. Call it
+    /// only while holding the [`StoreLock`].
+    ///
+    /// Bad lines are skipped without a warning: the next `open` reports them.
+    fn refresh(&mut self) -> Result<()> {
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", self.path.display())),
+        };
+        let mut tail = Vec::new();
+        file.seek(SeekFrom::Start(self.loaded))
+            .and_then(|_| file.read_to_end(&mut tail))
+            .with_context(|| format!("reading {}", self.path.display()))?;
+        let complete = complete_len(&tail);
+        // `complete` ends in a newline, so the split's last piece is empty.
+        let complete_bytes = usize::try_from(complete).context("store tail too large")?;
+        for line in tail[..complete_bytes].split(|&b| b == b'\n') {
+            let _ = self.load_line(line);
+        }
+        self.loaded += complete;
+        self.unterminated = complete_bytes < tail.len();
+        Ok(())
     }
 
     /// Parses one line and keeps its record. Blank lines are fine.
@@ -83,7 +177,10 @@ impl Store {
     }
 
     /// Adds a record. Returns `false` (and writes nothing) if an atom with
-    /// the same ID is already stored.
+    /// the same ID is already stored, by this process or another.
+    ///
+    /// Holds the store's lock file while it reads other processes' appends,
+    /// checks and writes, waiting up to 10 seconds for another process's lock.
     pub fn add(&mut self, record: Record) -> Result<bool> {
         if self.ids.contains(&record.id) {
             return Ok(false);
@@ -91,17 +188,24 @@ impl Store {
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
+        let _lock = StoreLock::acquire(lock_path(&self.path), self.lock_timeout)?;
+        self.refresh()?;
+        if self.ids.contains(&record.id) {
+            return Ok(false);
+        }
         // After a crash mid-append the file ends in a partial line: start
         // on a fresh line so the new record is not glued to it.
         let mut line = if self.unterminated { "\n".to_owned() } else { String::new() };
         line.push_str(&serde_json::to_string(&record)?);
         line.push('\n');
-        OpenOptions::new()
+        // Under the lock nobody else writes, so the file now ends with this line.
+        self.loaded = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .with_context(|| format!("writing {}", self.path.display()))?;
+            .and_then(|mut f| f.write_all(line.as_bytes()).and_then(|()| f.metadata()))
+            .with_context(|| format!("writing {}", self.path.display()))?
+            .len();
         self.unterminated = false;
         self.ids.insert(record.id);
         self.records.push(record);
@@ -117,6 +221,18 @@ impl Store {
     fn len(&self) -> usize {
         self.records.len()
     }
+}
+
+/// The lock file for the store at `path`: the same name plus `.lock`.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// The length of `bytes` up to and including its last newline.
+fn complete_len(bytes: &[u8]) -> u64 {
+    bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i as u64 + 1)
 }
 
 #[cfg(test)]
@@ -158,5 +274,55 @@ mod tests {
         assert_eq!(store.warnings().len(), 1, "{err}");
         // Every good record in the fixture loads (it has none).
         assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn add_sees_another_handles_appends() {
+        // Two processes, modelled as two handles opened before either adds.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut first = Store::open(&path).unwrap();
+        let mut second = Store::open(&path).unwrap();
+        assert!(first.add(record("urn:a", "urn:b")).unwrap());
+        assert!(!second.add(record("urn:a", "urn:b")).unwrap(), "the other handle's append is a duplicate");
+        assert!(second.add(record("urn:a", "urn:c")).unwrap());
+        assert!(first.add(record("urn:a", "urn:d")).unwrap());
+        assert!(!first.add(record("urn:a", "urn:c")).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 3);
+        assert_eq!(Store::open(&path).unwrap().len(), 3);
+        assert!(!lock_path(&path).exists(), "the lock file is removed after each add");
+    }
+
+    #[test]
+    fn add_after_another_handle_ends_mid_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(record("urn:a", "urn:b")).unwrap());
+        // Another process crashed mid-append after this handle last read.
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"partial").unwrap();
+        assert!(store.add(record("urn:a", "urn:c")).unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.ends_with("}\n"), "{text}");
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.len(), 2);
+        assert_eq!(reopened.warnings().len(), 1);
+    }
+
+    #[test]
+    fn add_fails_clearly_while_the_lock_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        store.lock_timeout = Duration::from_millis(50);
+        fs::write(lock_path(&path), "1\n").unwrap();
+        let err = format!("{:#}", store.add(record("urn:a", "urn:b")).unwrap_err());
+        assert!(err.contains("the store is locked") && err.contains("atoms.ndjson.lock"), "{err}");
+        assert!(!path.exists(), "nothing is written without the lock");
+        assert!(lock_path(&path).exists(), "another process's lock is left alone");
+        fs::remove_file(lock_path(&path)).unwrap();
+        assert!(store.add(record("urn:a", "urn:b")).unwrap());
     }
 }

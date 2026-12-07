@@ -174,6 +174,7 @@ const resolution = tg.resolveDidWebvh(webvhDid, webvhLog);
 assert.equal(resolution.didDocument.id, webvhDid);
 assert.equal(resolution.didDocumentMetadata.versionNumber, 1);
 assert.deepEqual(tg.resolveDidWebvh(webvhDid, webvhLog, null), resolution);
+assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog, { version: 1 }), /options: unknown field `version`/);
 assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog.replace("Multikey", "MultiKey")), /entry hash/);
 assert.match(tg.verifyWith(items[0], { didLog: webvhLog }).error, /webvh/);
 // vc+jwt verifies against a resolved DID the same way.
@@ -231,6 +232,23 @@ assert.throws(() => tg.verify(), /^Error: credential is required$/);
 assert.equal(tg.verify(null).valid, false);
 assert.throws(() => tg.lens([items[0], undefined], alice.did), /items: undefined at \/1 is not valid JSON/);
 assert.throws(() => tg.parseAtom({ source: "urn:a", target: "urn:b", f() {} }), /atom: a function at \/f is not valid JSON/);
+// A Date, Map or Set throws, never reads as {} (#125); JSON.stringify would
+// turn a Date into a string and a Map or Set into {}.
+for (const [name, make] of [["Date", () => new Date(0)], ["Map", () => new Map([["x", 1]])], ["Set", () => new Set([1])]]) {
+  const what = `a ${name}`;
+  assert.throws(() => tg.canonicalAtom({ ...plainAtom, extra: make() }), new RegExp(`^Error: atom: ${what} at /extra is not valid JSON$`));
+  assert.throws(() => tg.canonicalAtom({ ...plainAtom, extra: { k: [make()] } }), new RegExp(`atom: ${what} at /extra/k/0 is not valid JSON`));
+  assert.throws(() => tg.lens([], alice.did, make()), new RegExp(`^Error: options: ${what} is not valid JSON$`));
+  assert.throws(() => tg.atomId({ ...plainAtom, content: make() }), new RegExp(`atom: ${what} at /content is not valid JSON`));
+}
+class MyMap extends Map {}
+assert.throws(() => tg.atomId({ ...plainAtom, extra: new MyMap() }), /atom: a Map at \/extra is not valid JSON/);
+assert.throws(() => tg.atomId({ ...plainAtom, extra: new Proxy({}, { getPrototypeOf: thrower }) }), wasm ? /^Error: atom: cannot read \/extra$/ : undefined);
+assert.equal(tg.atomId(plainAtom), tg.atomId({ ...plainAtom }), "usable after a throwing getPrototypeOf");
+// A misspelt option throws, never is ignored (#76).
+assert.throws(() => tg.lens(items, alice.did, { signedonly: true }), /options: unknown field `signedonly`/);
+assert.throws(() => tg.rollup(items, alice.did, { Depth: 2 }, now), /options: unknown field `Depth`/);
+assert.throws(() => tg.toIjvCsv(items, { negatives: "keep" }), /options: unknown field `negatives`/);
 // A BigInt is an integer when it fits i64 or u64, and throws otherwise (never
 // a string). Only own enumerable string keys are read, as JSON.stringify does.
 assert.equal(tg.canonicalAtom({ ...plainAtom, value: 1n }), tg.canonicalAtom(plainAtom));

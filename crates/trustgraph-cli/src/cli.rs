@@ -286,7 +286,8 @@ pub enum DidWebvhCommand {
 pub enum ContactCommand {
     /// Add a contact
     Add {
-        /// Short name, e.g. `bob` (letters, digits, `-` and `_`)
+        /// Short name, e.g. `bob` (letters, digits, `-` and `_`; not starting
+        /// with `-`)
         #[arg(value_parser = parse_key_name)]
         name: String,
         /// Their identifier: a DID (did:key, did:web or did:webvh), or any
@@ -667,11 +668,17 @@ fn parse_key_value(s: &str) -> Result<(String, String), String> {
     }
 }
 
+/// A key or contact name: 1 to 64 letters, digits, `-` and `_`, not
+/// starting with `-` (which would read as a flag: `--key -x`).
 pub fn parse_key_name(s: &str) -> Result<String, String> {
-    if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         Ok(s.to_owned())
     } else {
-        Err("key names may contain only letters, digits, `-` and `_`".into())
+        Err("names may contain only letters, digits, `-` and `_`, and may not start with `-`".into())
     }
 }
 
@@ -706,6 +713,10 @@ mod tests {
         assert!(parse_key_name("work-2").is_ok());
         assert!(parse_key_name("../etc").is_err());
         assert!(parse_key_name("").is_err());
+        assert!(parse_key_name("-x").is_err());
+        assert!(parse_key_name("--force").is_err());
+        assert!(parse_key_name("x-").is_ok());
+        assert!(parse_key_name("_x").is_ok());
     }
 
     #[test]
