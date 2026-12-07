@@ -12,7 +12,11 @@
 #
 #   usage: scripts/check-ci-checks.sh [<workflow> [<env-file>]]
 #
-# Exit 0 when the names match; 1 when they differ; 2 when a file cannot be read.
+# Exit 0 when the names match; 1 when they differ; 2 when a file cannot be
+# read or parsed: no jobs, no AOS_CI_CHECKS_DEFAULT line, a matrix this cannot
+# expand, or a name with an unclosed quote.
+#
+# Tests: scripts/test/test_check_ci_checks.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,6 +42,21 @@ ci_names=$(awk -v q="'" '
     if (length(s) >= 2 && (substr(s, 1, 1) == "\"" || substr(s, 1, 1) == q) && substr(s, length(s), 1) == substr(s, 1, 1))
       s = substr(s, 2, length(s) - 2)
     return s
+  }
+  # A `name:` value: the text inside its quotes, or unquoted with any
+  # trailing ` # comment` dropped.
+  function scalar(s,   c, rest) {
+    s = trim(s); c = substr(s, 1, 1)
+    if (c == "\"" || c == q) {
+      rest = substr(s, 2)
+      if (!index(rest, c)) fail("unclosed quote in `" s "`")
+      s = substr(rest, 1, index(rest, c) - 1)
+      rest = trim(substr(rest, index(rest, c) + 1))
+      if (rest != "" && rest !~ /^#/) fail("text after the quoted value `" s "`")
+      return s
+    }
+    sub(/[ \t]+#.*$/, "", s)
+    return trim(s)
   }
   function fail(msg) { print "error: " FILENAME ":" FNR ": " msg > "/dev/stderr"; bad = 1; exit 2 }
   function flush(   n, names, count, i, j, k, key, ref, vals, nv, done, out, outc) {
@@ -72,17 +91,18 @@ ci_names=$(awk -v q="'" '
     }
     job = ""
   }
-  /^jobs:[ \t]*$/ { in_jobs = 1; next }
+  # A key line may end in a ` # comment`; the comment is dropped.
+  /^jobs:([ \t]+#.*)?[ \t]*$/ { in_jobs = 1; next }
   !in_jobs { next }
   /^[ \t]*(#.*)?$/ { next }
   /^[^ ]/ { flush(); in_jobs = 0; next }
-  /^  [A-Za-z0-9_-]+:[ \t]*$/ {
+  /^  [A-Za-z0-9_-]+:([ \t]+#.*)?[ \t]*$/ {
     flush()
-    job = $0; sub(/^  /, "", job); sub(/:[ \t]*$/, "", job)
+    job = $0; sub(/^  /, "", job); sub(/:.*$/, "", job)
     name = ""; has_matrix = 0; in_matrix = 0; split("", matrix)
     next
   }
-  /^    name:/ { name = $0; sub(/^    name:/, "", name); name = unquote(name); next }
+  /^    name:/ { name = $0; sub(/^    name:/, "", name); name = scalar(name); next }
   in_matrix && indent($0) <= matrix_indent { in_matrix = 0 }
   in_matrix && indent($0) == matrix_indent + 2 {
     entry = trim($0)
@@ -93,7 +113,7 @@ ci_names=$(awk -v q="'" '
     matrix[key] = vals
     next
   }
-  /^ +matrix:[ \t]*$/ { has_matrix = 1; in_matrix = 1; matrix_indent = indent($0); next }
+  /^ +matrix:([ \t]+#.*)?[ \t]*$/ { has_matrix = 1; in_matrix = 1; matrix_indent = indent($0); next }
   /^ +matrix:/ { fail("job `" job "`: the matrix is not a block of inline lists") }
   END { if (!bad) flush() }
 ' "$workflow") || exit 2
@@ -130,14 +150,17 @@ done
 
 missing=$(comm -23 <(printf '%s\n' "$required" | sort -u) <(printf '%s\n' "$listed" | sort -u))
 extra=$(comm -13 <(printf '%s\n' "$required" | sort -u) <(printf '%s\n' "$listed" | sort -u))
-for name in $missing; do
+# One name per line: a name with a space stays whole.
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
   echo "error: \`$name\` is a check in $workflow but not in AOS_CI_CHECKS_DEFAULT ($env_file)" >&2
   status=1
-done
-for name in $extra; do
+done <<<"$missing"
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
   echo "error: \`$name\` is in AOS_CI_CHECKS_DEFAULT ($env_file) but no job in $workflow makes it" >&2
   status=1
-done
+done <<<"$extra"
 
 if [ "$status" -eq 0 ]; then
   echo "AOS_CI_CHECKS_DEFAULT matches the $(printf '%s\n' "$listed" | wc -l | tr -d ' ') required checks in $workflow (informational: $informational)"
