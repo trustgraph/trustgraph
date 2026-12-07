@@ -187,9 +187,10 @@ run.
 - **Action pins:** every `uses:` in `ci.yml`, `npm.yml`, `release.yml` and
   `release-plz.yml` is pinned to a full commit SHA, with the tag it was taken
   from as a comment (`actions/checkout@<sha> # v7`). `ci.yml` is pinned too
-  because it shares caches with the publish jobs: its runs on `main` and
-  `next` save Rust and pnpm caches that a tag run of `npm.yml` restores, so a
-  compromised tag there could reach the jobs that publish to npm (#167).
+  because it shares caches with the jobs that build the npm packages: its
+  runs on `main`, the default branch, save Rust and pnpm caches that a tag run
+  of `npm.yml` restores, so a compromised tag there could reach what is
+  published to npm (#167).
   Dependabot bumps the pins in `ci.yml`, `npm.yml` and `release-plz.yml`. For
   `release.yml`, put the new `"<sha> # <tag>"` in
   `[dist.github-action-commits]` and run `dist generate`.
