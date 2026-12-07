@@ -144,8 +144,8 @@ at a time, for scripts that want the pieces.
 | `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
 | `trust add [FILE]` | Add atoms or signed credentials to the local store |
 | `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store. `--signed-only` verifies each stored credential again and skips, with a warning, any that fails |
-| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`) |
-| `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed |
+| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`). A stored `replaces` counts only when its credential verifies (a `did:web` or `did:webvh` issuer from the DID cache only; nothing is fetched); otherwise it is ignored with a warning |
+| `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed. Each stored credential is verified first; if one fails, nothing is written |
 | `trust follow URL\|DOMAIN\|PATH` | Follow a feed: fetch it, verify every atom, store them |
 | `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
 | `trust following [--format]` / `trust unfollow FEED` | List or stop following feeds |
