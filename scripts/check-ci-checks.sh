@@ -10,11 +10,22 @@
 # (include, exclude, a list that is not inline, a matrix job with no name)
 # is an error, never a guess.
 #
+# The jobs block must be in the shape this reads, or it is an error: each job
+# id on a line of its own, `  <id>:` (two spaces, only a ` # comment` after
+# it), its keys four spaces in, and a one-line `name:` value (plain, or quoted
+# with no escapes). Any other line less than four spaces in under `jobs:`
+# (`  extra: {runs-on: x}`, `  extra: &a`, `  extra :`, `  "extra":`), a tab
+# in its first four columns, or a `name:` that is empty, starts with a YAML
+# indicator or runs onto the next line fails, so no spelling hides a job.
+# A CRLF line end reads as LF (one trailing carriage return per line is
+# dropped, as YAML does); a carriage return anywhere else is an error.
+#
 #   usage: scripts/check-ci-checks.sh [<workflow> [<env-file>]]
 #
 # Exit 0 when the names match; 1 when they differ; 2 when a file cannot be
 # read or parsed: no jobs, no AOS_CI_CHECKS_DEFAULT line, a matrix this cannot
-# expand, or a name with an unclosed quote.
+# expand, a name with an unclosed quote, or a jobs-block line in a shape this
+# does not read (above).
 #
 # Tests: scripts/test/test_check_ci_checks.sh.
 set -euo pipefail
@@ -47,8 +58,11 @@ ci_names=$(awk -v q="'" '
   # trailing ` # comment` dropped.
   function scalar(s,   c, rest) {
     s = trim(s); c = substr(s, 1, 1)
+    if (s == "" || s ~ /^#/) fail("job `" job "`: its `name:` has no value on its line")
+    if (s ~ /^([&*!|>{%@`[]|[-?:]([ \t]|$))/) fail("job `" job "`: its name `" s "` starts with a YAML indicator: write it plain or quoted")
     if (c == "\"" || c == q) {
       rest = substr(s, 2)
+      if (c == "\"" && index(rest, "\\")) fail("job `" job "`: escapes in a quoted name are not supported: `" s "`")
       if (!index(rest, c)) fail("unclosed quote in `" s "`")
       s = substr(rest, 1, index(rest, c) - 1)
       rest = trim(substr(rest, index(rest, c) + 1))
@@ -91,18 +105,30 @@ ci_names=$(awk -v q="'" '
     }
     job = ""
   }
+  # A CRLF line end reads as LF; any other carriage return is an error.
+  { sub(/\r$/, "") }
+  /\r/ { fail("a carriage return inside a line") }
   # A key line may end in a ` # comment`; the comment is dropped.
   /^jobs:([ \t]+#.*)?[ \t]*$/ { in_jobs = 1; next }
   !in_jobs { next }
   /^[ \t]*(#.*)?$/ { next }
+  /^\t|^ \t|^  \t|^   \t/ { fail("a tab in the indentation at job depth") }
   /^[^ ]/ { flush(); in_jobs = 0; next }
   /^  [A-Za-z0-9_-]+:([ \t]+#.*)?[ \t]*$/ {
     flush()
     job = $0; sub(/^  /, "", job); sub(/:.*$/, "", job)
     name = ""; has_matrix = 0; in_matrix = 0; split("", matrix)
+    first = 1; after_name = 0
     next
   }
-  /^    name:/ { name = $0; sub(/^    name:/, "", name); name = scalar(name); next }
+  # Fail closed: a line at job depth that is not a job id line above could
+  # be a job spelled another way (`  extra: {runs-on: x}`, `  extra :`).
+  indent($0) < 4 { fail("unrecognised line at job depth: `" $0 "`: write a job id as `  <id>:`, alone on its line") }
+  job == "" { fail("a line before the first job: `" $0 "`: indent job ids two spaces") }
+  first { first = 0; if (indent($0) != 4) fail("job `" job "`: indent its keys four spaces") }
+  after_name { after_name = 0; if (indent($0) > 4) fail("job `" job "`: its `name:` runs onto the next line") }
+  $0 ~ ("^    ([\"" q "]name[\"" q "]|name[ \t]+):") { fail("job `" job "`: write its name key as `name:`") }
+  /^    name:([ \t]|$)/ { name = $0; sub(/^    name:/, "", name); name = scalar(name); after_name = 1; next }
   in_matrix && indent($0) <= matrix_indent { in_matrix = 0 }
   in_matrix && indent($0) == matrix_indent + 2 {
     entry = trim($0)
