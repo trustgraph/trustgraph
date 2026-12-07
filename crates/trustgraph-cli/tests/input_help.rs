@@ -139,6 +139,22 @@ fn bom_prefixed_did_log_resolves() {
     assert!(resolved.contains(&did), "{resolved}");
 }
 
+#[test]
+fn bom_prefixed_did_witness_file_resolves() {
+    // A did:webvh log whose entries need witness proofs (the didwebvh vectors).
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../trustgraph-core/tests/vectors/didwebvh/witness-threshold");
+    let log = dir.join("did.jsonl");
+    let witness = std::fs::read_to_string(dir.join("did-witness.json")).unwrap();
+    let did = "did:webvh:QmaaKkr6nu7uSTpjSfAr3r7xBezNZGpWu6Gwtgqr6A4ynC:example.com";
+
+    let env = Env::new();
+    let bom_witness = env.file("bom-did-witness.json", &format!("{BOM}{witness}"));
+    let resolved =
+        env.run(&["--offline", "did", "resolve", did, "--log", log.to_str().unwrap(), "--witness", &bom_witness], "");
+    assert!(resolved.contains(did), "{resolved}");
+}
+
 /// The `- <name>: <doc>` entry for `name` in `trust convert --help`, with its
 /// wrapped lines joined.
 fn help_entry(help: &str, name: &str) -> String {

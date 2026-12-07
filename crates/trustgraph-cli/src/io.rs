@@ -1,6 +1,6 @@
 //! Reading JSON input and writing JSON output.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 
@@ -42,6 +42,13 @@ pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
         bail!("{name}: no input");
     }
     Ok(values)
+}
+
+/// Reads the text file at `path`, without a leading UTF-8 byte order mark
+/// (see [`strip_bom`]).
+pub fn read_text(path: &Path) -> Result<String> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(strip_bom(&text).to_owned())
 }
 
 /// Drops a leading UTF-8 byte order mark (U+FEFF), which Windows editors and
