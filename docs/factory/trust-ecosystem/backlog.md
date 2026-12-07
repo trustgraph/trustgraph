@@ -6,6 +6,24 @@ adapters. Facts come from the factory research (2026-12-02) and the code at
 `trustgraph/trustgraph` commit `6c824a0`. Effort sizes are the research's
 estimates, which are inferences, not measurements.
 
+**Status** (checked against the code and `trust --help` on `next` at `e719215`,
+2026-12-06). Commands marked *(proposed)* are not in the CLI yet.
+
+| Item | Status | Where it shipped |
+|---|---|---|
+| 1. Context and JSON Schema | Done, except `trust schema print` and generating the schemas from the Rust types | `schema/v1/`; `crates/trustgraph-core/tests/vectors.rs`; `tests/js/interop.mjs` |
+| 2. Conformance oracle (L5) | Done, except `SHA256SUMS`, CODEOWNERS and a JS lockfile (the W3C vectors are Rust unit tests in `credential.rs`) | `tests/js/interop.mjs`, run in `.github/workflows/ci.yml` |
+| 3. Credential `id`, atom URI, LinkedClaim profile | Open | |
+| 4. `didwebvh-rs` spike | Done by decision: a pure validator in core, with `didwebvh-rs` logs as test vectors; no ADR | `crates/trustgraph-core/src/did/webvh.rs`, `crates/trustgraph-core/tests/didwebvh_vectors.rs` |
+| 5. Verification beyond did:key | Done | `trustgraph_core::api::verify_with`; `verifyWith` in `crates/trustgraph-wasm` |
+| 6. did:webvh create and publish | Done, as `trust did webvh create` | `crates/trustgraph-cli/src/did.rs`; `docs/identity.md` |
+| 7. did:webvh rotation and resolution | Done, as `trust did webvh rotate` and `trust did resolve` | `crates/trustgraph-cli/src/resolver.rs` |
+| 8. Revocation | Open; `trust atom --replaces` supersedes a credential, but there is no status list | |
+| 9. Signed HTTPS feeds | Done, except discovery through a DID `service` entry | `trust publish`, `trust follow`, `trust pull`; `docs/feeds.md` |
+| 10. Reputon export | Done, both directions | `trust convert --to reputon`, `--from reputon`; `crates/trustgraph-core/src/reputon.rs` |
+| 11. NIP-85 export | Open; `trust convert --to nostr-label` writes NIP-32 labels, not NIP-85 | |
+| 12. AT Protocol labels import | Open; `trust convert --to atproto-label` exports only | |
+
 **Risk classes** (from the factory's autonomy ladder):
 - **signing code: human-gated**: touches what is signed, hashed or verified, key
   material, or protected oracle paths (vectors, verification tests). Never
@@ -17,10 +35,11 @@ L4 behavioural (trycmd transcripts, insta snapshots, JSON Schema) · L5 independ
 verification (cross-implementation) · L6 hidden holdouts · L7 human review.
 
 **Naming decisions to settle before filing items 6, 7, 10–12:** `trust id` already
-prints content IDs, so identity work goes under `trust key …` and a new
-`trust resolve`; the roadmap's `trust convert --to reputon` vs the research's
+prints content IDs, so identity work went under `trust did …` (`trust did resolve`,
+`trust did webvh create`, `trust did webvh rotate`); the roadmap's `trust convert --to reputon` vs the research's
 `trust export --format …` (suggested: `convert` for pure unsigned mappings, `export`
-for anything that signs with another key or touches the network).
+for anything that signs with another key or touches the network). Shipped: `convert`
+for reputons and labels; no `trust export` yet.
 
 ---
 
@@ -34,7 +53,7 @@ for anything that signs with another key or touches the network).
   `value`, `extra`; `schema/v1/trust-atom.schema.json` and
   `schema/v1/trust-atom-credential.schema.json` generated from the Rust types
   (`schemars`, research suggestion); `trust schema print [context|atom|credential]`
-  prints them (embedded at build time, no network). Do **not** change the context URL
+  *(proposed)* prints them (embedded at build time, no network). Do **not** change the context URL
   constant or add `credentialSchema` to signed output (that is item 3/8 territory).
 - **Acceptance:**
   - [ ] `trust schema print context` output is byte-identical to `schema/v1/context.jsonld`.
@@ -67,7 +86,7 @@ for anything that signs with another key or touches the network).
   signed. Trust Atom credentials lack an `id`. Making atoms addressable is the cheap
   "play nice with LinkedClaims/LinkedTrust" deliverable and a prerequisite for feeds.
 - **Scope:** decide the URI form (research options: `https://<feed>/atoms/<Qm…>`,
-  `urn:multihash:<…>`, `hl:` hashlink); `trust atom uri <id|file>`; optionally add
+  `urn:multihash:<…>`, `hl:` hashlink); `trust atom uri <id|file>` *(proposed)*; optionally add
   `id` to the credential envelope (atom content ID unchanged); a one-page profile doc
   (`schema/v1/linkedclaims-profile.md`) mapping atom fields to LinkedClaim terms (see
   `reputation-formats/references/linkedclaims.md`).
@@ -118,7 +137,9 @@ for anything that signs with another key or touches the network).
 
 - **Why:** Solves the roadmap's "publish over HTTPS" with a ratified spec using the
   same cryptosuite; did:key stays the zero-infra default.
-- **Scope:** `trust key new <name> --method webvh --domain <d> [--path a:b]` builds the
+- **Shipped as** `trust did webvh create --domain <d> [--path …] [--prerotate]`, which
+  writes `did.jsonl` for the key named by `--key`.
+- **Scope (original draft; `--method` and `key publish` were not built):** `trust key new <name> --method webvh --domain <d> [--path a:b]` builds the
   first log entry (SCID via JCS + SHA-256 multihash + base58btc; `method:
   "did:webvh:1.0"`; `updateKeys`; pre-rotation `nextKeyHashes` on by default,
   proposal); `trust key publish <name> --out DIR` writes `.well-known/did.jsonl` (or
@@ -132,12 +153,14 @@ for anything that signs with another key or touches the network).
 - **Verification:** L1, L2, L4, L5.
 - **Risk class:** signing code: human-gated. Effort: M (shared with item 7).
 
-## 7. did:webvh rotation and `trust resolve`
+## 7. did:webvh rotation and `trust did resolve`
 
 - **Why:** Key rotation is a roadmap Phase 5 item that did:key can't do. Resolution
   lets `trust add`/`verify` accept atoms from webvh identities.
-- **Scope:** `trust key rotate <name>` appends a log entry (new `updateKeys` must match
-  prior `nextKeyHashes`); `trust resolve <did>` fetches `did.jsonl` over HTTPS (CLI
+- **Shipped as** `trust did webvh rotate` and `trust did resolve <did>`; `verify` resolves
+  did:web and did:webvh issuers and honours `--offline`.
+- **Scope (original draft; `key rotate` shipped as `did webvh rotate`):** `trust key rotate <name>` appends a log entry (new `updateKeys` must match
+  prior `nextKeyHashes`); `trust did resolve <did>` fetches `did.jsonl` over HTTPS (CLI
   crate), validates the whole log, honours `ttl` caching in the store, prints the DID
   document; `verify`/`add` resolve webvh issuers when online, and fail clearly offline.
 - **Acceptance:**
@@ -155,7 +178,7 @@ for anything that signs with another key or touches the network).
 - **Scope:** in-house generator (≥131,072 bits, index 0 = left-most bit, GZIP,
   multibase base64url `u`); `credentialStatus` (`BitstringStatusListEntry`,
   `statusPurpose: revocation`, random `statusListIndex`) added to newly signed atoms
-  when the user has a status list; `trust revoke <atom-id>` flips the bit, re-signs
+  when the user has a status list; `trust revoke <atom-id>` *(proposed)* flips the bit, re-signs
   the `BitstringStatusListCredential`, and emits a signed retraction atom; `trust
   verify` checks status when online and reports "unchecked" offline (proposal).
   `ssi-status` 0.8.1 optional, verify-only cross-check.
@@ -208,7 +231,8 @@ for anything that signs with another key or touches the network).
   in the keystore; signed link atom did:key → npub; `trust export --format nip85
   --topic …` emits kind 30382 (pubkey targets) / 30385 (URL or hashtag targets) with
   `rank` (rule decided in the issue: `(score+1)*50` vs clamp), kind 0 service profile;
-  optional `--publish <relay>`; `trust import --format nip85 --provider <npub>`.
+  optional `--publish <relay>`; `trust import --format nip85 --provider <npub>`
+  (`trust export` and `trust import` are *proposed*).
   `nostr`/`nostr-sdk` (MIT) behind a `nostr` feature.
 - **Acceptance:**
   - [ ] Events verify with an independent Nostr implementation (L5).
@@ -223,7 +247,7 @@ for anything that signs with another key or touches the network).
   value; importing them brings Bluesky moderation/curation signals into the lens
   cheaply. Exporting as a labeler is server work: deferred.
 - **Scope:** per `reputation-formats/references/atproto-labels.md`: `trust import
-  --format atproto-labels --labeler <did>` via `queryLabels`/`subscribeLabels`
+  --format atproto-labels --labeler <did>` *(proposed)* via `queryLabels`/`subscribeLabels`
   (`atrium-api`, MIT, CLI crate); verify `sig` with the labeler's `#atproto_label` key
   (resolve did:plc/did:web); map `val` → content, configurable value mapping, `neg` →
   retraction, `exp` honoured; store as unsigned atoms with `extra.via`.
@@ -236,9 +260,9 @@ for anything that signs with another key or touches the network).
 
 ---
 
-**Next tier (not drafted yet):** foreign DID resolution (`trust resolve` for did:web,
-did:jwk, did:pkh via optional `ssi`, did:peer via Affinidi, did:plc via HTTP,
+**Next tier (not drafted yet):** foreign DID resolution (`trust did resolve` already
+handles did:key, did:web and did:webvh; extend it to did:jwk, did:pkh via optional `ssi`, did:peer via Affinidi, did:plc via HTTP,
 `--universal-resolver` fallback), verifying foreign VCs as evidence (Open Badges 3.0),
 TRQP client, TSP transport, upstreaming eddsa-jcs-2022 to spruceid/ssi, and the lens
 algorithm comparison. Draft them with the `standards-map` checklist when items 1–9
-have shipped.
+have shipped (open: 3 and 8, and the remainders of 1, 2 and 9).

@@ -5,13 +5,18 @@ use std::io::{self, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
-use serde_json::Value as Json;
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json};
 
 /// Reads every JSON value from `path` (or stdin for `None` / `-`). Accepts a
 /// single document, NDJSON, or concatenated JSON; or whitespace-separated
 /// compact JWS tokens (`eyJ…`), returned as JSON strings. A leading UTF-8
 /// byte order mark is ignored.
+///
+/// An object with the same key twice, at any depth, is an error naming the
+/// key: `serde_json` alone would keep the last one silently (RFC 8259 leaves
+/// duplicate names undefined; I-JSON, RFC 7493, forbids them).
 pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
     let (reader, name): (Box<dyn Read>, String) = match path {
         Some(p) if p.as_os_str() != "-" => (
@@ -33,9 +38,11 @@ pub fn read_json(path: Option<&Path>) -> Result<Vec<Json>> {
         text.split_whitespace().map(|token| Json::String(token.to_owned())).collect()
     } else {
         serde_json::Deserializer::from_str(text)
-            .into_iter::<Json>()
+            .into_iter::<Unique>()
             .enumerate()
-            .map(|(n, v)| v.with_context(|| format!("{name}: item {} is not valid JSON", n + 1)))
+            .map(|(n, v)| {
+                v.map(|Unique(json)| json).with_context(|| format!("{name}: item {} is not valid JSON", n + 1))
+            })
             .collect::<Result<Vec<_>>>()?
     };
     if values.is_empty() {
@@ -56,6 +63,80 @@ pub fn read_text(path: &Path) -> Result<String> {
 /// parser ignore it.
 pub fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// A JSON value whose objects have no duplicate keys, at any depth.
+struct Unique(Json);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueVisitor).map(Unique)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for UniqueVisitor {
+    type Value = Json;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> std::result::Result<Json, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+struct UniqueVisitor;
+
+impl<'de> Visitor<'de> for UniqueVisitor {
+    type Value = Json;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> std::result::Result<Json, E> {
+        Ok(Json::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> std::result::Result<Json, E> {
+        Ok(v.into())
+    }
+
+    fn visit_u64<E>(self, v: u64) -> std::result::Result<Json, E> {
+        Ok(v.into())
+    }
+
+    fn visit_f64<E>(self, v: f64) -> std::result::Result<Json, E> {
+        Ok(serde_json::Number::from_f64(v).map_or(Json::Null, Json::Number))
+    }
+
+    fn visit_str<E>(self, v: &str) -> std::result::Result<Json, E> {
+        Ok(Json::String(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> std::result::Result<Json, E> {
+        Ok(Json::String(v))
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Json, E> {
+        Ok(Json::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Json, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(UniqueVisitor)? {
+            items.push(item);
+        }
+        Ok(Json::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Json, A::Error> {
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(de::Error::custom(format_args!("duplicate key `{key}`")));
+            }
+            let value = map.next_value_seed(UniqueVisitor)?;
+            object.insert(key, value);
+        }
+        Ok(Json::Object(object))
+    }
 }
 
 /// Writes JSON values, one per line (or pretty-printed).
