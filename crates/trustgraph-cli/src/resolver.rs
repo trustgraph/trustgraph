@@ -392,8 +392,8 @@ mod tests {
     /// the verified log per hit (#187).
     #[test]
     fn repeat_lookups_share_the_memoized_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keypair = Keypair::from_seed(&[7; 32]);
         let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
         let resolver = Resolver::new(&home, true).unwrap();
