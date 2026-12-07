@@ -20,7 +20,10 @@
   "types": "trustgraph.d.ts",
   "files": [
     "index.js",
-    "trustgraph.d.ts"
+    "binding.js",
+    "*.node",
+    "trustgraph.d.ts",
+    "LICENSE"
   ],
   "engines": {
     "node": ">= 22"
@@ -39,7 +42,8 @@
     ]
   },
   "scripts": {
-    "build": "napi build --platform --release && node -e \"require('fs').copyFileSync('../../bindings/trustgraph.d.ts', 'trustgraph.d.ts')\"",
+    "build": "napi build --platform --release --js binding.js && node -e \"require('fs').copyFileSync('../../bindings/trustgraph.d.ts', 'trustgraph.d.ts')\"",
+    "prepack": "node -e \"for (const [from, to] of [['../../LICENSE', 'LICENSE'], ['../../bindings/trustgraph.d.ts', 'trustgraph.d.ts']]) require('fs').copyFileSync(from, to)\"",
     "test": "node ../../tests/js/smoke.mjs index.js"
   },
   "devDependencies": {

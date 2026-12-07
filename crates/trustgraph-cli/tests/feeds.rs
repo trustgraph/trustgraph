@@ -311,6 +311,41 @@ fn rejects_tampered_feeds_and_stores_nothing() {
     assert_eq!(bob.run(&["following"]), "");
 }
 
+/// See #155: pull, like follow, verifies the whole feed before it stores
+/// any of it, so one bad atom among good ones stores nothing.
+#[test]
+fn pull_of_a_feed_with_one_bad_atom_stores_nothing() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    alice.rate("https://ramen.example", "0.5");
+    let dir = tempfile::tempdir().unwrap();
+    alice.publish(dir.path(), &[]);
+    let path = dir.path().to_str().unwrap();
+    let original = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    // Line 1 stays good; line 2's value changes under a re-signed index.
+    let tampered = original.replace("\"value\":\"0.5\"", "\"value\":\"-1\"");
+    assert_ne!(tampered, original);
+    assert!(tampered.lines().next() == original.lines().next(), "the first atom is untouched");
+    resign(dir.path(), &alice.keypair(), &tampered);
+
+    // A one-off pull of a feed Bob does not follow.
+    bob.cmd()
+        .args(["pull", path])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("verification failed").and(predicate::str::contains("line 2")));
+    assert_eq!(bob.run(&["query"]), "");
+
+    // A followed feed that goes bad later: its pull stores nothing new.
+    let carol = User::new();
+    alice.publish(dir.path(), &[]);
+    carol.run(&["follow", "--no-pull", path]);
+    resign(dir.path(), &alice.keypair(), &tampered);
+    carol.cmd().args(["pull"]).assert().failure().stderr(predicate::str::contains("verification failed"));
+    carol.cmd().args(["pull", path]).assert().failure();
+    assert_eq!(carol.run(&["query"]), "");
+}
+
 #[test]
 fn pins_the_owner_and_refuses_rollbacks() {
     let (alice, bob) = (User::new(), User::new());

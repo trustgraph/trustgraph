@@ -162,7 +162,8 @@ the same key twice is an error, and an atom must be a JSON object. Add `--pretty
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
-so an atom is stored once. If a crashed run leaves that file behind, `trust
+so an atom is stored once. A run's new atoms go in as one append: if the
+write fails (a full disk), none of them stay stored. If a crashed run leaves that file behind, `trust
 add` says so after 10 seconds; delete it when no other `trust` is running.
 
 **Output formats.** Output is JSON (one object per line) unless you ask for
@@ -356,7 +357,10 @@ fn main() -> Result<(), trustgraph_core::Error> {
 
 Both npm packages have the same API ([types](bindings/trustgraph.d.ts)). In a
 browser, the WebAssembly package loads its `.wasm` first with `await init()`;
-Node and the native package need no init. Bundler and plain-ESM setups:
+Node and the native package need no init. The web build exports both
+initializers, `init` (the default export) and `initSync`, typed in
+[`bindings/trustgraph-wasm.d.ts`](bindings/trustgraph-wasm.d.ts). Bundler and
+plain-ESM setups:
 [the wasm quickstart](crates/trustgraph-wasm/README.md#browser-quickstart).
 
 ```ts
@@ -424,6 +428,7 @@ pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node   # 
 scripts/build-wasm-package.sh             # WebAssembly package → target/npm/trustgraph-wasm
 node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 pnpm run typecheck
+pnpm run typecheck:wasm                   # after the WebAssembly build
 ```
 
 The signing code is checked against the W3C `eddsa-jcs-2022` test vectors

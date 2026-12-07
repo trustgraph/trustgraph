@@ -4,6 +4,8 @@ import type * as TG from "../../bindings/trustgraph";
 
 declare const tg: typeof TG;
 
+const semver: string = tg.version();
+
 const me: TG.KeyInfo = tg.generateKeypair();
 const fromSeed: TG.KeyInfo = tg.keypairFromSeed(crypto.getRandomValues(new Uint8Array(32)));
 const credential: TG.Credential = tg.signAtom(
@@ -17,6 +19,9 @@ const view: TG.LensEntry[] = tg.lens([credential, { source: "urn:a", target: "ur
 const best: number = view[0]?.score ?? 0;
 const rollups: TG.TrustAtom[] = tg.rollup([credential], me.did, null, new Date().toISOString());
 const id: string = tg.atomId(rollups[0]!);
+const parsed: TG.TrustAtom = tg.parseAtom(credential);
+const canonical: string = tg.canonicalAtom(parsed);
+const unsigned: TG.Credential = tg.toCredential({ source: me.did, target: "urn:b", value: 1 });
 const credentialId: string = tg.credentialId(credential);
 const replacing: TG.Credential = tg.signAtom(
   { source: me.did, target: "https://sushi.example", value: "1", replaces: `ipfs://${credentialId}` },
@@ -66,6 +71,6 @@ tg.lens([], me.did, { depth: "3" });
 tg.renderLens([], me.did, "svg");
 
 export {
-  atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid,
+  semver, canonical, unsigned, atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid,
   feedOwner, feedDigest, fedWith, rating, sampleSize, back, jwtValid, jwtWith, level, fromPeer, csv, labels, events, reviews,
 };
