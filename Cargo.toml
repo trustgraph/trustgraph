@@ -36,7 +36,12 @@ napi-derive = "3"
 napi-build = "2"
 thiserror = "2.0"
 # Blocking HTTPS for `trust follow` / `trust pull` (rustls, no async runtime).
-ureq = "3.5"
+# The TLS provider is pinned to ring: from 3.6, ureq's `rustls` feature uses
+# aws-lc-rs, so take ureq without a provider and give each agent ring in
+# `trustgraph-cli/src/http.rs` (#117). Keep `rustls` on ring only (no
+# default features).
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
 assert_cmd = "2.2"
 hex = "0.4"

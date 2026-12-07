@@ -16,8 +16,16 @@
 // plain object or array instead. An options object (`LensOptions`,
 // `WebvhOptions`, `IjvCsvOptions`) with an unknown field throws, e.g.
 // "options: unknown field `signedonly`". Both also throw on JSON input nested
-// over 128 levels deep or cyclic, and on a non-string where a string is
-// expected (`code: "StringExpected"`).
+// over 128 levels deep or cyclic, on an array whose `length` is over
+// 10,000,000 (checked before any element is read, so a proxy that reports
+// 2**32-1 throws at once: "items: input array longer than 10000000 items"),
+// and on a non-string where a string is expected (`code: "StringExpected"`).
+// A Proxy-wrapped array reads as an array, as `Array.isArray` says. A safe
+// integer (`Number.isSafeInteger`) reads as an integer, any other number as a
+// float. A JavaScript exception thrown while an input is read (a getter, a
+// proxy trap, a revoked proxy) throws "<argument>: cannot read <JSON
+// Pointer>" (or "cannot read the input"), e.g. "atom: cannot read /content",
+// never the exception itself.
 
 /** One statement of trust: `source` trusts `target`, about `content`, `value` much. */
 export interface TrustAtom {
