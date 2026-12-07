@@ -25,6 +25,7 @@ clap_complete.workspace = true
 dialoguer.workspace = true
 directories.workspace = true
 jiff = { workspace = true, features = ["std"] }
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true

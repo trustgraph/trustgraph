@@ -29,6 +29,9 @@ a local check mirrors a CI step.
 The JS suites need Node (`.nvmrc`, latest LTS) and pnpm (`packageManager` in
 `package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
 target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
+When a version manager provides pnpm, a shell that has not activated it
+(an agent's non-interactive shell, say) does not find `pnpm`.
+Run it through the manager instead, e.g. `mise exec -- pnpm install --frozen-lockfile`.
 
 ## Running a suite
 

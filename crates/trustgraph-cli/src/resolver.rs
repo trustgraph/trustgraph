@@ -9,9 +9,14 @@
 //! one more chance per run: the DID is fetched again and the signature
 //! checked again ([`Resolver::with_resolved`]), so a key rotation shows up
 //! as soon as it is used, not when the cache expires.
+//!
+//! Each `did:web` or `did:webvh` is resolved at most once per run: the
+//! outcome, a failure included, is remembered until the command exits
+//! ([`Resolver::resolve`]), so N credentials from one issuer cost one
+//! lookup even when the cache can't be written.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -26,6 +31,7 @@ use trustgraph_core::did::webvh::{self, DidLog};
 use trustgraph_core::did::{self, DidDocument, Method, Resolved};
 use trustgraph_core::{ContentId, Did, TrustAtom, api, credential, jose};
 
+use crate::did::Signer;
 use crate::home::Home;
 
 /// Largest document or log accepted.
@@ -48,6 +54,7 @@ struct Cached {
 
 #[derive(Debug)]
 pub struct Resolver {
+    home: Home,
     cache_dir: PathBuf,
     offline: bool,
     origin_override: Option<String>,
@@ -56,8 +63,11 @@ pub struct Resolver {
     agent: OnceCell<ureq::Agent>,
     /// DIDs fetched over the network in this run (or attempted).
     fetched: RefCell<HashSet<String>>,
-    /// DIDs whose next resolution skips the cache.
+    /// DIDs whose next resolution skips the cache (and `resolved`).
     bypass_cache: RefCell<HashSet<String>>,
+    /// What each `did:web` and `did:webvh` resolved to in this run, or why
+    /// it did not resolve.
+    resolved: RefCell<HashMap<String, Result<Resolved, String>>>,
 }
 
 impl Resolver {
@@ -70,12 +80,14 @@ impl Resolver {
             }
         }
         Ok(Self {
+            home: home.clone(),
             cache_dir: home.cache_dir().join("did"),
             offline,
             origin_override,
             agent: OnceCell::new(),
             fetched: RefCell::default(),
             bypass_cache: RefCell::default(),
+            resolved: RefCell::default(),
         })
     }
 
@@ -102,16 +114,56 @@ impl Resolver {
     }
 
     /// Resolves any supported DID (`did:key`, `did:web`, `did:webvh`).
+    ///
+    /// A `did:web` or `did:webvh` is looked up once per run: later calls
+    /// get the same document, or the same error, without touching the cache
+    /// or the network. Only [`Self::with_resolved`]'s one refetch after a
+    /// failed signature looks it up again; if that refetch fails, the
+    /// earlier outcome stands.
     pub fn resolve(&self, did: &str) -> Result<Resolved> {
         let (did, rest) = did::split_did_url(did);
         if !rest.is_empty() {
             bail!("expected a DID, not a DID URL: `{did}{rest}`");
         }
-        match Method::of(did)? {
-            Method::Key => Ok(Resolved::did_key(&did.parse::<Did>()?)),
-            Method::Web => self.resolve_web(did),
-            Method::WebVh => Ok(Resolved::Log(self.resolve_webvh(did)?)),
+        let method = Method::of(did)?;
+        match method {
+            Method::Key => return Ok(Resolved::did_key(&did.parse::<Did>()?)),
+            Method::Web | Method::WebVh => {}
             _ => bail!("cannot resolve `{did}`: only did:key, did:web and did:webvh are supported"),
+        }
+        let refetch = self.bypass_cache.borrow().contains(did);
+        if !refetch {
+            if let Some(outcome) = self.resolved.borrow().get(did) {
+                return outcome.clone().map_err(|err| anyhow!(err));
+            }
+        }
+        let outcome =
+            if method == Method::Web { self.resolve_web(did) } else { self.resolve_webvh(did).map(Resolved::Log) };
+        let outcome = outcome.map_err(|err| self.explain_own_did(did, err));
+        let mut resolved = self.resolved.borrow_mut();
+        if outcome.is_ok() || !refetch || !resolved.contains_key(did) {
+            resolved.insert(did.to_owned(), outcome.as_ref().map(Clone::clone).map_err(|err| format!("{err:#}")));
+        }
+        outcome
+    }
+
+    /// Adds the likely cause to a failed lookup of the user's own DID: a
+    /// key in this home signs for it (as `trust atom --key NAME` would), so
+    /// it is most likely not published yet.
+    fn explain_own_did(&self, did: &str, err: anyhow::Error) -> anyhow::Error {
+        if self.offline {
+            return err;
+        }
+        let own = self.home.list_keys().unwrap_or_default().into_iter().find_map(|(name, _)| {
+            let identity = self.home.load_identity(&name).ok().flatten()?;
+            let signs = identity.did == did && Signer::load(&self.home, &name).is_ok_and(|s| s.did() == did);
+            signs.then_some(name)
+        });
+        match own {
+            Some(name) => err.context(format!(
+                "{did} is your own DID (key `{name}`): it is not published yet, or its host is unreachable"
+            )),
+            None => err,
         }
     }
 
@@ -164,6 +216,7 @@ impl Resolver {
     pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<DidLog> {
         let verified = webvh::verify_log(did, &log, witness.as_deref(), Some(Timestamp::now()))?;
         self.store(&Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness });
+        self.resolved.borrow_mut().insert(did.to_owned(), Ok(Resolved::Log(verified.clone())));
         Ok(verified)
     }
 

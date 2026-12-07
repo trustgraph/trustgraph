@@ -10,7 +10,9 @@
 //! Several `trust` processes may add to one store at once. Each append holds
 //! a lock file next to the store (`atoms.ndjson.lock`) while it re-reads what
 //! other processes appended, checks for a duplicate and writes, so the store
-//! never holds the same record twice.
+//! never holds the same record twice. A command's records go in as one
+//! batch ([`Store::add_all`]): one append under one lock, cut back on a
+//! failed write, so a run stores all of its new records or none.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -43,6 +45,9 @@ pub struct Store {
     loaded: u64,
     /// How long [`Store::add`] waits for another process's lock.
     lock_timeout: Duration,
+    /// Tests only: write this many bytes of a batch, then fail.
+    #[cfg(test)]
+    fail_write_after: Option<usize>,
 }
 
 /// How long [`Store::add`] waits for the lock file before giving up.
@@ -108,6 +113,8 @@ impl Store {
             unterminated: false,
             loaded: 0,
             lock_timeout: LOCK_TIMEOUT,
+            #[cfg(test)]
+            fail_write_after: None,
         };
         let bytes = match fs::read(&store.path) {
             Ok(bytes) => bytes,
@@ -182,34 +189,73 @@ impl Store {
     /// Holds the store's lock file while it reads other processes' appends,
     /// checks and writes, waiting up to 10 seconds for another process's lock.
     pub fn add(&mut self, record: Record) -> Result<bool> {
-        if self.ids.contains(&record.id) {
-            return Ok(false);
+        Ok(self.add_all(vec![record])?.first().copied().unwrap_or(false))
+    }
+
+    /// Adds a batch of records, all or none: one locked append of the whole
+    /// batch. Returns, for each record in order, whether it was added
+    /// (`false` for one already stored, by this process or another, or
+    /// earlier in the batch).
+    ///
+    /// When the write fails partway, the file is cut back to its length
+    /// before the write, so nothing of the batch stays stored. If even that
+    /// fails, the error says so and names the bytes that may remain.
+    pub fn add_all(&mut self, records: Vec<Record>) -> Result<Vec<bool>> {
+        if records.iter().all(|r| self.ids.contains(&r.id)) {
+            return Ok(vec![false; records.len()]);
         }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let _lock = StoreLock::acquire(lock_path(&self.path), self.lock_timeout)?;
         self.refresh()?;
-        if self.ids.contains(&record.id) {
-            return Ok(false);
+        let mut batch = HashSet::new();
+        let added: Vec<bool> = records.iter().map(|r| !self.ids.contains(&r.id) && batch.insert(r.id)).collect();
+        if batch.is_empty() {
+            return Ok(added);
         }
         // After a crash mid-append the file ends in a partial line: start
-        // on a fresh line so the new record is not glued to it.
-        let mut line = if self.unterminated { "\n".to_owned() } else { String::new() };
-        line.push_str(&serde_json::to_string(&record)?);
-        line.push('\n');
-        // Under the lock nobody else writes, so the file now ends with this line.
-        self.loaded = OpenOptions::new()
+        // on a fresh line so the first new record is not glued to it.
+        let mut text = if self.unterminated { "\n".to_owned() } else { String::new() };
+        for (record, _) in records.iter().zip(&added).filter(|(_, added)| **added) {
+            text.push_str(&serde_json::to_string(record)?);
+            text.push('\n');
+        }
+        let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
-            .and_then(|mut f| f.write_all(line.as_bytes()).and_then(|()| f.metadata()))
-            .with_context(|| format!("writing {}", self.path.display()))?
-            .len();
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        let before = file.metadata().with_context(|| format!("reading {}", self.path.display()))?.len();
+        #[cfg(test)]
+        let fail_after = self.fail_write_after;
+        #[cfg(not(test))]
+        let fail_after = None;
+        if let Err(e) = write_batch(&mut file, text.as_bytes(), fail_after) {
+            drop(file);
+            // A separate handle: on Windows an append-only one cannot truncate.
+            let rollback = OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.set_len(before).and_then(|()| f.sync_data()));
+            let e = anyhow::Error::new(e).context(format!("writing {}", self.path.display()));
+            return Err(match rollback {
+                Ok(()) => e.context("nothing from this run was stored"),
+                Err(r) => e.context(format!(
+                    "could not undo a partial write ({r}): {} may end with part of this run's records after byte \
+                     {before}; the next open skips an incomplete line",
+                    self.path.display()
+                )),
+            });
+        }
+        // Under the lock nobody else writes, so the file now ends with this batch.
+        self.loaded = before + text.len() as u64;
         self.unterminated = false;
-        self.ids.insert(record.id);
-        self.records.push(record);
-        Ok(true)
+        for (record, _) in records.into_iter().zip(&added).filter(|(_, added)| **added) {
+            self.ids.insert(record.id);
+            self.records.push(record);
+        }
+        Ok(added)
     }
 
     /// Records matching `query`, in the order they were added.
@@ -221,6 +267,17 @@ impl Store {
     fn len(&self) -> usize {
         self.records.len()
     }
+}
+
+/// Writes a whole batch in one call and flushes it. Tests pass
+/// `fail_after` to write that many bytes and then fail, as a full disk would.
+fn write_batch(file: &mut File, bytes: &[u8], fail_after: Option<usize>) -> std::io::Result<()> {
+    if let Some(n) = fail_after {
+        file.write_all(&bytes[..n.min(bytes.len())])?;
+        return Err(std::io::Error::other("forced write failure"));
+    }
+    file.write_all(bytes)?;
+    file.flush()
 }
 
 /// The lock file for the store at `path`: the same name plus `.lock`.
@@ -324,5 +381,62 @@ mod tests {
         assert!(lock_path(&path).exists(), "another process's lock is left alone");
         fs::remove_file(lock_path(&path)).unwrap();
         assert!(store.add(record("urn:a", "urn:b")).unwrap());
+    }
+
+    #[test]
+    fn add_all_writes_a_batch_once_and_deduplicates_within_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(record("urn:a", "urn:b")).unwrap());
+        let batch = vec![record("urn:a", "urn:b"), record("urn:a", "urn:c"), record("urn:a", "urn:c")];
+        assert_eq!(store.add_all(batch).unwrap(), [false, true, false]);
+        assert_eq!(store.add_all(Vec::new()).unwrap(), Vec::<bool>::new());
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+        assert_eq!(Store::open(&path).unwrap().records, store.records);
+        assert!(!lock_path(&path).exists());
+    }
+
+    #[test]
+    fn a_failed_batch_write_leaves_the_store_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(record("urn:a", "urn:b")).unwrap());
+        let before = fs::read(&path).unwrap();
+
+        // The disk fills partway through the second record of three.
+        let first_line = serde_json::to_string(&record("urn:a", "urn:c")).unwrap().len() + 1;
+        store.fail_write_after = Some(first_line + 10);
+        let batch = vec![record("urn:a", "urn:c"), record("urn:a", "urn:d"), record("urn:a", "urn:e")];
+        let err = format!("{:#}", store.add_all(batch.clone()).unwrap_err());
+        assert!(err.contains("nothing from this run was stored") && err.contains("forced write failure"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), before, "the partial batch is cut back off");
+        assert_eq!(store.len(), 1, "the handle holds none of the batch");
+        assert!(!lock_path(&path).exists(), "the lock is released on failure");
+
+        // The same batch goes in whole once the disk has room.
+        store.fail_write_after = None;
+        assert_eq!(store.add_all(batch).unwrap(), [true, true, true]);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.len(), 4);
+        assert_eq!(reopened.warnings().len(), 0);
+    }
+
+    #[test]
+    fn a_failed_batch_after_a_crashed_append_keeps_the_partial_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(record("urn:a", "urn:b")).unwrap());
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"partial").unwrap();
+        let before = fs::read(&path).unwrap();
+        store.fail_write_after = Some(5);
+        assert!(store.add_all(vec![record("urn:a", "urn:c")]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        store.fail_write_after = None;
+        assert!(store.add(record("urn:a", "urn:c")).unwrap());
+        assert_eq!(Store::open(&path).unwrap().len(), 2);
     }
 }

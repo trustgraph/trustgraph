@@ -14,6 +14,7 @@
 //!   lookup to the last byte of the body.
 
 use std::ffi::OsStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -33,7 +34,7 @@ pub const STALL_TIMEOUT_ENV: &str = "TRUST_HTTP_TIMEOUT";
 /// An agent that reports every HTTP status as a response (callers decide
 /// what a 304 or 404 means), and gives up after `timeout` in total, or
 /// when the server stalls (see the module docs). `https_only` refuses plain
-/// `http://` URLs.
+/// `http://` URLs. TLS is rustls with ring (see [`tls_config`]).
 ///
 /// # Errors
 ///
@@ -49,8 +50,23 @@ pub fn agent(timeout: Duration, https_only: bool) -> Result<ureq::Agent> {
         .timeout_per_write(Some(stall))
         .timeout_global(Some(timeout))
         .user_agent(USER_AGENT)
+        .tls_config(tls_config())
         .build()
         .new_agent())
+}
+
+/// rustls with ring, whichever ureq 3.x resolves (#117). ureq is built
+/// without a crypto provider and takes this one per agent, so it never
+/// falls back to a process default. Should ureq move to a rustls other than
+/// the workspace's, this fails to compile rather than at the first fetch.
+///
+/// rustls 0.23.48 deprecates the ring provider (no post-quantum key
+/// exchange); ureq 3.5's own `rustls` feature used the same provider, so
+/// this keeps today's TLS.
+fn tls_config() -> ureq::tls::TlsConfig {
+    #[allow(deprecated)]
+    let ring = rustls::crypto::ring::default_provider();
+    ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(Arc::new(ring)).build()
 }
 
 /// [`STALL_TIMEOUT`], or [`STALL_TIMEOUT_ENV`] if it is set.

@@ -156,12 +156,14 @@ at a time, for scripts that want the pieces.
 | `trust completions SHELL` | Shell completions |
 
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
-or concatenated JSON (or `vc+jwt` tokens, one per line). An object with the same
-key twice is an error, and an atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
+or concatenated JSON (or `vc+jwt` tokens, one per line); a leading UTF-8 byte
+order mark, as Windows editors and PowerShell write, is ignored. An object with
+the same key twice is an error, and an atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
-so an atom is stored once. If a crashed run leaves that file behind, `trust
+so an atom is stored once. A run's new atoms go in as one append: if the
+write fails (a full disk), none of them stay stored. If a crashed run leaves that file behind, `trust
 add` says so after 10 seconds; delete it when no other `trust` is running.
 
 **Output formats.** Output is JSON (one object per line) unless you ask for

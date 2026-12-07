@@ -23,12 +23,19 @@ if ! grep -q '^#\[cfg(feature = "random")\]$' crates/trustgraph-core/src/lib.rs;
 fi
 
 # 2. No I/O-capable crates among its dependencies (default features).
-deps=$(cargo tree --quiet --package trustgraph-core --edges normal --prefix none | awk '{print $1}' | sort -u)
-for crate in getrandom rand rand_core tokio async-std mio reqwest hyper ureq libc; do
-  if grep -qx "$crate" <<<"$deps"; then
-    echo "error: trustgraph-core depends on \`$crate\`" >&2
-    status=1
-  fi
+#    Resolve for explicit targets, never the host: on aarch64 macOS the host
+#    tree has sha2 -> cpufeatures -> libc (CPU feature detection, not I/O),
+#    which would make the answer depend on the machine. wasm32 is the target
+#    purity protects; x86_64 Linux is the CI host. `cargo tree --target` needs
+#    neither target installed.
+for target in wasm32-unknown-unknown x86_64-unknown-linux-gnu; do
+  deps=$(cargo tree --quiet --package trustgraph-core --edges normal --prefix none --target "$target" | awk '{print $1}' | sort -u)
+  for crate in getrandom rand rand_core tokio async-std mio reqwest hyper ureq libc; do
+    if grep -qx "$crate" <<<"$deps"; then
+      echo "error: trustgraph-core depends on \`$crate\` (target $target)" >&2
+      status=1
+    fi
+  done
 done
 
 [ "$status" -eq 0 ] && echo "trustgraph-core is pure: no I/O in source or dependencies"
