@@ -61,7 +61,7 @@ pub fn read_text(path: &Path) -> Result<String> {
 /// Drops a leading UTF-8 byte order mark (U+FEFF), which Windows editors and
 /// PowerShell write at the start of text files. RFC 8259 §8.1 lets a JSON
 /// parser ignore it.
-pub fn strip_bom(text: &str) -> &str {
+pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 

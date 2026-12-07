@@ -286,8 +286,11 @@ fn unchanged(index: &Json, cached: Option<&Followed>) -> bool {
     digest.is_some() && digest == last
 }
 
+/// Parses an index. A leading BOM is dropped: the index's proof is checked
+/// over the parsed JSON (JCS), so the BOM is not part of what it signs. The
+/// atoms are never stripped: `atomsDigest` hashes their exact bytes.
 fn read_index(text: &str) -> Result<Json> {
-    trustgraph_core::json::from_str(text).context("index is not valid JSON")
+    trustgraph_core::json::from_str(crate::io::strip_bom(text)).context("index is not valid JSON")
 }
 
 /// The warning for a fetch of `requested` that redirects to a different,

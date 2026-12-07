@@ -249,7 +249,9 @@ adding the did:webvh DID to `alsoKnownAs`.
 Key files are written `0600` on Unix, also when `--force` replaces a looser
 key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
-away. Key names, like contact names, are 1 to 64 letters, digits, `-` and
+away. A key file is written whole: `trust` writes a temporary file
+(`.NAME.json.*.tmp`) beside it, syncs it, and renames it over the old one,
+so a crash or a full disk during `--force` leaves the old key as it was. Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;
 such a key (`-x`, or one made only of dashes, like `-`) is refused too, and
 the error says to rename `keys/-x.json` (and any `dids/-x.*` files) to a
