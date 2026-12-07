@@ -8,7 +8,7 @@ a local check mirrors a CI step.
 | suite | command | tree | CI check |
 | :--- | :--- | :--- | :--- |
 | format | `cargo fmt --all --check` | all Rust | `lint` |
-| lint | `cargo clippy --workspace --all-targets --locked` | all Rust | `lint` |
+| lint | `cargo clippy --workspace --all-targets --locked` (also on Rust 1.85: `cargo +1.85 clippy ...`) | all Rust | `lint`, `msrv` |
 | core alone | `cargo clippy -p trustgraph-core --all-targets --locked` | `crates/trustgraph-core` | `lint` |
 | rustdoc | `cargo doc --workspace --no-deps --locked` | all Rust | `lint` |
 | core purity | `scripts/check-core-purity.sh` | `crates/trustgraph-core` | `lint` |

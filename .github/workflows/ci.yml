@@ -113,7 +113,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.85
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: "Suite: clippy"
+        run: cargo clippy --workspace --all-targets --locked
       - name: "Suite: cargo test"
         run: cargo test --workspace --locked
 
