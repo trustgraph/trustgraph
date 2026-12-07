@@ -88,8 +88,9 @@ There are no owner gates (`--gate`) and no owner-only CI labels.
   in `crates/trustgraph-core/tests/`.
 - Properties: `crates/trustgraph-core/tests/properties.rs` (proptest).
 - Format and interop: golden files in `test-vectors/` are checked by
-  `crates/trustgraph-core/tests/vectors.rs`; changing a golden file is a
-  protocol change (`AGENTS.md`).
+  `crates/trustgraph-core/tests/vectors.rs`, byte for byte and against the
+  `schema/v1/` JSON Schemas; changing a golden file is a protocol change
+  (`AGENTS.md`).
 - CLI behavior: `crates/trustgraph-cli/tests/cli.rs` (assert_cmd, with the
   `Env` helper for an isolated `TRUST_HOME`).
 - JS surface: `tests/js/smoke.mjs` (both JS builds), `tests/js/interop.mjs`.

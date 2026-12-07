@@ -122,7 +122,10 @@ getter) is caught: the WebAssembly build throws `<argument>: cannot read
 <pointer>` (the JSON Pointer of the value, or `the input` for the argument
 itself), and the native addon rethrows the exception. After any of these
 errors the module or process stays usable. Both builds read arrays by index,
-as `JSON.stringify` does, never through `Symbol.iterator`. A non-string where
+as `JSON.stringify` does, never through `Symbol.iterator`. A `Date`, `Map` or
+`Set` (or a subclass) throws `<argument>: a Date at <pointer> is not valid
+JSON` rather than reading as `{}`, and an options object with an unknown field
+throws `options: unknown field <name>`. A non-string where
 a string is expected throws an error with `code: "StringExpected"` (in the
 WebAssembly build, a `TypeError` naming the function and argument), and
 `keypairFromSeed` takes only a `Uint8Array` (`code: "InvalidArg"`

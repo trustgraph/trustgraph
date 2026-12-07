@@ -16,6 +16,14 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's older run. Every other run (a push to
+# main or next, the ci-signoff dispatch) gets a group of its own, keyed by its
+# run id, so nothing cancels it or holds it pending: GitHub cancels a pending
+# run in a group even with cancel-in-progress false.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
