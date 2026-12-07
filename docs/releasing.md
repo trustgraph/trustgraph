@@ -175,14 +175,21 @@ run.
   why Dependabot skips it; bump its actions in `[dist.github-action-commits]`.
   To upgrade dist, change `cargo-dist-version` and run `dist generate` with
   that version.
-- **Action pins:** every `uses:` in `npm.yml`, `release.yml` and
+- **Action pins:** every `uses:` in `ci.yml`, `npm.yml`, `release.yml` and
   `release-plz.yml` is pinned to a full commit SHA, with the tag it was taken
-  from as a comment (`actions/checkout@<sha> # v7`). Dependabot bumps the pins
-  in `npm.yml` and `release-plz.yml`. For `release.yml`, put the new
-  `"<sha> # <tag>"` in `[dist.github-action-commits]` and run `dist generate`.
+  from as a comment (`actions/checkout@<sha> # v7`). `ci.yml` is pinned too
+  because it shares caches with the publish jobs: its runs on `main` and
+  `next` save Rust and pnpm caches that a tag run of `npm.yml` restores, so a
+  compromised tag there could reach the jobs that publish to npm (#167).
+  Dependabot bumps the pins in `ci.yml`, `npm.yml` and `release-plz.yml`. For
+  `release.yml`, put the new `"<sha> # <tag>"` in
+  `[dist.github-action-commits]` and run `dist generate`.
   `dtolnay/rust-toolchain` is pinned to a commit of its `stable` branch with
-  `toolchain: stable`; Dependabot ignores it, so bump it by hand. Find a
-  tag's commit with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
+  `toolchain: stable` (`ci.yml`'s `msrv` job: its `1.85` branch); Dependabot
+  ignores it, so bump it by hand. Find a tag's commit with
+  `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`. Every
+  `actions/checkout` sets `persist-credentials: false`, so the job token is
+  not left in `.git/config` while later steps run.
 - **Targets:** the `trust` binaries are listed in `dist-workspace.toml`; the
   native npm targets in `crates/trustgraph-node/package.json` (`napi.targets`)
   and the matrix in `npm.yml`.
