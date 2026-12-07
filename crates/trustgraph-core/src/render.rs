@@ -45,7 +45,7 @@ impl FromStr for GraphFormat {
 
 /// How to label the drawing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderOptions {
     /// The lens topic, shown in the title and on every edge.
     pub topic: Option<String>,
@@ -279,5 +279,14 @@ mod tests {
         assert_eq!(short_id(did), "did:key:z6MkhaXg…ta2doK");
         assert_eq!(short_id("https://sushi.example"), "https://sushi.example");
         assert_eq!(short_id("did:key:z6Mk"), "did:key:z6Mk");
+    }
+
+    #[test]
+    fn options_reject_unknown_keys() {
+        let options: RenderOptions = serde_json::from_str(r#"{"topic":"sushi","labels":{"bob":"Bob"}}"#).unwrap();
+        assert_eq!(options.topic.as_deref(), Some("sushi"));
+        // A misspelt key must not be dropped silently.
+        let err = serde_json::from_str::<RenderOptions>(r#"{"label":{"bob":"Bob"}}"#).unwrap_err().to_string();
+        assert!(err.contains("unknown field `label`"), "{err}");
     }
 }

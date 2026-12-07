@@ -332,7 +332,7 @@ pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<Verifi
             Error::Verification(msg) => Error::Verification(format!("{ATOMS_FILE} line {}: {msg}", n + 1)),
             other => bad(&format!("{ATOMS_FILE} line {}: {other}", n + 1)),
         };
-        let json: Json = serde_json::from_str(line).map_err(|e| at(e.into()))?;
+        let json = crate::json::from_str(line).map_err(|e| at(e.into()))?;
         let atom = verify_atom(&json, owner).map_err(at)?;
         records.push(Record { id: atom.id().map_err(at)?, atom, credential: Some(json) });
     }
@@ -428,6 +428,18 @@ mod tests {
         assert_eq!(verified.records.len(), 2);
         assert!(verified.records.iter().all(Record::is_signed));
         assert_eq!(verified.records[1].atom.target, "https://b.example");
+    }
+
+    /// An atoms line with the same key twice is rejected, even when its
+    /// signature checks out for the last value (which `serde_json` keeps).
+    #[test]
+    fn rejects_a_duplicate_key_in_an_atoms_line() {
+        let atoms = feed().atoms.replacen(r#""value":"0.5""#, r#""value":"-1","value":"0.5""#, 1);
+        assert_ne!(atoms, feed().atoms);
+        let index =
+            resigned(&alice(), |doc| doc["credentialSubject"]["atomsDigest"] = json!(digest(&atoms).to_string()));
+        let err = verify(&index, &atoms).unwrap_err().to_string();
+        assert!(err.contains("atoms.ndjson line 1") && err.contains("duplicate key `value`"), "{err}");
     }
 
     #[test]
