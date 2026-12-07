@@ -1,7 +1,8 @@
 //! End-to-end tests for the resolver's per-run memo: each `did:web` issuer
 //! is looked up once per run, whether the lookup fails or succeeds, and
-//! whether or not its document can be cached; and a lookup of your own,
-//! unpublished DID says so.
+//! whether or not its document can be cached; a refetch after a failed
+//! signature replaces the memo only when it succeeds; and a lookup of your
+//! own, unpublished DID says so (online, for a key that signs as it).
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
@@ -178,4 +179,123 @@ fn your_own_unpublished_did_web_is_named_as_the_cause() {
     let warning = stderr(&output);
     assert!(warning.contains("its issuer does not resolve"), "{warning}");
     assert!(warning.contains(&format!("{WEB_DID} is your own DID (key `org`): it is not published yet")), "{warning}");
+}
+
+/// `count` credentials signed with `key` of `issuer`, as NDJSON.
+fn signed_with(issuer: &Path, server: &Server, key: &str, count: usize) -> String {
+    (0..count)
+        .map(|n| {
+            let target = format!("https://{key}-{n}.example");
+            let args = ["atom", "--key", key, "-t", &target, "-c", "sushi", "-v", "0.5", "--sign"];
+            let output = trust(issuer, server, &args, "");
+            assert!(output.status.success(), "{}", stderr(&output));
+            stdout(&output)
+        })
+        .collect()
+}
+
+/// Gives `WEB_DID` a new key, `org2`, in `issuer`; returns its new did.json
+/// (which names only the new key).
+fn rotate_web_did(issuer: &Path, server: &Server) -> String {
+    let doc = issuer.join("did2.json");
+    let ok = |args: &[&str]| assert!(trust(issuer, server, args, "").status.success(), "{args:?}");
+    ok(&["key", "new", "org2"]);
+    let path = doc.to_str().unwrap();
+    ok(&["did", "web", "create", "--key", "org2", "--domain", "example.com", "--path", "org", "-o", path]);
+    fs::read_to_string(&doc).unwrap()
+}
+
+/// A reader home that has `document` (an old copy of `WEB_DID`) in its DID
+/// cache, fetched just now: `trust verify` of one credential `issuer`'s key
+/// `org` signed.
+fn reader_with_cached(issuer: &Path, server: &Server, document: &str) -> TempDir {
+    let reader = reader_home();
+    let credential = signed_with(issuer, server, "org", 1);
+    server.files.lock().unwrap().insert("/org/did.json".into(), document.to_owned());
+    let output = trust(reader.path(), server, &["verify"], &credential);
+    assert!(output.status.success(), "{}", stderr(&output));
+    server.files.lock().unwrap().remove("/org/did.json");
+    reader
+}
+
+#[test]
+fn after_a_key_rotation_every_credential_signed_by_the_new_key_verifies() {
+    let server = Server::start();
+    let (issuer, old_document) = issuer_home(&server);
+    let reader = reader_with_cached(issuer.path(), &server, &old_document);
+    // The issuer rotates its key: the server now serves only the new key.
+    let new_document = rotate_web_did(issuer.path(), &server);
+    server.files.lock().unwrap().insert("/org/did.json".into(), new_document);
+    let credentials = signed_with(issuer.path(), &server, "org2", 2);
+
+    let before = server.hits();
+    let output = trust(reader.path(), &server, &["verify"], &credentials);
+    let results = lines(&output);
+    assert_eq!(results.len(), 2);
+    // The first credential fails against the cached copy, so the DID is
+    // fetched again; the second must use that new copy, not the old one.
+    assert!(results.iter().all(|r| r["valid"] == true), "{}", stdout(&output));
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(server.hits() - before, 1, "one refetch for the rotated key");
+}
+
+#[test]
+fn a_failed_refetch_keeps_the_earlier_copy() {
+    let server = Server::start();
+    let (issuer, old_document) = issuer_home(&server);
+    let reader = reader_with_cached(issuer.path(), &server, &old_document);
+    // A credential from a key the cached copy does not name, and then one
+    // from the key it does. The server now serves nothing.
+    rotate_web_did(issuer.path(), &server);
+    let new_key = signed_with(issuer.path(), &server, "org2", 1);
+    let old_key = signed_with(issuer.path(), &server, "org", 1);
+
+    let output = trust(reader.path(), &server, &["verify"], &format!("{new_key}{old_key}"));
+    let results = lines(&output);
+    assert_eq!(results.len(), 2);
+    // The new-key credential fails, and so does its refetch: the earlier
+    // copy stands, and the old-key credential verifies against it.
+    assert_eq!(results[0]["valid"], false, "{}", stdout(&output));
+    assert_eq!(results[1]["valid"], true, "{}", stdout(&output));
+}
+
+#[test]
+fn offline_your_own_did_is_not_named_as_the_cause() {
+    let server = Server::start();
+    let (home, _) = issuer_home(&server);
+    let output =
+        trust(home.path(), &server, &["rate", "--key", "org", "--target", "https://sushi.example", "--value", "1"], "");
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    // Offline, the DID was never looked up on the network: not publishing
+    // it is not the cause, so the warning does not say so.
+    let output = trust(home.path(), &server, &["lens", WEB_DID, "--signed-only", "--offline"], "");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warning = stderr(&output);
+    assert!(warning.contains("its issuer does not resolve"), "{warning}");
+    assert!(warning.contains("offline"), "{warning}");
+    assert!(!warning.contains("your own DID"), "{warning}");
+    assert_eq!(server.hits(), 0, "offline");
+}
+
+#[test]
+fn a_key_that_no_longer_signs_for_the_did_is_not_named_as_the_cause() {
+    let server = Server::start();
+    let (issuer, _) = issuer_home(&server);
+    let credentials = signed_by_web_did(issuer.path(), &server);
+    // The reader's key `org` claims `WEB_DID`, but the identity document it
+    // holds names another key (the issuer's): it does not sign as that DID.
+    let reader = reader_home();
+    assert!(trust(reader.path(), &server, &["key", "new", "org"], "").status.success());
+    fs::create_dir_all(reader.path().join("dids")).unwrap();
+    fs::copy(issuer.path().join("dids/org.json"), reader.path().join("dids/org.json")).unwrap();
+
+    // The did.json is not served: every lookup fails.
+    let output = trust(reader.path(), &server, &["verify"], &credentials);
+    assert!(!output.status.success());
+    let results = lines(&output);
+    assert_eq!(results.len(), CREDENTIALS);
+    assert!(results.iter().all(|r| r["valid"] == false && r["error"].as_str().unwrap().contains("not found")));
+    assert!(!stdout(&output).contains("your own DID"), "{}", stdout(&output));
+    assert!(!stderr(&output).contains("your own DID"), "{}", stderr(&output));
 }
