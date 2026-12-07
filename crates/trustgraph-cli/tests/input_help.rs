@@ -142,10 +142,10 @@ fn bom_prefixed_did_log_resolves() {
 #[test]
 fn bom_prefixed_did_witness_file_resolves() {
     // A did:webvh log whose entries need witness proofs (the didwebvh vectors).
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../trustgraph-core/tests/vectors/didwebvh/witness-threshold");
-    let log = dir.join("did.jsonl");
-    let witness = std::fs::read_to_string(dir.join("did-witness.json")).unwrap();
+    let log = vectors.join("did.jsonl");
+    let witness = std::fs::read_to_string(vectors.join("did-witness.json")).unwrap();
     let did = "did:webvh:QmaaKkr6nu7uSTpjSfAr3r7xBezNZGpWu6Gwtgqr6A4ynC:example.com";
 
     let env = Env::new();
