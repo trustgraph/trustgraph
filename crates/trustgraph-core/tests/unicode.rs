@@ -25,6 +25,6 @@ fn nfc_and_nfd_text_give_different_atom_ids() {
     assert_ne!(atom(NFC, target).id().unwrap(), atom(NFD, target).id().unwrap(), "in `content`");
 
     let content = "trusted";
-    let (nfc, nfd) = (format!("https://example.com/{NFC}"), format!("https://example.com/{NFD}"));
-    assert_ne!(atom(content, &nfc).id().unwrap(), atom(content, &nfd).id().unwrap(), "in `target`");
+    let (composed, decomposed) = (format!("https://example.com/{NFC}"), format!("https://example.com/{NFD}"));
+    assert_ne!(atom(content, &composed).id().unwrap(), atom(content, &decomposed).id().unwrap(), "in `target`");
 }
