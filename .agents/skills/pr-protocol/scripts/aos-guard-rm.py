@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""aos-guard-rm.py — a Claude Code PreToolUse hook (matcher Bash): refuse to delete the shared Claude temp root.
+
+Usage: aos-guard-rm.py   (the hook input JSON on stdin)
+
+Every Claude Code session on a machine keeps its scratchpad and background-task output under one shared root:
+`/tmp/claude-<uid>/<project-slug>/<session-id>/`. One `rm -rf /tmp/claude-501` wiped every running session's
+files. Hooks still run in bypass-permissions mode, so this hook is the guard.
+
+It denies a Bash command that would delete, by `rm`, `rmdir`, `unlink`, or `find ... -delete` / `-exec rm`:
+- `/tmp`, `/private/tmp` or `$TMPDIR`, or a directory above one of them (`/`, `/private`);
+- `claude-<uid>` under one of them, a project-slug directory in it, or a session directory in that;
+- a glob that matches one of those (`/tmp/*`, `/tmp/claude-*/*`).
+A path below a session directory (`.../<session>/scratchpad/foo`) is allowed, and so is every other command.
+
+It reads each part of a command list (`;`, `&&`, `||`, `|`, newlines), skips wrappers (`sudo`, `command`, `env`,
+`xargs`, ...), follows `cd`, and reads the script of `bash -c` / `sh -c` / `eval`. Best effort: exotic shell
+syntax can get past it. It fails open: on any error it prints nothing and exits 0.
+A denial is the PreToolUse JSON `permissionDecision: "deny"` on stdout, with exit 0.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import glob
+import json
+import os
+import posixpath
+import re
+import shlex
+import sys
+
+DELETERS = {"rm", "rmdir", "unlink"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+# Wrappers run the command after them. Each maps to its options that take a value.
+WRAPPERS = {
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"},
+    "doas": {"-u", "-C"},
+    "command": set(),
+    "builtin": set(),
+    "exec": {"-a"},
+    "env": {"-u", "-C", "-S", "-P"},
+    "nice": {"-n"},
+    "nohup": set(),
+    "time": {"-f", "-o"},
+    "timeout": {"-s", "-k"},
+    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"},
+}
+GLOB_CHARS = re.compile(r"[*?\[]")
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+UID_DIR = re.compile(r"^claude-\d+$")
+MAX_DEPTH = 4  # nested `bash -c` levels read
+
+
+def strip_private(path: str) -> str:
+    """macOS: /tmp and /var are symlinks into /private."""
+    if path.startswith("/private/"):
+        return path[len("/private") :]
+    return path
+
+
+def roots() -> list[str]:
+    out = ["/tmp"]
+    tmpdir = os.environ.get("TMPDIR")
+    if tmpdir:
+        out.append(strip_private(posixpath.normpath(re.sub(r"/+", "/", tmpdir))))
+    return list(dict.fromkeys(out))
+
+
+def expand(token: str) -> str:
+    home = os.environ.get("HOME", "")
+    tmpdir = os.environ.get("TMPDIR") or "/tmp"
+    token = re.sub(r"\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])", lambda _: tmpdir, token)
+    token = re.sub(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])", lambda _: home, token)
+    if home and (token == "~" or token.startswith("~/")):
+        token = home + token[1:]
+    return token
+
+
+def canon(token: str, cwd: str | None) -> str | None:
+    """The absolute, normalized path a token names, or None when it cannot be known."""
+    path = expand(token)
+    if not path or "$" in path or "`" in path:
+        return None
+    if not path.startswith("/"):
+        if not cwd:
+            return None
+        path = cwd + "/" + path
+    path = posixpath.normpath(re.sub(r"/+", "/", path))
+    return "/private" if path == "/private" else strip_private(path)
+
+
+def protected(path: str) -> bool:
+    """A temp root, a directory above one, or claude-<uid> and its two levels below."""
+    if path == "/private":
+        return True
+    for root in roots():
+        if path == root or root.startswith(path.rstrip("/") + "/"):
+            return True
+        if path.startswith(root + "/"):
+            parts = path[len(root) + 1 :].split("/")
+            if UID_DIR.match(parts[0]) and len(parts) <= 3:
+                return True
+    return False
+
+
+def samples() -> list[str]:
+    """Paths a glob is matched against when the real directories do not exist."""
+    out = []
+    uid = f"claude-{os.getuid()}" if hasattr(os, "getuid") else "claude-501"
+    for root in roots():
+        parts = root.strip("/").split("/")
+        out += ["/" + "/".join(parts[:i]) for i in range(len(parts) + 1)]
+        for name in dict.fromkeys([uid, "claude-0", "claude-501", "claude-1000"]):
+            base = f"{root}/{name}"
+            out += [
+                base,
+                f"{base}/-Users-me-code-app",
+                f"{base}/-Users-me-code-app/0b9f6c3e-1a2b-4c5d-8e7f-001122334455",
+            ]
+    return out
+
+
+def glob_hits(pattern: str) -> bool:
+    try:
+        if any(protected(canon(m, None) or "") for m in glob.glob(pattern)):
+            return True
+    except (OSError, ValueError, re.error):
+        pass
+    pat = strip_private(posixpath.normpath(re.sub(r"/+", "/", pattern)))
+    want = pat.split("/")
+    for sample in samples():
+        have = sample.split("/") if sample != "/" else ["", ""]
+        if len(have) == len(want) and all(fnmatch.fnmatchcase(h, w) for h, w in zip(have, want)):
+            return True
+    return False
+
+
+def hits(token: str, cwd: str | None) -> bool:
+    path = canon(token, cwd)
+    if path is None:
+        return False
+    if GLOB_CHARS.search(path):
+        return glob_hits(path)
+    return protected(path)
+
+
+def drop_heredocs(command: str) -> str:
+    """Heredoc bodies are data (a file or a commit message may quote `rm -rf /tmp/claude-501`)."""
+    lines, out, ends = command.split("\n"), [], []
+    for line in lines:
+        if ends:
+            if line.strip() == ends[0]:
+                ends.pop(0)
+            continue
+        out.append(line)
+        ends += [m.group(2) for m in HEREDOC.finditer(line)]
+    return "\n".join(out)
+
+
+def tokens(command: str) -> list[str]:
+    command = drop_heredocs(command).replace("`", " ; ")
+    lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    try:
+        return list(lex)
+    except ValueError:  # unbalanced quotes: a rough split still sees a plain `rm -rf <path>`
+        return [t.strip("'\"") for t in command.split()]
+
+
+def segments(toks: list[str]) -> list[list[str]]:
+    """Split on list operators, and drop redirections and their targets."""
+    out, cur, skip = [], [], False
+    for tok in toks:
+        if skip:
+            skip = False
+            continue
+        if tok and set(tok) <= set("();<>|&\n"):
+            if "<" in tok or ">" in tok:
+                if cur and cur[-1].isdigit():
+                    cur.pop()
+                skip = True
+                continue
+            if cur:
+                out.append(cur)
+            cur = []
+            continue
+        cur.append(tok)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def unwrap(seg: list[str]) -> list[str]:
+    """Drop leading assignments and wrappers (`sudo`, `command`, `env`, ...) and their options."""
+    i = 0
+    while i < len(seg):
+        word = seg[i]
+        if ASSIGN.match(word):
+            i += 1
+            continue
+        name = posixpath.basename(word)
+        if name not in WRAPPERS:
+            break
+        i += 1
+        takes = WRAPPERS[name]
+        while i < len(seg) and (seg[i].startswith("-") or ASSIGN.match(seg[i])):
+            i += 2 if seg[i] in takes else 1
+        if name == "timeout" and i < len(seg):
+            i += 1  # the duration
+    return seg[i:]
+
+
+def operands(args: list[str]) -> list[str]:
+    out, opts = [], True
+    for arg in args:
+        if opts and arg == "--":
+            opts = False
+        elif opts and arg.startswith("-") and arg != "-":
+            continue
+        else:
+            out.append(arg)
+    return out
+
+
+def find_deletes(args: list[str]) -> tuple[list[str], bool]:
+    """`find`'s start paths, and whether its expression deletes."""
+    i = 0
+    while i < len(args) and args[i] in ("-H", "-L", "-P"):
+        i += 1
+    starts = []
+    while i < len(args) and not args[i].startswith("-") and args[i] not in ("(", "!", "\\("):
+        starts.append(args[i])
+        i += 1
+    expr = args[i:]
+    deletes = "-delete" in expr
+    for j, arg in enumerate(expr[:-1]):
+        if arg in ("-exec", "-execdir", "-ok", "-okdir") and posixpath.basename(expr[j + 1]) in DELETERS:
+            deletes = True
+    return (starts or ["."]), deletes
+
+
+def check(command: str, cwd: str | None, depth: int = 0) -> str | None:
+    """The first protected path the command would delete, or None."""
+    if depth > MAX_DEPTH:
+        return None
+    for seg in segments(tokens(command)):
+        seg = unwrap(seg)
+        if not seg:
+            continue
+        name, args = posixpath.basename(seg[0]), seg[1:]
+        if name in ("cd", "pushd"):
+            dest = operands(args)
+            cwd = canon(dest[0], cwd) if dest else canon("~", cwd)
+            continue
+        if name in SHELLS:
+            for j, arg in enumerate(args[:-1]):
+                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
+                    found = check(args[j + 1], cwd, depth + 1)
+                    if found:
+                        return found
+                    break
+            continue
+        if name == "eval":
+            found = check(" ".join(args), cwd, depth + 1)
+            if found:
+                return found
+            continue
+        if name in DELETERS:
+            targets = operands(args)
+        elif name == "find":
+            targets, deletes = find_deletes(args)
+            if not deletes:
+                continue
+        else:
+            continue
+        for target in targets:
+            if hits(target, cwd):
+                return target
+    return None
+
+
+def deny(target: str) -> None:
+    reason = (
+        f"aos-guard-rm: refused. This command would delete `{target}`: a shared Claude temp directory "
+        "(/tmp, $TMPDIR, /tmp/claude-<uid>, or a project or session directory in it). Every running Claude "
+        "Code session keeps its scratchpad and task output there. Delete only paths inside your own session "
+        "directory, such as your scratchpad's files."
+    )
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,
+    }}))  # fmt: skip
+
+
+def main() -> int:
+    try:
+        inp = json.load(sys.stdin)
+        if inp.get("tool_name") not in (None, "Bash"):
+            return 0
+        command = str((inp.get("tool_input") or {}).get("command") or "")
+        cwd = inp.get("cwd") or os.getcwd()
+        target = check(command, canon(cwd, None))
+        if target:
+            deny(target)
+    except Exception:  # noqa: BLE001 — the hook fails open, always
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
