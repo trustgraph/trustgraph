@@ -65,30 +65,66 @@ struct StoreLock {
 impl StoreLock {
     /// Creates the lock file, retrying while another process holds it.
     fn acquire(path: PathBuf, timeout: Duration) -> Result<Self> {
+        Self::acquire_with(path, timeout, |path| OpenOptions::new().write(true).create_new(true).open(path))
+    }
+
+    /// [`StoreLock::acquire`], creating the file with `create`, so tests can
+    /// stand in for errors the real file system gives only under a race.
+    fn acquire_with(
+        path: PathBuf,
+        timeout: Duration,
+        mut create: impl FnMut(&Path) -> std::io::Result<File>,
+    ) -> Result<Self> {
         let start = Instant::now();
         loop {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match create(&path) {
                 Ok(mut file) => {
                     // Who holds it, for a person looking at a stale lock.
                     // The lock is the file's existence, so a failed write is harmless.
                     let _ = writeln!(file, "{}", std::process::id());
                     return Ok(Self { path });
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && start.elapsed() < timeout => {
-                    thread::sleep(LOCK_RETRY);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    anyhow::bail!(
-                        "the store is locked: {} exists after waiting {}s. Another trust process may be \
-                         writing; if none is running, a crashed one left it behind and it is safe to delete",
-                        path.display(),
-                        timeout.as_secs_f32()
-                    );
+                Err(e) if is_contention(&e) && start.elapsed() < timeout => thread::sleep(LOCK_RETRY),
+                // Out of time. A lock file still there means another process
+                // holds it; with none there, a `PermissionDenied` was real.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || (is_contention(&e) && path.exists()) => {
+                    anyhow::bail!("{}", locked_message(&path, timeout));
                 }
                 Err(e) => return Err(e).with_context(|| format!("creating lock file {}", path.display())),
             }
         }
     }
+}
+
+/// Whether `e`, from creating the lock file, means another process holds
+/// the lock (so wait and retry) rather than a real failure.
+///
+/// On Windows, creating a file that another process is deleting fails with
+/// `ERROR_ACCESS_DENIED` (os error 5, `PermissionDenied`), not
+/// `AlreadyExists`: that is what a lock being released looks like there.
+/// Other platforms retry `AlreadyExists` only.
+fn is_contention(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// The error for a lock still held after `timeout`, naming the holder's
+/// process id when the lock file has one.
+///
+/// It does not delete the lock itself: the standard library cannot tell
+/// whether a process id is still running on every platform, and a reused id
+/// would make a live lock look stale.
+fn locked_message(path: &Path, timeout: Duration) -> String {
+    let holder = fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<u32>().ok());
+    let (who, which) = match holder {
+        Some(pid) => (format!(", held by process {pid}"), format!("process {pid}")),
+        None => (String::new(), "that process".to_owned()),
+    };
+    format!(
+        "the store is locked: {} exists after waiting {}s{who}. Another trust process may be writing; if \
+         {which} is not running, a crashed one left it behind and it is safe to delete",
+        path.display(),
+        timeout.as_secs_f32()
+    )
 }
 
 impl Drop for StoreLock {
@@ -381,6 +417,72 @@ mod tests {
         assert!(lock_path(&path).exists(), "another process's lock is left alone");
         fs::remove_file(lock_path(&path)).unwrap();
         assert!(store.add(record("urn:a", "urn:b")).unwrap());
+    }
+
+    #[test]
+    fn the_locked_message_names_the_holder_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        store.lock_timeout = Duration::from_millis(50);
+        fs::write(lock_path(&path), "4242\n").unwrap();
+        let err = format!("{:#}", store.add(record("urn:a", "urn:b")).unwrap_err());
+        assert!(err.contains("held by process 4242") && err.contains("if process 4242 is not running"), "{err}");
+        // A lock file with no pid in it still says what to do.
+        fs::write(lock_path(&path), "").unwrap();
+        let err = format!("{:#}", store.add(record("urn:a", "urn:b")).unwrap_err());
+        assert!(err.contains("the store is locked") && !err.contains("held by process"), "{err}");
+    }
+
+    /// Creating a file that another process is deleting fails on Windows
+    /// with os error 5 (see #169): retry it, and time out as a held lock.
+    #[cfg(windows)]
+    #[test]
+    fn access_denied_on_the_lock_is_retried_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lock_path(&dir.path().join("atoms.ndjson"));
+        let mut tries = 0;
+        let lock = StoreLock::acquire_with(path.clone(), Duration::from_secs(5), |p| {
+            tries += 1;
+            if tries < 3 {
+                Err(std::io::Error::from_raw_os_error(5))
+            } else {
+                OpenOptions::new().write(true).create_new(true).open(p)
+            }
+        });
+        assert!(lock.is_ok() && tries == 3, "retried until the lock was free");
+        drop(lock);
+
+        fs::write(&path, "4242\n").unwrap();
+        let err = StoreLock::acquire_with(path.clone(), Duration::from_millis(50), |_| {
+            Err(std::io::Error::from_raw_os_error(5))
+        });
+        let err = format!("{:#}", err.err().unwrap());
+        assert!(err.contains("the store is locked") && err.contains("held by process 4242"), "{err}");
+
+        // With no lock file there, access denied is a real error.
+        fs::remove_file(&path).unwrap();
+        let err =
+            StoreLock::acquire_with(path, Duration::from_millis(50), |_| Err(std::io::Error::from_raw_os_error(5)));
+        let err = format!("{:#}", err.err().unwrap());
+        assert!(err.contains("creating lock file") && !err.contains("the store is locked"), "{err}");
+    }
+
+    /// Elsewhere a permission error on the lock is real: it fails at once.
+    #[cfg(not(windows))]
+    #[test]
+    fn permission_denied_on_the_lock_fails_at_once_off_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lock_path(&dir.path().join("atoms.ndjson"));
+        fs::write(&path, "4242\n").unwrap();
+        let mut tries = 0;
+        let err = StoreLock::acquire_with(path, Duration::from_secs(5), |_| {
+            tries += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        let err = format!("{:#}", err.err().unwrap());
+        assert_eq!(tries, 1, "not retried");
+        assert!(err.contains("creating lock file") && !err.contains("the store is locked"), "{err}");
     }
 
     #[test]
