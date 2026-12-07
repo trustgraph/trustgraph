@@ -1,6 +1,6 @@
 //! What each subcommand does.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -319,35 +319,29 @@ fn record(resolver: &Resolver, json: Json) -> Result<Record> {
 /// Checks stored credentials again. The store is a plain file, so a stored
 /// credential is verified again rather than trusted.
 ///
-/// Each `did:web` or `did:webvh` issuer is resolved at most once per run
-/// before its records are checked: a failure is remembered, so an
-/// unreachable issuer costs one lookup, not one per record.
+/// A `did:web` or `did:webvh` issuer is resolved before its records are
+/// checked, and the resolver remembers each lookup for the run (see
+/// [`Resolver::resolve`]): an unreachable issuer costs one lookup, not one
+/// per record.
 struct StoredCheck {
     resolver: Resolver,
-    /// Issuer → why it does not resolve (`None`: it resolves).
-    issuers: HashMap<String, Option<String>>,
 }
 
 impl StoredCheck {
     /// With `offline`, a `did:web` or `did:webvh` issuer verifies only from
     /// the DID cache, and nothing is fetched.
     fn new(home: &Home, offline: bool) -> Result<Self> {
-        Ok(Self { resolver: Resolver::new(home, offline)?, issuers: HashMap::new() })
+        Ok(Self { resolver: Resolver::new(home, offline)? })
     }
 
     /// Why `stored` is not a signed record whose credential verifies and
     /// holds the stored atom, or `None` if it is one.
-    fn problem(&mut self, stored: &Record) -> Option<String> {
+    fn problem(&self, stored: &Record) -> Option<String> {
         let Some(credential) = &stored.credential else { return Some("it is not signed".to_owned()) };
         let issuer = credential::from_credential(credential).ok().map(|atom| atom.source);
         if let Some(issuer) = issuer.filter(|i| !i.starts_with("did:key:")) {
-            let resolver = &self.resolver;
-            let failure = self
-                .issuers
-                .entry(issuer)
-                .or_insert_with_key(|issuer| resolver.resolve(issuer).err().map(|err| format!("{err:#}")));
-            if let Some(failure) = failure {
-                return Some(format!("its issuer does not resolve: {failure}"));
+            if let Err(err) = self.resolver.resolve(&issuer) {
+                return Some(format!("its issuer does not resolve: {err:#}"));
             }
         }
         mismatch(stored, record(&self.resolver, credential.clone()))
@@ -378,7 +372,7 @@ fn checked<'a>(
     if !q.signed_only {
         return Ok(records.collect());
     }
-    let mut check = StoredCheck::new(home, offline)?;
+    let check = StoredCheck::new(home, offline)?;
     Ok(records
         .filter(|stored| {
             if !stored.is_signed() {
@@ -401,7 +395,7 @@ fn checked<'a>(
 /// otherwise it is ignored with a warning on stderr. Never fetches: a
 /// `did:web` or `did:webvh` issuer verifies only from the DID cache.
 fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
-    let mut check = StoredCheck::new(home, true)?;
+    let check = StoredCheck::new(home, true)?;
     let mut replacing = Vec::new();
     for record in records.iter().filter(|r| r.is_signed() && r.atom.replaces.is_some()) {
         match check.problem(record) {
@@ -734,10 +728,10 @@ fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &m
     let mut following = Following::load(&path)?;
     let mut entry = Followed { feed: location.name(), ..Followed::default() };
     if following.get(&entry.feed).is_some() {
-        bail!("already following {}; use `trust pull` to update it", entry.feed);
+        bail!("already following {}; use `trust pull` to update it", feeds::redact_userinfo_in_message(&entry.feed));
     }
     if args.no_pull {
-        out.json(&json!({ "feed": entry.feed, "following": true }))?;
+        out.json(&json!({ "feed": feeds::redact_userinfo(&entry.feed), "following": true }))?;
     } else {
         // Only follow feeds that verify.
         let report = pull_one(resolver, &location, &mut entry, &mut home.open_store()?)?;
@@ -751,15 +745,39 @@ fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &m
 fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Outcome> {
     let path = home.following_path();
     let mut following = Following::load(&path)?;
-    // Match what was typed, or what it resolves to.
-    let resolved = Location::parse(feed).map(|l| l.name()).ok();
+    // Match what was typed, or what it resolves to without any user name
+    // and password. Failing that, match a feed an older `trust` stored with
+    // one (`trust following` shows it as `https://***@host/…`) by the same
+    // URL without it, so long as only one feed matches.
+    // Only a URL has a user name and password: a path (`/a/x:y@z`, or
+    // `C:\a\x@y`, missing or not) is taken as typed, never as `***@z`.
+    let without_userinfo = |s: &str| {
+        let url = s.contains("://") && !s.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"));
+        if url { feeds::strip_userinfo(s).into_owned() } else { s.to_owned() }
+    };
+    let bare = without_userinfo(feed);
+    // A local path can hold a `:` and an `@` too, so resolve it as typed first.
+    let resolved = Location::parse(feed).or_else(|_| Location::parse(&bare)).map(|l| l.name()).ok();
+    let is = |stored: &str| stored == feed || stored == bare || Some(stored) == resolved.as_deref();
     let before = following.feeds.len();
-    following.feeds.retain(|f| f.feed != feed && Some(&f.feed) != resolved.as_ref());
+    if !following.feeds.iter().any(|f| is(&f.feed)) {
+        let matching = following.feeds.iter().filter(|f| is(&without_userinfo(&f.feed))).count();
+        if matching > 1 {
+            bail!(
+                "{} matches {matching} followed feeds that differ only in a user name or password; give the one \
+                 to stop following in full, or edit {}",
+                feeds::redact_userinfo_in_message(feed),
+                path.display()
+            );
+        }
+        following.feeds.retain(|f| !is(&without_userinfo(&f.feed)));
+    }
+    following.feeds.retain(|f| !is(&f.feed));
     if following.feeds.len() == before {
-        bail!("not following {}; see `trust following`", feeds::redact_userinfo(feed));
+        bail!("not following {}; see `trust following`", feeds::redact_userinfo_in_message(feed));
     }
     following.save(&path)?;
-    out.json(&json!({ "feed": resolved.as_deref().unwrap_or(feed), "following": false }))?;
+    out.json(&json!({ "feed": feeds::redact_userinfo(resolved.as_deref().unwrap_or(feed)), "following": false }))?;
     Ok(Outcome::Success)
 }
 
@@ -768,7 +786,8 @@ fn following<W: Write>(home: &Home, format: ListFormat, out: &mut Output<W>) -> 
     match format {
         ListFormat::Json => {
             for feed in feeds {
-                out.json(&feed)?;
+                // An older `trust` could store a feed with a password.
+                out.json(&Followed { feed: feeds::redact_userinfo(&feed.feed).into_owned(), ..feed })?;
             }
         }
         ListFormat::Table => {
@@ -778,7 +797,7 @@ fn following<W: Write>(home: &Home, format: ListFormat, out: &mut Output<W>) -> 
                 .iter()
                 .map(|f| {
                     vec![
-                        f.feed.clone(),
+                        feeds::redact_userinfo(&f.feed).into_owned(),
                         f.owner.as_deref().map(|owner| table::name(owner, &labels)).unwrap_or_default(),
                         f.pulled.map(|t| t.to_string()).unwrap_or_default(),
                     ]
@@ -816,8 +835,8 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
-                eprintln!("error: {}: {err:#}", feeds::redact_userinfo(&entry.feed));
-                out.json(&json!({ "feed": entry.feed, "error": format!("{err:#}") }))?;
+                eprintln!("error: {}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
+                out.json(&json!({ "feed": feeds::redact_userinfo(&entry.feed), "error": format!("{err:#}") }))?;
             }
         }
     }
@@ -832,7 +851,7 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     if let (true, Location::Web(url)) = (resolver.offline(), location) {
         bail!("offline: not fetching {url}");
     }
-    let unchanged = |entry: &Followed| json!({ "feed": entry.feed, "owner": entry.owner, "status": "unchanged", "atoms": 0, "added": 0 });
+    let unchanged = |entry: &Followed| json!({ "feed": feeds::redact_userinfo(&entry.feed), "owner": entry.owner, "status": "unchanged", "atoms": 0, "added": 0 });
     let fetched = match feeds::fetch(location, Some(entry))? {
         Fetch::NotModified => return Ok(unchanged(entry)),
         Fetch::Fetched(fetched) => fetched,
@@ -860,5 +879,6 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     entry.digest = Some(verified.index.atoms_digest.to_string());
     entry.etag = fetched.etag;
     entry.pulled = Some(now());
-    Ok(json!({ "feed": entry.feed, "owner": entry.owner, "status": "updated", "atoms": count, "added": added }))
+    let feed = feeds::redact_userinfo(&entry.feed);
+    Ok(json!({ "feed": feed, "owner": entry.owner, "status": "updated", "atoms": count, "added": added }))
 }

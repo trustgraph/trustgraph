@@ -12,6 +12,8 @@ trust lens --topic sushi --rollup | trust convert --to reputon
 trust query --source did:key:z6Mk... | trust convert --to reputon   # atoms pulled from a feed
 ```
 
+Both directions: `--to reputon` and `--from reputon`.
+
 Atoms pulled from a [feed](../feeds.md) are ordinary signed atoms, so they
 export like any others. Their proofs are dropped.
 
