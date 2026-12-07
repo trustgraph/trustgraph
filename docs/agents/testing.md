@@ -14,7 +14,7 @@ a local check mirrors a CI step.
 | core purity | `scripts/check-core-purity.sh` | `crates/trustgraph-core` | `lint` |
 | shell | `shellcheck install.sh scripts/*.sh scripts/test/*.sh` | `install.sh`, `scripts/` | `lint` |
 | CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
-| CI check names script | `scripts/test/test_check_ci_checks.sh` (fixture tests: exit codes, trailing comments, renamed jobs, job and `name:` shapes it does not read, CRLF) | `scripts/check-ci-checks.sh` | `lint` |
+| CI check names script | `scripts/test/test_check_ci_checks.sh` (fixture tests: exit codes, trailing comments, renamed jobs, job, `name:`, `strategy:` and matrix shapes it does not read, GitHub's ` (v1, v2)` matrix suffix, column-0 lines in `jobs:`, CRLF) | `scripts/check-ci-checks.sh` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
@@ -26,7 +26,7 @@ a local check mirrors a CI step.
 | export parity | `node tests/js/exports.mjs <build>…` (after a build): each build's exports match `bindings/trustgraph.d.ts`, and `tests/js/types.ts` calls every function | `bindings/trustgraph.d.ts`, `tests/js/types.ts`, the bindings' exports | `wasm` (both builds), `node-<os>` |
 | native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
 | native package | `node tests/js/pack.mjs` (after the native addon build): `npm pack`, install the tarball in a scratch project, check its files and that its exports match `bindings/trustgraph.d.ts`, run the smoke test | `crates/trustgraph-node/package.json`, `crates/trustgraph-node/index.js`, `tests/js/pack.mjs` | `npm` (`Native …` jobs on macOS and Windows) |
-| wasm package files | `node tests/js/pack-wasm.mjs` (after the WebAssembly build): `npm pack --dry-run` the built package and check it ships every file its `types` and `exports` name | `crates/trustgraph-wasm/package.json`, `scripts/build-wasm-package.sh`, `tests/js/pack-wasm.mjs` | `npm` (`Package @trustgraph/trustgraph-wasm`) |
+| wasm package files | `node tests/js/pack-wasm.mjs` (after the WebAssembly build): `npm pack --dry-run` the built package and check it ships every file its `types` and `exports` name, and every type file those import or re-export by relative path (`trustgraph-wasm.d.ts` re-exports `./trustgraph.js`, so `trustgraph.d.ts`) | `bindings/trustgraph-wasm.d.ts`, `crates/trustgraph-wasm/package.json`, `scripts/build-wasm-package.sh`, `tests/js/pack-wasm.mjs` | `npm` (`Package @trustgraph/trustgraph-wasm`) |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 

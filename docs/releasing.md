@@ -148,8 +148,8 @@ run.
   project and require it (`tests/js/pack.mjs`; the recipe is in
   [`crates/trustgraph-node/README.md`](../crates/trustgraph-node/README.md)).
   They check that the root package packs no `.node` and that the WebAssembly
-  package ships every file its `types` and `exports` name
-  (`tests/js/pack-wasm.mjs`).
+  package ships every file its `types` and `exports` name, and the type
+  files those re-export (`tests/js/pack-wasm.mjs`).
 - **Publish credentials reach tag pushes only.** The `Package …` jobs build,
   assemble and dry-run publish each package on every run, with no
   credentials, and upload the result. On a tag push, the `Publish …` jobs
