@@ -115,7 +115,7 @@ fn has_userinfo(input: &str) -> bool {
 
 /// `input` with any user name and password replaced by `***`, so neither
 /// reaches a message: `https://user:pw@host/x` → `https://***@host/x`.
-fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
+pub fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
     let (start, authority) = authority(input);
     match authority.rfind('@') {
         Some(at) => format!("{}***{}", &input[..start], &input[start + at..]).into(),

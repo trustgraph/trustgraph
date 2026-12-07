@@ -54,6 +54,26 @@ fn feed_urls_with_a_password_are_refused_without_printing_it() {
 }
 
 #[test]
+fn unfollow_does_not_print_a_password() {
+    let env = Env::new();
+    let err = env.stderr(&["unfollow", "https://user:pw@127.0.0.1:9/"]);
+    assert!(err.contains("not following https://***@127.0.0.1:9/"), "{err}");
+    assert!(!err.contains("pw"), "{err}");
+}
+
+#[test]
+fn pull_does_not_print_the_password_of_an_old_followed_feed() {
+    let env = Env::new();
+    // An entry with a password, as an older `trust` could have saved it.
+    let following = r#"{"feeds":[{"feed":"https://user:pw@127.0.0.1:9/.well-known/trust/index.json"}]}"#;
+    std::fs::write(env.home.path().join("following.json"), following).unwrap();
+    let out = env.cmd().arg("pull").write_stdin("").assert().code(1).get_output().stderr.clone();
+    let err = String::from_utf8(out).unwrap();
+    assert!(err.contains("error: https://***@127.0.0.1:9/"), "{err}");
+    assert!(!err.contains("pw"), "{err}");
+}
+
+#[test]
 fn plain_http_feeds_warn_on_stderr() {
     let env = Env::new();
     // Nothing listens on the discard port: the fetch fails, after the warning.
