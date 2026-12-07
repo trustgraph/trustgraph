@@ -777,6 +777,12 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "random")]
+    #[test]
+    fn random_error_code_is_its_variant_name() {
+        assert_eq!(Error::Random(String::new()).code(), "Random");
+    }
+
     fn signed(target: &str, value: &str) -> Json {
         let atom = json!({ "source": alice().did, "target": target, "content": "sushi", "value": value });
         sign_atom(atom, &alice().secret_key_multibase, "2024-01-01T00:00:00Z").unwrap()
