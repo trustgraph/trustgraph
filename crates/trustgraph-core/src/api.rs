@@ -712,6 +712,17 @@ mod tests {
     }
 
     #[test]
+    fn non_object_atoms_are_rejected_by_name() {
+        let positional = json!(["did:key:z6MkA", "https://example.com"]);
+        for input in [positional.clone(), json!([]), json!("did:key:z6MkA"), json!(0.5)] {
+            let err = parse_atom(input.clone()).unwrap_err().to_string();
+            assert!(err.contains("expected a JSON object"), "{input}: {err}");
+        }
+        let err = lens(vec![positional], "did:key:z6MkA", &LensRequest::default()).unwrap_err().to_string();
+        assert!(err.starts_with("invalid input: item 1:") && err.contains("expected a JSON object"), "{err}");
+    }
+
+    #[test]
     fn keypair_from_seed_is_deterministic_and_checks_length() {
         assert_eq!(alice(), keypair_from_seed(&[1; 32]).unwrap());
         assert!(alice().did.starts_with("did:key:z6Mk"));
