@@ -11,7 +11,7 @@
     "build:node": "pnpm --filter @trustgraph/trustgraph build",
     "test:node": "pnpm --filter @trustgraph/trustgraph test",
     "typecheck": "tsc --noEmit --strict --lib es2022,dom tests/js/types.ts",
-    "typecheck:wasm": "node tests/js/link-wasm-package.mjs && tsc -p tests/js/tsconfig.wasm.json && tsc -p tests/js/tsconfig.wasm-node.json"
+    "typecheck:wasm": "node tests/js/link-wasm-package.mjs && tsc -p tests/js/tsconfig.wasm.json && tsc -p tests/js/tsconfig.wasm-node.json && tsc -p tests/js/tsconfig.wasm-node16.json"
   },
   "devDependencies": {
     "@digitalbazaar/credentials-context": "^3.2.0",
