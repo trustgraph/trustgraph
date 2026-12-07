@@ -32,6 +32,22 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = Object, js_name = keys, catch)]
     fn try_keys(object: &JsValue) -> Result<js_sys::Array, JsValue>;
+
+    // `prototype.isPrototypeOf(value)` is `value instanceof <constructor>`,
+    // with a throwing proxy `getPrototypeOf` trap caught as a `Result`.
+    type Prototype;
+
+    #[wasm_bindgen(method, js_name = isPrototypeOf, catch)]
+    fn try_is_prototype_of(this: &Prototype, value: &JsValue) -> Result<bool, JsValue>;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = Date, js_name = prototype)]
+    static DATE_PROTOTYPE: Prototype;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = Map, js_name = prototype)]
+    static MAP_PROTOTYPE: Prototype;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = Set, js_name = prototype)]
+    static SET_PROTOTYPE: Prototype;
 }
 
 fn error(message: &str) -> JsValue {
@@ -128,6 +144,8 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
         }
         parents.pop();
         Ok(Json::Array(items))
+    } else if let Some(what) = not_json_object(value).map_err(|_| unreadable(path))? {
+        Err(not_json(what, path))
     } else if value.is_object() {
         enter(value, parents)?;
         let object: &js_sys::Object = value.unchecked_ref();
@@ -148,6 +166,17 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
     } else {
         Err(not_json("a symbol", path))
     }
+}
+
+/// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125): the
+/// same check as the native addon's.
+fn not_json_object(value: &JsValue) -> Result<Option<&'static str>, JsValue> {
+    for (prototype, what) in [(&DATE_PROTOTYPE, "a Date"), (&MAP_PROTOTYPE, "a Map"), (&SET_PROTOTYPE, "a Set")] {
+        if prototype.with(|prototype| prototype.try_is_prototype_of(value))? {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
 }
 
 /// A finite number as JSON: an integer when it is a safe integer, as
