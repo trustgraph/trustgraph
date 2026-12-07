@@ -133,7 +133,8 @@ a float. A `Date`, `Map` or
 `Set` (or a subclass) throws `<argument>: a Date at <pointer> is not valid
 JSON` rather than reading as `{}`, and an options object with an unknown field
 throws `options: unknown field <name>`. JSON text the core parses (a
-`vc+jwt` token's header and payload, a feed's `atoms.ndjson` lines) with the
+`vc+jwt` token's header and payload, a feed's `atoms.ndjson` lines, a
+`did:webvh` `didLog` and `didWitness` for `resolveDidWebvh` and `verifyWith`) with the
 same key twice in one object fails with ``duplicate key `<name>` ``, as the CLI's
 input does. A non-string where
 a string is expected throws an error with `code: "StringExpected"` (in the

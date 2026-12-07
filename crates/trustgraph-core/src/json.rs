@@ -4,7 +4,10 @@
 //! Plain `serde_json` keeps the last of two equal keys silently. RFC 8259
 //! leaves duplicate names undefined, and I-JSON (RFC 7493) forbids them: a
 //! reader that keeps the first would see a different value than one that
-//! keeps the last. Every JSON text Trust Graph parses goes through here.
+//! keeps the last. JSON text Trust Graph reads from outside (credentials,
+//! tokens, feeds, DID logs and documents, command input) goes through here;
+//! some local files the CLI writes itself, and re-parses of its own output,
+//! still use plain `serde_json`.
 //! Parsing only; no I/O.
 
 use serde::Deserialize;
