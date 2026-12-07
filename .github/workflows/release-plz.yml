@@ -3,7 +3,7 @@
 # On every push to main, release-plz opens (or updates) a release PR that
 # bumps the workspace version and CHANGELOG.md. Merging that PR publishes
 # trustgraph-core and trustgraph-cli to crates.io and pushes the `vX.Y.Z` tag,
-# which starts release.yml (binaries, installers, Homebrew) and npm.yml.
+# which starts release.yml (binaries, installers) and npm.yml.
 #
 # Needs the RELEASE_PLZ_TOKEN secret (a token whose pushes trigger workflows;
 # the default GITHUB_TOKEN's do not). Until it exists, both jobs skip.
