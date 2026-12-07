@@ -34,14 +34,15 @@ install-updater = false
 github-attestations = true
 # Which actions to run on pull requests: check the release plan only.
 pr-run-mode = "plan"
-# Keep the generated workflow on the same action majors as the rest of CI.
+# Keep the generated workflow on the same action majors as the rest of CI,
+# pinned to full commit SHAs ("<sha> # <tag>"; dist writes the value after `@`).
 # Dependabot skips release.yml (see .github/dependabot.yml): bump these here
 # and run `dist generate` instead.
 [dist.github-action-commits]
-"actions/checkout" = "v7"
-"actions/upload-artifact" = "v7"
-"actions/download-artifact" = "v8"
-"actions/attest" = "v4"
+"actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7"
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7"
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8"
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6 # v4"
 
 # aarch64 Linux builds natively on GitHub's Arm runners.
 [dist.github-custom-runners]

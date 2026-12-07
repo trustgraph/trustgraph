@@ -104,7 +104,7 @@ Everything below this line is supporting detail.
 | Monorepo: Cargo workspace (`crates/*`), pnpm workspace (`crates/trustgraph-node` today; no TypeScript packages yet), Rust-first language policy ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | Optional `random` feature: `Keypair::generate` / `generateKeypair()`, off in the core by default ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | `@trustgraph/trustgraph-wasm`: web and Node builds, 540 KiB ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ built and tested, not published |
-| `@trustgraph/trustgraph`: napi-rs, tested on Linux, macOS, Windows ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ built and tested, not published |
+| `@trustgraph/trustgraph`: napi-rs, tested on Linux and macOS; Windows experimental: built and tested in CI, not tried by hand ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ built and tested, not published |
 | Shared TypeScript types; one smoke test across all JS builds ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | `lens` on 100k atoms (Node 24 LTS): 0.54 s WebAssembly, 0.43 s native ([PR #15](https://github.com/trustgraph/trustgraph/commit/8a58704883f0cf8ceb29c8288eb2963bacc0022f)) | ✅ |
 | `trust convert --to reputon` / `--from reputon`: IETF Reputons (RFC 7071), including lens rollups; `toReputons` / `fromReputons` in JS ([doc](../formats/reputon.md)) | ✅ |
@@ -190,7 +190,8 @@ website's value range (see [What has shipped](#what-has-shipped)).
 ([releasing](../releasing.md)). The Convex spike and UniFFI are still to do.
 
 - **CLI:** `cargo-dist` for prebuilt binaries and shell/PowerShell
-  installers (Windows and PowerShell are experimental). `release-plz` for versioning and the
+  installers (Windows and PowerShell are experimental: built and tested in CI,
+  not tried by hand). `release-plz` for versioning and the
   CHANGELOG.
 - **npm, native:** add the napi-rs cross-compile matrix (the targets are
   already listed in `crates/trustgraph-node/package.json`) and publish
@@ -206,7 +207,8 @@ website's value range (see [What has shipped](#what-has-shipped)).
 - `cargo deny` (licenses and advisories) and coverage (`cargo llvm-cov`) in CI.
 - Later: a UniFFI wrapper for mobile, on the same core.
 - **Acceptance:** `npm install @trustgraph/trustgraph` works on macOS and Linux
-  (Windows experimental) without a Rust toolchain, and a Convex deployment computes a
+  (Windows experimental: built and tested in CI, not tried by hand) without a
+  Rust toolchain, and a Convex deployment computes a
   lens in a query.
 
 ### 3. Share over HTTPS

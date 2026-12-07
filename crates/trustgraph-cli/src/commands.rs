@@ -749,7 +749,7 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     let before = following.feeds.len();
     following.feeds.retain(|f| f.feed != feed && Some(&f.feed) != resolved.as_ref());
     if following.feeds.len() == before {
-        bail!("not following {feed}; see `trust following`");
+        bail!("not following {}; see `trust following`", feeds::redact_userinfo(feed));
     }
     following.save(&path)?;
     out.json(&json!({ "feed": resolved.as_deref().unwrap_or(feed), "following": false }))?;
@@ -809,7 +809,7 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
-                eprintln!("error: {}: {err:#}", entry.feed);
+                eprintln!("error: {}: {err:#}", feeds::redact_userinfo(&entry.feed));
                 out.json(&json!({ "feed": entry.feed, "error": format!("{err:#}") }))?;
             }
         }
