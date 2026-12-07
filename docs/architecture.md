@@ -130,7 +130,7 @@ as `JSON.stringify` does, never through `Symbol.iterator`, and both read a
 Proxy-wrapped array as an array, as `Array.isArray` does. A number that is a
 safe integer (up to 2^53-1 in size) reads as an integer, any other number as
 a float. A `Date`, `Map` or
-`Set` (or a subclass) throws `<argument>: a Date at <pointer> is not valid
+`Set` (or a subclass, or one from another realm such as `vm.runInNewContext`) throws `<argument>: a Date at <pointer> is not valid
 JSON` rather than reading as `{}`, and an options object with an unknown field
 throws `options: unknown field <name>`. A non-string where
 a string is expected throws an error with `code: "StringExpected"` (in the
