@@ -257,11 +257,12 @@ There are two IDs:
   points to credential IDs, because only signed things can be withdrawn
   verifiably.
 
-IDs hash bytes, and JCS does not normalize Unicode. Text that looks the same
-in two Unicode normalization forms (`café` as NFC `U+00E9`, or as NFD `e` +
-`U+0301`) gives two different atom IDs. This is by design: an ID names the
-exact bytes that were written. A writer that wants one ID per text should
-normalize (to NFC, say) before it hashes or signs.
+*Note (informative).* IDs hash bytes, and JCS does not normalize Unicode.
+Text that looks the same in two Unicode normalization forms (`café` as NFC
+`U+00E9`, or as NFD `e` + `U+0301`) gives two different atom IDs. This is by
+design: an ID names the exact bytes that were written. A writer that wants
+one ID per text can normalize the text (to NFC, say) when it writes the atom;
+nothing normalizes when an ID is computed or checked.
 
 Where an IRI is needed (`replaces`, or a `target` that is itself an atom or
 credential), the form is `ipfs://bafkrei…`. A bare CID is not an IRI.
