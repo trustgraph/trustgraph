@@ -65,6 +65,8 @@ reactive query. Passing your own seed to `keypairFromSeed` always works.
 source uses `std::fs`, `std::net`, `std::env`, `Timestamp::now`, `getrandom`
 and the like (outside the feature-gated `src/random.rs`), or if its default
 dependency tree gains `getrandom`, `rand`, `tokio`, `libc` or an HTTP client.
+The tree is resolved for `wasm32-unknown-unknown` and `x86_64-unknown-linux-gnu`,
+not the host, so the check gives the same answer on every machine.
 CI also builds the core alone with default features.
 
 ## One API, three wrappers
@@ -105,7 +107,11 @@ between them:
 | `toSchemaOrg(items)` | schema.org `Review` JSON-LD |
 
 The CLI calls the same functions for `verify` and `convert`. TypeScript types
-for both npm packages are in [`bindings/trustgraph.d.ts`](../bindings/trustgraph.d.ts).
+for both npm packages are in [`bindings/trustgraph.d.ts`](../bindings/trustgraph.d.ts);
+the WebAssembly web build adds its initializers (`init`, `initSync`) in
+[`bindings/trustgraph-wasm.d.ts`](../bindings/trustgraph-wasm.d.ts).
+[`tests/js/exports.mjs`](../tests/js/exports.mjs) fails when a build's exports
+and the declared functions differ.
 A single smoke test ([`tests/js/smoke.mjs`](../tests/js/smoke.mjs)) runs against
 the native addon, the WebAssembly Node build and the WebAssembly web build, so
 the packages are proven to behave identically.
@@ -207,8 +213,10 @@ pnpm run build:node && pnpm run test:node
 ```
 
 The native package uses napi-rs's per-platform layout (one small npm package
-per OS/CPU, installed as optional dependencies, chosen by the generated
-`index.js`), the same pattern as `@resvg/resvg-js`. Targets are listed in
+per OS/CPU, installed as optional dependencies, chosen by napi-rs's generated
+loader, `binding.js`), the same pattern as `@resvg/resvg-js`. The tracked
+entry point, `index.js`, re-exports exactly the functions in
+`bindings/trustgraph.d.ts`. Targets are listed in
 [`crates/trustgraph-node/package.json`](../crates/trustgraph-node/package.json).
 CI builds and tests it on Linux, macOS and Windows (Windows is
 experimental: built and tested in CI, not tried by hand). Releases build all eight
