@@ -200,3 +200,36 @@ fn a_legacy_dash_name_is_told_how_to_rename_it() {
         .code(2)
         .stderr(predicate::str::contains("may not start with `-`").and(predicate::str::contains("rename").not()));
 }
+
+// An older `trust` also accepted names made only of dashes (`trust key new -`).
+// They get the same rename hint, wherever the name reaches the parser.
+#[test]
+fn a_legacy_name_of_only_dashes_is_told_how_to_rename_it() {
+    let env = Env::new();
+    env.cmd().args(["key", "new", "legacy"]).assert().success();
+    let keys = env.home.path().join("keys");
+    std::fs::copy(keys.join("legacy.json"), keys.join("-.json")).unwrap();
+    std::fs::copy(keys.join("legacy.json"), keys.join("--.json")).unwrap();
+
+    let rename = |name: &str| {
+        predicate::str::contains("may not start with `-`")
+            .and(predicate::str::contains(format!("rename `keys/{name}.json`")))
+            .and(predicate::str::contains("trust info"))
+    };
+    for (args, name) in [
+        (&["key", "show", "-"][..], "-"),
+        (&["key", "export", "-"], "-"),
+        (&["key", "show", "--", "--"], "--"),
+        (&["did", "show", "--", "--"], "--"),
+        (&["sign", "--key=-"], "-"),
+        (&["sign", "--key=--"], "--"),
+    ] {
+        env.cmd().args(args).write_stdin("").assert().code(2).stderr(rename(name));
+    }
+    env.cmd().args(["sign"]).env("TRUST_KEY", "--").write_stdin("").assert().code(2).stderr(rename("--"));
+    env.cmd()
+        .args(["contact", "rm", "-"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("may not start with `-`").and(predicate::str::contains("contacts.json")));
+}

@@ -243,10 +243,11 @@ key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;
-such a key (`-x`) is refused too, and the error says to rename
-`keys/-x.json` (and any `dids/-x.*` files) to a name without it (`trust
-info` shows the `trust` home). Remove such a contact by deleting it from
-`contacts.json`; `@-x` still names it.
+such a key (`-x`, or one made only of dashes, like `-`) is refused too, and
+the error says to rename `keys/-x.json` (and any `dids/-x.*` files) to a
+name that does not start with `-` (`trust info` shows the `trust` home).
+Remove such a contact by deleting it from `contacts.json`. Until then,
+`@-x` still names it.
 
 ## Not supported yet
 

@@ -677,33 +677,36 @@ pub fn parse_key_name(s: &str) -> Result<String, String> {
 }
 
 /// The name of an existing key. Same rule as [`parse_key_name`], but a name
-/// an older `trust` could save (`-x`) is told how to rename its files.
+/// an older `trust` could save (`-x`, `-`, `--`) is told how to rename its
+/// files.
 pub fn parse_existing_key_name(s: &str) -> Result<String, String> {
     match parse_key_name(s) {
         Err(rule) if is_legacy_name(s) => Err(format!(
             "{rule}. A key an older `trust` saved as `{s}` must be renamed: rename `keys/{s}.json`, and any \
-             `dids/{s}.*` files, to a name without the leading `-` (`trust info` shows the `trust` home)"
+             `dids/{s}.*` files, to a name that does not start with `-` (`trust info` shows the `trust` home)"
         )),
         parsed => parsed,
     }
 }
 
 /// The name of an existing contact. Same rule as [`parse_key_name`], but a
-/// name an older `trust` could save (`-x`) is told how to remove it.
+/// name an older `trust` could save (`-x`, `-`, `--`) is told how to remove
+/// it.
 pub fn parse_existing_contact_name(s: &str) -> Result<String, String> {
     match parse_key_name(s) {
         Err(rule) if is_legacy_name(s) => Err(format!(
             "{rule}. To remove a contact an older `trust` saved as `{s}`, delete it from `contacts.json` \
-             (`trust info` shows where), or use it as `@{s}`"
+             (`trust info` shows where). Until then, `@{s}` still names it"
         )),
         parsed => parsed,
     }
 }
 
-/// A name that breaks only the leading-`-` rule (an older `trust` saved
-/// such names).
+/// A name an older `trust` accepted that the leading-`-` rule now refuses:
+/// the old rule (1 to 64 letters, digits, `-` and `_`) plus a leading `-`.
+/// Names made only of dashes (`-`, `--`) count.
 fn is_legacy_name(s: &str) -> bool {
-    s.len() <= 64 && s.starts_with('-') && is_name(s.trim_start_matches('-'))
+    s.len() <= 64 && s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// 1 to 64 letters, digits, `-` and `_`, not starting with `-`.
@@ -757,9 +760,17 @@ mod tests {
         assert!(contact.contains("may not start with `-`") && contact.contains("contacts.json"), "{contact}");
         assert!(parse_existing_key_name("work-2").is_ok());
         assert!(parse_existing_contact_name("bob").is_ok());
-        // Anything else wrong gets only the rule: no path is ever echoed.
+        // Every leading-dash name the old rule accepted gets the hint, also
+        // names made only of dashes.
         assert!(parse_existing_key_name("--x").unwrap_err().contains("keys/--x.json"));
-        for bad in ["", "-", "--", "-../x", "../etc", "a/b", "-a/b", "-é", &format!("-{}", "a".repeat(64))] {
+        for dashes in ["-", "--"] {
+            let key = parse_existing_key_name(dashes).unwrap_err();
+            assert!(key.contains(&format!("keys/{dashes}.json")), "{key}");
+            let contact = parse_existing_contact_name(dashes).unwrap_err();
+            assert!(contact.contains("contacts.json"), "{contact}");
+        }
+        // Anything else wrong gets only the rule: no path is echoed.
+        for bad in ["", "-../x", "../etc", "a/b", "-a/b", "-é", &format!("-{}", "a".repeat(64))] {
             assert_eq!(parse_existing_key_name(bad).unwrap_err(), NAME_RULE, "{bad}");
             assert_eq!(parse_existing_contact_name(bad).unwrap_err(), NAME_RULE, "{bad}");
         }
