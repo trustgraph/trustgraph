@@ -24,8 +24,6 @@ const EXTRA = {
   // The web build's initializers (`await init()`, `initSync({ module })`),
   // typed in bindings/trustgraph-wasm.d.ts.
   web: ["default", "initSync"],
-  // napi-rs's generated loader stamps which binary it loaded (a string).
-  napi: ["__napiBindingTarget"],
 };
 
 // The compile-only check must call every declared function: a `tg.<name>(`
@@ -45,7 +43,7 @@ for (const arg of builds) {
     extra = EXTRA.web;
   } else {
     module = createRequire(import.meta.url)(path);
-    extra = path.includes("trustgraph_wasm") ? [] : EXTRA.napi;
+    extra = [];
   }
   const keys = Object.keys(module);
   const missing = declared.filter((name) => typeof module[name] !== "function");
