@@ -170,7 +170,12 @@ feeds, so `trust follow @bob` is an error; `trust following --format table`
 does show each feed's owner by contact name when you have one for their DID.
 
 Plain `http://` URLs are accepted too, since signatures, not TLS, protect the
-content; bare domains always use HTTPS. Proxies are taken from the usual
+content; bare domains always use HTTPS. Every fetch over plain http prints a
+`warning:` on stderr, since anyone on the network can see which feeds you
+read, or block them. A URL with a user name or password
+(`https://user:pw@host/`) is refused: feeds are public, so `trust` sends no
+credentials. `trust follow` and `trust pull` show such a URL as
+`https://***@host/` in their error, and never store it. Proxies are taken from the usual
 `HTTPS_PROXY` / `NO_PROXY` environment variables.
 
 **Timeouts.** A feed fetch fails (`… URL: timed out (…)`, exit code 1) when the host takes more than 15 s to connect, or

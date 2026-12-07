@@ -37,10 +37,22 @@ impl Location {
     /// - `https://host/…/name.json` → as is
     /// - `file:///path` or an existing local path (a directory or an index file)
     /// - `example.com` (a bare domain) → `https://example.com/.well-known/trust/index.json`
+    ///
+    /// A URL with a user name or password (`https://user:pw@host/`) is
+    /// refused, and the error shows it as `https://***@host/`: feeds are
+    /// public, so `trust` never sends credentials, and never prints or
+    /// stores them.
     pub fn parse(input: &str) -> Result<Self> {
         let input = input.trim();
         if input.starts_with('@') && !Path::new(input).exists() {
             bail!("`{input}`: contacts name people (DIDs), not feeds; give the feed's URL, domain or path instead");
+        }
+        if input.contains("://") && has_userinfo(input) {
+            bail!(
+                "`{}`: feed URLs cannot carry a user name or password; feeds are public, so trust sends no \
+                 credentials",
+                redact_userinfo(input)
+            );
         }
         if let Some(path) = strip_prefix_ignore_case(input, "file://") {
             return Self::local(Path::new(path));
@@ -51,7 +63,7 @@ impl Location {
             }
         }
         if input.contains("://") {
-            bail!("`{input}`: only https://, http:// and file:// feeds are supported");
+            bail!("`{}`: only https://, http:// and file:// feeds are supported", redact_userinfo(input));
         }
         let path = Path::new(input);
         if path.exists() {
@@ -64,7 +76,7 @@ impl Location {
         if looks_like_domain {
             return Ok(Self::Web(format!("https://{input}/{WELL_KNOWN_DIR}/{INDEX_FILE}")));
         }
-        bail!("`{input}` is not a URL, a domain, or an existing file or directory")
+        bail!("`{}` is not a URL, a domain, or an existing file or directory", redact_userinfo(input))
     }
 
     fn local(path: &Path) -> Result<Self> {
@@ -85,6 +97,29 @@ impl Location {
             Self::Web(url) => url.clone(),
             Self::Local(path) => format!("file://{}", path.display()),
         }
+    }
+}
+
+/// The authority of `input` (what follows `scheme://`, or the start when
+/// there is no scheme) up to the first `/`, `?` or `#`, and where it starts.
+fn authority(input: &str) -> (usize, &str) {
+    let start = input.find("://").map_or(0, |i| i + 3);
+    let rest = &input[start..];
+    (start, rest.split(['/', '?', '#']).next().unwrap_or_default())
+}
+
+/// True if `input`'s authority has a user name or password (`user:pw@`).
+fn has_userinfo(input: &str) -> bool {
+    authority(input).1.contains('@')
+}
+
+/// `input` with any user name and password replaced by `***`, so neither
+/// reaches a message: `https://user:pw@host/x` → `https://***@host/x`.
+fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
+    let (start, authority) = authority(input);
+    match authority.rfind('@') {
+        Some(at) => format!("{}***{}", &input[..start], &input[start + at..]).into(),
+        None => input.into(),
     }
 }
 
@@ -150,6 +185,12 @@ pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
             Ok(Fetch::Fetched(Fetched { index, atoms, etag: None }))
         }
         Location::Web(url) => {
+            if strip_prefix_ignore_case(url, "http://").is_some() {
+                eprintln!(
+                    "warning: {url} is plain http: anyone on the network can see or block this fetch (its atoms are \
+                     still checked against their signatures); use https:// where the host supports it"
+                );
+            }
             let agent = crate::http::agent(Duration::from_secs(300), false)?;
             let etag = cached.and_then(|c| c.etag.as_deref());
             let Some((body, etag)) = get(&agent, url, etag, INDEX_LIMIT)? else {
@@ -297,6 +338,30 @@ mod tests {
         for bad in ["@alice", "ftp://example.com", "https://", "not a thing", "./missing", "nodots"] {
             assert!(Location::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn refuses_and_redacts_user_names_and_passwords() {
+        for input in [
+            "https://user:hunter2@example.com/feed",
+            "http://user:hunter2@127.0.0.1:9/",
+            "HTTPS://hunter2@example.com",
+            "https://user:hunter2@",
+            "file://user:hunter2@host/feed",
+            "ftp://user:hunter2@example.com/",
+            "https://us@er:hunter2@example.com/",
+        ] {
+            let err = Location::parse(input).expect_err(input).to_string();
+            assert!(!err.contains("hunter2") && !err.contains("user:"), "{input}: {err}");
+            assert!(err.contains("***@"), "{input}: {err}");
+        }
+        // A bare `user:pw@host` (no scheme) is not a URL; its error is redacted too.
+        let err = Location::parse("user:hunter2@example.com").unwrap_err().to_string();
+        assert!(!err.contains("hunter2"), "{err}");
+        // An `@` past the host is a path, not a user name.
+        assert_eq!(web_url("https://example.com/@alice/"), "https://example.com/@alice/index.json");
+        assert_eq!(redact_userinfo("https://example.com/a@b"), "https://example.com/a@b");
+        assert_eq!(redact_userinfo("https://u:p@h:1/x?y@z"), "https://***@h:1/x?y@z");
     }
 
     #[test]

@@ -128,7 +128,7 @@ impl Home {
     }
 
     pub fn save_identity(&self, name: &str, identity: &Identity) -> Result<()> {
-        fs::create_dir_all(self.dids_dir()).with_context(|| format!("creating {}", self.dids_dir().display()))?;
+        create_private_dir(&self.dids_dir())?;
         let path = self.identity_path(name);
         let mut json = serde_json::to_string_pretty(identity)?;
         json.push('\n');
@@ -142,7 +142,6 @@ impl Home {
     }
 
     pub fn save_identity_key(&self, stem: &str, keypair: &Keypair) -> Result<()> {
-        fs::create_dir_all(self.dids_dir()).with_context(|| format!("creating {}", self.dids_dir().display()))?;
         save_key_file(&self.identity_key_path(stem), stem, keypair)
     }
 
@@ -182,7 +181,7 @@ impl Home {
 
 fn save_key_file(path: &Path, name: &str, keypair: &Keypair) -> Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        create_private_dir(dir)?;
     }
     let file =
         KeyFile { name: name.to_owned(), did: keypair.did(), secret_key_multibase: keypair.to_secret_multibase() };
@@ -203,6 +202,38 @@ fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
         bail!("{} is corrupt: its DID does not match its secret key", path.display());
     }
     Ok(Some(keypair))
+}
+
+/// Creates `dir` (and its parents) if it is missing. On Unix, `dir` itself
+/// is made `0700`, and an existing `dir` that others can read or enter is
+/// tightened to owner-only: it holds secret keys.
+fn create_private_dir(dir: &Path) -> Result<()> {
+    let creating = || format!("creating {}", dir.display());
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).with_context(creating)?;
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Err(e) if !(e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir()) => {
+            return Err(e).with_context(creating);
+        }
+        _ => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(dir).with_context(creating)?.permissions();
+        if permissions.mode() & 0o077 != 0 {
+            permissions.set_mode(permissions.mode() & 0o700);
+            fs::set_permissions(dir, permissions).with_context(|| format!("making {} private", dir.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes a file readable only by its owner (on Unix).
@@ -241,6 +272,28 @@ mod tests {
             let mode = fs::metadata(home.key_path("default")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_directories_are_private_and_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().join("home"))).unwrap();
+        home.save_key("a", &Keypair::from_seed(&[1; 32]), false).unwrap();
+        assert_eq!(mode(&home.keys_dir()), 0o700);
+        home.save_identity_key("a.next", &Keypair::from_seed(&[2; 32])).unwrap();
+        assert_eq!(mode(&home.dids_dir()), 0o700);
+
+        // A looser directory from an older `trust` is tightened on the next write.
+        fs::set_permissions(home.keys_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        home.save_key("b", &Keypair::from_seed(&[3; 32]), false).unwrap();
+        assert_eq!(mode(&home.keys_dir()), 0o700);
+        fs::set_permissions(home.dids_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
+        home.save_identity("a", &identity).unwrap();
+        assert_eq!(mode(&home.dids_dir()), 0o700);
     }
 
     #[test]

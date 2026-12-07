@@ -238,6 +238,11 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
 | `cache/did/*.json` | Fetched DID documents and logs |
 
+Key files are written `0600` on Unix, and `keys/` and `dids/` are made
+`0700`: a `trust` that writes a key into an existing directory others can
+read or enter takes their access away. Key names, like contact names, are
+1 to 64 letters, digits, `-` and `_`, and may not start with `-`.
+
 ## Not supported yet
 
 - Creating DIDs with witnesses or watchers (verifying them works), moving a

@@ -1,0 +1,102 @@
+//! End-to-end tests for input and secret hardening: no password from a
+//! feed URL reaches a message, plain http feeds warn, names cannot pass for
+//! flags, and the keys directory is private.
+
+#![allow(clippy::unwrap_used)] // Panicking is how tests fail.
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use tempfile::TempDir;
+
+struct Env {
+    home: TempDir,
+}
+
+impl Env {
+    fn new() -> Self {
+        Self { home: tempfile::tempdir().unwrap() }
+    }
+
+    fn cmd(&self) -> Command {
+        let mut cmd = Command::cargo_bin("trust").unwrap();
+        cmd.env("TRUST_HOME", self.home.path()).env_remove("TRUST_KEY");
+        // Talk to loopback directly, never through a proxy.
+        for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+            cmd.env_remove(var);
+        }
+        cmd
+    }
+
+    fn stderr(&self, args: &[&str]) -> String {
+        let out = self.cmd().args(args).write_stdin("").assert().failure().get_output().stderr.clone();
+        String::from_utf8(out).unwrap()
+    }
+}
+
+#[test]
+fn feed_urls_with_a_password_are_refused_without_printing_it() {
+    let env = Env::new();
+    for url in [
+        "https://user:pw@127.0.0.1:9/",
+        "http://user:pw@127.0.0.1:9/feed",
+        "https://pw@127.0.0.1:9/",
+        "file://user:pw@host/feed",
+        "ftp://user:pw@127.0.0.1:9/",
+    ] {
+        for args in [&["follow", url][..], &["follow", "--no-pull", url], &["pull", url]] {
+            let err = env.stderr(args);
+            assert!(!err.contains("pw"), "{args:?}: {err}");
+            assert!(err.contains("***@"), "{args:?}: {err}");
+        }
+    }
+    // Nothing was followed, so no password was stored either.
+    assert!(!env.home.path().join("following.json").exists());
+}
+
+#[test]
+fn plain_http_feeds_warn_on_stderr() {
+    let env = Env::new();
+    // Nothing listens on the discard port: the fetch fails, after the warning.
+    let err = env.stderr(&["follow", "http://127.0.0.1:9/feed"]);
+    assert!(err.contains("warning: http://127.0.0.1:9/feed/index.json is plain http"), "{err}");
+    let err = env.stderr(&["pull", "http://127.0.0.1:9/feed"]);
+    assert!(err.contains("is plain http"), "{err}");
+
+    let err = env.stderr(&["follow", "https://127.0.0.1:9/feed"]);
+    assert!(!err.contains("plain http"), "{err}");
+}
+
+#[test]
+fn key_and_contact_names_cannot_start_with_a_dash() {
+    let env = Env::new();
+    let refused = || predicate::str::contains("error:").and(predicate::str::contains("may not start with `-`"));
+    env.cmd().args(["key", "new", "--", "-x"]).assert().code(2).stderr(refused());
+    env.cmd().args(["key", "import", "--", "-x"]).write_stdin("").assert().code(2).stderr(refused());
+    env.cmd().args(["sign", "--key=-x"]).write_stdin("").assert().code(2).stderr(refused());
+    env.cmd().args(["sign"]).env("TRUST_KEY", "-x").write_stdin("").assert().code(2).stderr(refused());
+    env.cmd().args(["contact", "add", "--", "-bob", "did:key:z6MkBob"]).assert().code(2).stderr(refused());
+    env.cmd().args(["contact", "rm", "--", "-bob"]).assert().code(2).stderr(refused());
+    assert!(!env.home.path().join("keys").join("-x.json").exists());
+    assert!(!env.home.path().join("contacts.json").exists());
+
+    // A dash anywhere else is still fine.
+    env.cmd().args(["key", "new", "work-2"]).assert().success();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_keys_directory_is_private() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let keys = env.home.path().join("keys");
+    let mode = || fs::metadata(&keys).unwrap().permissions().mode() & 0o777;
+    env.cmd().args(["key", "new"]).assert().success();
+    assert_eq!(mode(), 0o700);
+
+    // A directory left world-readable by an older `trust` is tightened.
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o755)).unwrap();
+    env.cmd().args(["key", "new", "second"]).assert().success();
+    assert_eq!(mode(), 0o700);
+}
