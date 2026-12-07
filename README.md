@@ -64,8 +64,8 @@ macOS, on x86_64 or Arm, on the
 [release page](https://github.com/trustgraph/trustgraph/releases).
 
 **Windows: experimental.** Releases are set up to include a Windows binary and
-a PowerShell installer (`trustgraph-cli-installer.ps1`), but none has been
-published or tested on Windows yet. If you try one, please
+a PowerShell installer (`trustgraph-cli-installer.ps1`): built and tested in
+CI, not tried by hand, and none has been published yet. If you try one, please
 [tell us how it went](https://github.com/trustgraph/trustgraph/issues).
 
 With cargo:
@@ -78,7 +78,8 @@ cargo install trustgraph-cli                 # from crates.io: pending the first
 
 **JavaScript packages: pending the first release.** On npm they will be
 `@trustgraph/trustgraph-wasm` (WebAssembly) and `@trustgraph/trustgraph`
-(native, prebuilt for Linux and macOS, plus experimental Windows builds):
+(native, prebuilt for Linux and macOS, plus Windows builds that are
+experimental: built and tested in CI, not tried by hand):
 `pnpm add @trustgraph/trustgraph-wasm`. To build them locally today, see
 [architecture](docs/architecture.md#building).
 
@@ -141,10 +142,10 @@ at a time, for scripts that want the pieces.
 | `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid. `did:web`/`did:webvh` issuers are fetched over HTTPS and cached (`--offline` to never fetch) |
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
 | `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
-| `trust add [FILE]` | Add atoms or signed credentials to the local store |
+| `trust add [FILE]` | Add atoms or signed credentials to the local store. All or nothing: every item is verified first, and on any failure nothing is stored, the error names the item, and it exits 1 |
 | `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store. `--signed-only` verifies each stored credential again and skips, with a warning, any that fails |
-| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`) |
-| `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed |
+| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`). A stored `replaces` counts only when its credential verifies (a `did:web` or `did:webvh` issuer from the DID cache only; nothing is fetched); otherwise it is ignored with a warning |
+| `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed. Each stored credential is verified first; if one fails, nothing is written |
 | `trust follow URL\|DOMAIN\|PATH` | Follow a feed: fetch it, verify every atom, store them |
 | `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
 | `trust following [--format]` / `trust unfollow FEED` | List or stop following feeds |
@@ -157,7 +158,10 @@ at a time, for scripts that want the pieces.
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
 or concatenated JSON (or `vc+jwt` tokens, one per line). Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
-`$TRUST_HOME`. `$TRUST_KEY` selects the key.
+`$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
+write to the store at once: each holds `atoms.ndjson.lock` while it appends,
+so an atom is stored once. If a crashed run leaves that file behind, `trust
+add` says so after 10 seconds; delete it when no other `trust` is running.
 
 **Output formats.** Output is JSON (one object per line) unless you ask for
 something else, whether or not it goes to a terminal, so pipes and scripts
@@ -171,12 +175,21 @@ labelled with its rating (and the topic). Distrust is drawn dashed.
 `--source`, the lens `AGENT`, query filters), `@NAME` means the contact
 `NAME`, and is an error if there is no such contact. A bare `NAME` is also
 replaced when a contact by that name exists, and is used as is otherwise.
-Contact names may only contain letters, digits, `-` and `_`, so DIDs, URLs
-and anything else with a `:` or `/` are never replaced. Contacts are kept in
+Contact names (like key names) may only contain letters, digits, `-` and
+`_`, and may not start with `-`, so DIDs, URLs and anything else with a `:`
+or `/` are never replaced, and no name reads as a flag. Contacts are kept in
 `contacts.json` in the `trust` home; atoms always hold the full identifier.
 Contacts name people, not feeds: `trust follow` and `trust pull` take a
 feed's URL, domain or path, never `@NAME`. `trust following --format table`
 shows each feed's owner by contact name.
+
+### Flags and environment
+
+`--home`, `--pretty` and `--offline` work with every command. Each has an
+environment variable where it makes sense: `TRUST_HOME`, `TRUST_OFFLINE=true`,
+and `TRUST_KEY` for `--key`; a flag always wins over its variable.
+[docs/cli.md](docs/cli.md) lists every flag of every command, and every
+variable `trust` reads.
 
 ## Sharing
 
@@ -339,10 +352,14 @@ fn main() -> Result<(), trustgraph_core::Error> {
 
 ### JavaScript and TypeScript
 
-Both npm packages have the same API ([types](bindings/trustgraph.d.ts)):
+Both npm packages have the same API ([types](bindings/trustgraph.d.ts)). In a
+browser, the WebAssembly package loads its `.wasm` first with `await init()`;
+Node and the native package need no init. Bundler and plain-ESM setups:
+[the wasm quickstart](crates/trustgraph-wasm/README.md#browser-quickstart).
 
 ```ts
-import * as tg from "@trustgraph/trustgraph-wasm"; // or "@trustgraph/trustgraph" (native)
+import init, * as tg from "@trustgraph/trustgraph-wasm";
+await init(); // browsers; Node and the native "@trustgraph/trustgraph" (import * as tg) need none
 
 const me = tg.generateKeypair(); // or tg.keypairFromSeed(yourOwn32Bytes)
 const credential = tg.signAtom(
@@ -375,8 +392,9 @@ New projects go in this repo:
 
 - **Rust crates** go in `crates/<name>`. The Cargo workspace picks up
   `crates/*` automatically.
-- **TypeScript packages** go in `packages/<name>`. The pnpm workspace
-  picks up `packages/*` automatically.
+- **TypeScript packages** go in `packages/<name>`. The `packages/`
+  directory is created when the first TypeScript package lands; the pnpm
+  workspace already picks up `packages/*`.
 
 ### Languages: Rust first, TypeScript where it fits
 
@@ -392,17 +410,17 @@ New projects go in this repo:
 ## Development
 
 ```sh
-# Rust
-cargo test --workspace                    # unit, property, end-to-end and doc tests
-cargo clippy --workspace --all-targets -- -D warnings
+# Rust (the commands in docs/agents/testing.md)
 cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked           # unit, property, end-to-end and doc tests
 scripts/check-core-purity.sh              # the core must stay free of I/O
 
-# JavaScript / TypeScript (pnpm workspace, from the repo root; latest Node LTS, see .nvmrc)
-nvm use                                   # or fnm / volta: Node 24 today
-pnpm install
-pnpm run build:node && pnpm run test:node   # native addon
+# JavaScript / TypeScript (pnpm workspace, from the repo root)
+# Node: the version in .nvmrc (latest LTS), with any version manager
+pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node   # native addon
 scripts/build-wasm-package.sh             # WebAssembly package → target/npm/trustgraph-wasm
+node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 pnpm run typecheck
 ```
 
