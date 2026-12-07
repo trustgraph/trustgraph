@@ -70,7 +70,11 @@ tg.lens([], me.did, { depth: "3" });
 // @ts-expect-error only dot and mermaid
 tg.renderLens([], me.did, "svg");
 
+// Every error carries a stable `code` (#92).
+const errorCode: TG.ErrorCode = "InputTooLarge";
+
 export {
+  errorCode,
   semver, canonical, unsigned, atom, best, id, fromSeed, replacing, method, normalized, url, withDoc, withLog, resolution, firstHop, dot, mermaid,
   feedOwner, feedDigest, fedWith, rating, sampleSize, back, jwtValid, jwtWith, level, fromPeer, csv, labels, events, reviews,
 };

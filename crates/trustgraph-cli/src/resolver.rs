@@ -147,7 +147,7 @@ impl Resolver {
         let outcome = outcome.map(Rc::new).map_err(|err| self.explain_own_did(did, err));
         let mut resolved = self.resolved.borrow_mut();
         if outcome.is_ok() || !refetch || !resolved.contains_key(did) {
-            resolved.insert(did.to_owned(), outcome.as_ref().map(Rc::clone).map_err(|err| format!("{err:#}")));
+            resolved.insert(did.to_owned(), outcome.as_ref().map_err(|err| format!("{err:#}")).cloned());
         }
         outcome
     }
