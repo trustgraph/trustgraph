@@ -172,7 +172,8 @@ does show each feed's owner by contact name when you have one for their DID.
 Plain `http://` URLs are accepted too, since signatures, not TLS, protect the
 content; bare domains always use HTTPS. Every fetch over plain http prints a
 `warning:` on stderr, since anyone on the network can see which feeds you
-read, or block them. A URL with a user name or password
+read, or block them; that includes an `https://` feed that redirects to
+`http://` (the warning names where it landed). A URL with a user name or password
 (`https://user:pw@host/`) is refused: feeds are public, so `trust` sends no
 credentials. Its errors show such a URL as `https://***@host/` (as do
 `trust unfollow`, and `trust pull` for a feed an older `trust` stored with

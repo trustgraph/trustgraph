@@ -86,6 +86,47 @@ fn plain_http_feeds_warn_on_stderr() {
     assert!(!err.contains("plain http"), "{err}");
 }
 
+/// Serves `/a/index.json` as a redirect to `/b/index.json`, and 404 for
+/// everything else, until the test process ends. Returns its origin.
+fn serve_a_redirect() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let target = format!("{origin}/b/index.json");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request_line = String::new();
+            let mut reader = BufReader::new(&stream);
+            if reader.read_line(&mut request_line).is_err() {
+                continue;
+            }
+            // Skip the headers.
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let response = if request_line.starts_with("GET /a/index.json ") {
+                format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    origin
+}
+
+#[test]
+fn a_redirect_to_plain_http_warns_with_where_it_landed() {
+    let env = Env::new();
+    let origin = serve_a_redirect();
+    let err = env.stderr(&["follow", &format!("{origin}/a/")]);
+    let landed = format!("redirected to plain http ({origin}/b/index.json)");
+    assert!(err.contains(&landed), "{err}");
+    assert!(err.contains("HTTP 404"), "{err}");
+}
+
 #[test]
 fn key_and_contact_names_cannot_start_with_a_dash() {
     let env = Env::new();

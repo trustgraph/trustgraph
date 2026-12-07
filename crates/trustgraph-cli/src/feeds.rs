@@ -227,6 +227,20 @@ fn read_index(text: &str) -> Result<Json> {
     serde_json::from_str(text).context("index is not valid JSON")
 }
 
+/// The warning for a fetch of `requested` that redirects to a different,
+/// plain `http://` URL, `landed` (which is shown without any password).
+/// A plain `http://` `requested` was already warned about before the fetch.
+fn redirect_warning(requested: &str, landed: &ureq::http::Uri) -> Option<String> {
+    let same = requested.parse::<ureq::http::Uri>().is_ok_and(|uri| uri == *landed);
+    (!same && landed.scheme_str().is_some_and(|scheme| scheme.eq_ignore_ascii_case("http"))).then(|| {
+        format!(
+            "warning: {requested} redirected to plain http ({}): anyone on the network can see or block this fetch \
+             (its atoms are still checked against their signatures)",
+            redact_userinfo(&landed.to_string())
+        )
+    })
+}
+
 /// GETs `url`. Returns `None` on `304 Not Modified`.
 fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result<Option<(String, Option<String>)>> {
     let mut request = agent.get(url);
@@ -234,6 +248,9 @@ fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result
         request = request.header("If-None-Match", etag);
     }
     let mut response = request.call().map_err(crate::http::error).with_context(|| format!("fetching {url}"))?;
+    if let Some(warning) = redirect_warning(url, ureq::ResponseExt::get_uri(&response)) {
+        eprintln!("{warning}");
+    }
     match response.status().as_u16() {
         200 => {}
         304 if etag.is_some() => return Ok(None),
@@ -340,6 +357,21 @@ mod tests {
         for bad in ["@alice", "ftp://example.com", "https://", "not a thing", "./missing", "nodots"] {
             assert!(Location::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn warns_when_a_fetch_lands_on_plain_http() {
+        let redirect_warning = |requested: &str, landed: &str| redirect_warning(requested, &landed.parse().unwrap());
+        let https = "https://example.com/feed/index.json";
+        let warning = redirect_warning(https, "http://user:hunter2@example.com/feed/index.json").unwrap();
+        assert!(warning.contains("redirected to plain http (http://***@example.com/feed/index.json)"), "{warning}");
+        assert!(redirect_warning(https, "http://EXAMPLE.com/x").is_some());
+        assert!(redirect_warning(https, https).is_none());
+        assert!(redirect_warning(https, "https://other.example/index.json").is_none());
+        // Not redirected: the plain http URL was warned about before the fetch.
+        assert!(redirect_warning("http://127.0.0.1:9/feed/index.json", "http://127.0.0.1:9/feed/index.json").is_none());
+        // Redirected within plain http: the new URL is worth naming.
+        assert!(redirect_warning("http://127.0.0.1:9/a/index.json", "http://127.0.0.1:9/b/index.json").is_some());
     }
 
     #[test]
