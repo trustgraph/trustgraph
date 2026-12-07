@@ -64,8 +64,8 @@ macOS, on x86_64 or Arm, on the
 [release page](https://github.com/trustgraph/trustgraph/releases).
 
 **Windows: experimental.** Releases are set up to include a Windows binary and
-a PowerShell installer (`trustgraph-cli-installer.ps1`), but none has been
-published or tested on Windows yet. If you try one, please
+a PowerShell installer (`trustgraph-cli-installer.ps1`): built and tested in
+CI, not tried by hand, and none has been published yet. If you try one, please
 [tell us how it went](https://github.com/trustgraph/trustgraph/issues).
 
 With cargo:
@@ -78,7 +78,8 @@ cargo install trustgraph-cli                 # from crates.io: pending the first
 
 **JavaScript packages: pending the first release.** On npm they will be
 `@trustgraph/trustgraph-wasm` (WebAssembly) and `@trustgraph/trustgraph`
-(native, prebuilt for Linux and macOS, plus experimental Windows builds):
+(native, prebuilt for Linux and macOS, plus Windows builds that are
+experimental: built and tested in CI, not tried by hand):
 `pnpm add @trustgraph/trustgraph-wasm`. To build them locally today, see
 [architecture](docs/architecture.md#building).
 
@@ -387,8 +388,9 @@ New projects go in this repo:
 
 - **Rust crates** go in `crates/<name>`. The Cargo workspace picks up
   `crates/*` automatically.
-- **TypeScript packages** go in `packages/<name>`. The pnpm workspace
-  picks up `packages/*` automatically.
+- **TypeScript packages** go in `packages/<name>`. The `packages/`
+  directory is created when the first TypeScript package lands; the pnpm
+  workspace already picks up `packages/*`.
 
 ### Languages: Rust first, TypeScript where it fits
 
@@ -404,17 +406,17 @@ New projects go in this repo:
 ## Development
 
 ```sh
-# Rust
-cargo test --workspace                    # unit, property, end-to-end and doc tests
-cargo clippy --workspace --all-targets -- -D warnings
+# Rust (the commands in docs/agents/testing.md)
 cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked           # unit, property, end-to-end and doc tests
 scripts/check-core-purity.sh              # the core must stay free of I/O
 
-# JavaScript / TypeScript (pnpm workspace, from the repo root; latest Node LTS, see .nvmrc)
-nvm use                                   # or fnm / volta: Node 24 today
-pnpm install
-pnpm run build:node && pnpm run test:node   # native addon
+# JavaScript / TypeScript (pnpm workspace, from the repo root)
+# Node: the version in .nvmrc (latest LTS), with any version manager
+pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node   # native addon
 scripts/build-wasm-package.sh             # WebAssembly package → target/npm/trustgraph-wasm
+node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
 pnpm run typecheck
 ```
 
