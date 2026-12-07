@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{ContentId, Error, Result, Value, canonical};
 
@@ -25,7 +26,9 @@ use crate::{ContentId, Error, Result, Value, canonical};
 /// # Ok::<(), trustgraph_core::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+// `remote = "Self"` makes the derives inherent functions; the trait impls
+// below forward to them, so an atom must be a JSON object, never an array.
+#[serde(deny_unknown_fields, remote = "Self")]
 pub struct TrustAtom {
     /// Who is making the statement: an absolute URI, usually a DID such as
     /// `did:key:z6Mk…`. Signed atoms are always issued by a DID.
@@ -59,6 +62,30 @@ pub struct TrustAtom {
     /// values. Opaque to JSON-LD (typed `@json`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, String>,
+}
+
+impl Serialize for TrustAtom {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+/// Accepts only a map (a JSON object). The derived impl would also accept a
+/// sequence, reading `["did:key:…", "https://…"]` as source and target.
+impl<'de> Deserialize<'de> for TrustAtom {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct ObjectOnly;
+        impl<'de> Visitor<'de> for ObjectOnly {
+            type Value = TrustAtom;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<TrustAtom, A::Error> {
+                TrustAtom::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_map(ObjectOnly)
+    }
 }
 
 impl TrustAtom {
@@ -234,6 +261,22 @@ mod tests {
             )
         );
         assert_eq!(serde_json::from_str::<TrustAtom>(&json).unwrap(), atom);
+    }
+
+    #[test]
+    fn only_a_json_object_is_an_atom() {
+        // The derived impl read a two-element array as source and target.
+        let positional = serde_json::json!(["did:key:z6MkA", "did:key:z6MkB"]);
+        for input in [positional, serde_json::json!([]), serde_json::json!("did:key:z6MkA"), serde_json::json!(1)] {
+            let err = serde_json::from_value::<TrustAtom>(input.clone()).unwrap_err().to_string();
+            assert!(err.contains("expected a JSON object"), "{input}: {err}");
+        }
+        let err = serde_json::from_str::<TrustAtom>(r#"["did:key:z6MkA","did:key:z6MkB"]"#).unwrap_err();
+        assert!(err.to_string().contains("expected a JSON object"), "{err}");
+        // Objects, and atoms nested in other types, still work.
+        let atom = TrustAtom::new("did:key:z6MkA", "did:key:z6MkB");
+        let list: Vec<TrustAtom> = serde_json::from_value(serde_json::json!([atom])).unwrap();
+        assert_eq!(list, [atom]);
     }
 
     #[test]

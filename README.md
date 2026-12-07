@@ -156,7 +156,8 @@ at a time, for scripts that want the pieces.
 | `trust completions SHELL` | Shell completions |
 
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
-or concatenated JSON (or `vc+jwt` tokens, one per line). Add `--pretty` to any command for readable output. Keys,
+or concatenated JSON (or `vc+jwt` tokens, one per line). An object with the same
+key twice is an error, and an atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key.
 
