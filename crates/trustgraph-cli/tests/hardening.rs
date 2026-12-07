@@ -247,9 +247,11 @@ fn unfollow_finds_an_old_followed_feed_without_its_password() {
 fn unfollow_by_a_path_that_only_looks_like_it_has_a_password() {
     // A local feed's path is matched as given, not with a `…:…@` stripped
     // as if it were a user name and password (every Windows path has a `:`).
+    // Windows allows no `:` in a file name: there, the drive's `:` comes
+    // before the `@` (`C:\…\x@z`).
     let env = Env::new();
     let dir = tempfile::tempdir().unwrap();
-    let feed = dir.path().join("x:y@z");
+    let feed = dir.path().join(if cfg!(windows) { "x@z" } else { "x:y@z" });
     std::fs::create_dir(&feed).unwrap();
     let feed = feed.to_str().unwrap();
     env.cmd().args(["follow", "--no-pull", feed]).assert().success();
