@@ -133,8 +133,8 @@ a float. A `Date`, `Map` or
 `Set` (or a subclass, or one from another realm such as `vm.runInNewContext`)
 throws `<argument>: a Date at <pointer> is not valid JSON` rather than reading
 as `{}`; a Proxy wrapping a Date, Map or Set from another realm still reads as
-an object, as a proxy has no internal slot to check. An an options object with an unknown field
-throws `options: unknown field <name>`. A non-string where
+an object, as a proxy has no internal slot to check. An options object with an
+unknown field throws `options: unknown field <name>`. A non-string where
 a string is expected throws an error with `code: "StringExpected"` (in the
 WebAssembly build, a `TypeError` naming the function and argument), and
 `keypairFromSeed` takes only a `Uint8Array` (`code: "InvalidArg"`
