@@ -45,9 +45,9 @@ pub enum Negative {
     Keep,
 }
 
-/// Options for [`to_csv`].
+/// Options for [`to_csv`]. An unknown field is an error.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct CsvOptions {
     /// Only atoms about this topic.
     pub topic: Option<String>,
@@ -128,6 +128,8 @@ mod tests {
         assert_eq!(to_csv(&[], &options).unwrap(), "i,j,v\n");
         let parsed: CsvOptions = serde_json::from_str(r#"{"negative":"keep"}"#).unwrap();
         assert_eq!(parsed.negative, Negative::Keep);
+        let err = serde_json::from_str::<CsvOptions>(r#"{"negatives":"keep"}"#).unwrap_err();
+        assert!(err.to_string().contains("unknown field `negatives`"), "{err}");
     }
 
     #[test]
