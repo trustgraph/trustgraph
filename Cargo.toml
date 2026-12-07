@@ -40,6 +40,9 @@ ureq = "3.5"
 
 assert_cmd = "2.2"
 hex = "0.4"
+# Test-only JSON Schema (draft 2020-12) validation of schema/v1. No default
+# features: no HTTP or file $ref resolution, no TLS.
+jsonschema = { version = "0.61.2", default-features = false }
 predicates = "3.1"
 proptest = "1.11"
 tempfile = "3.27"
