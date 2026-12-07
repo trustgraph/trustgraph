@@ -199,7 +199,7 @@ pnpm install
 # WebAssembly package → target/npm/trustgraph-wasm (web/ + node/ builds)
 rustup target add wasm32-unknown-unknown
 # Without wasm-bindgen, the build script stops and prints this line with the version.
-cargo install wasm-bindgen-cli --version <wasm-bindgen version in Cargo.lock>
+cargo install wasm-bindgen-cli --version "$(scripts/wasm-bindgen-version.sh)"
 scripts/build-wasm-package.sh
 
 # Native package for this machine → crates/trustgraph-node

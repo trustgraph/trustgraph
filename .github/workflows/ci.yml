@@ -135,7 +135,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: wasm-bindgen version from Cargo.lock
         id: wasm-bindgen
-        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(scripts/wasm-bindgen-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
