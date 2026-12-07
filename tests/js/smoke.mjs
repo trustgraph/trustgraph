@@ -243,7 +243,7 @@ for (const [name, make] of [["Date", () => new Date(0)], ["Map", () => new Map([
 }
 class MyMap extends Map {}
 assert.throws(() => tg.atomId({ ...plainAtom, extra: new MyMap() }), /atom: a Map at \/extra is not valid JSON/);
-assert.throws(() => tg.atomId({ ...plainAtom, extra: new Proxy({}, { getPrototypeOf: thrower }) }), wasm ? /^Error: atom: cannot read \/extra$/ : undefined);
+assert.throws(() => tg.atomId({ ...plainAtom, extra: new Proxy({}, { getPrototypeOf: thrower }) }), /^Error: atom: cannot read \/extra$/);
 assert.equal(tg.atomId(plainAtom), tg.atomId({ ...plainAtom }), "usable after a throwing getPrototypeOf");
 // A misspelt option throws, never is ignored (#76).
 assert.throws(() => tg.lens(items, alice.did, { signedonly: true }), /options: unknown field `signedonly`/);
@@ -280,11 +280,15 @@ function thrower() {
 const plainId = tg.atomId(plainAtom);
 for (const [name, bad] of Object.entries(throwers)) {
   for (let i = 0; i < 1000; i++) {
-    assert.throws(() => tg.atomId({ ...plainAtom, extra: bad }), wasm ? /^Error: atom: cannot read \/extra(\/0|\/x)?$/ : undefined, name);
+    assert.throws(() => tg.atomId({ ...plainAtom, extra: bad }), /^Error: atom: cannot read \/extra(\/0|\/x)?$/, name);
   }
   assert.equal(tg.atomId(plainAtom), plainId, `usable after ${name}`);
 }
-assert.throws(() => tg.atomId(revoked.proxy), wasm ? /^Error: atom: cannot read the input$/ : TypeError);
+assert.throws(() => tg.atomId(revoked.proxy), /^Error: atom: cannot read the input$/);
+// A throwing getter gives the same error in both builds, never the thrown
+// one (#123).
+const boom = Object.defineProperty({ ...bare }, "content", { enumerable: true, get: () => { throw new Error("boom"); } });
+assert.throws(() => tg.atomId(boom), /^Error: atom: cannot read \/content$/);
 
 // Arrays are read by index, as JSON.stringify reads them, never through an
 // overridden Symbol.iterator (#124).
@@ -293,6 +297,38 @@ iterated[Symbol.iterator] = function* () {
   yield { ...bare, value: "0.9" };
 };
 assert.equal(tg.toIjvCsv(iterated), "i,j,v\nurn:a,urn:b,0.5\n");
+// A Proxy-wrapped array reads as an array in both builds, as
+// Array.isArray reads it (#147).
+assert.equal(tg.toIjvCsv(new Proxy([{ ...bare, value: "0.5" }], {})), "i,j,v\nurn:a,urn:b,0.5\n");
+assert.equal(tg.credentialId({ ...items[0], x: new Proxy(["y", 1], {}) }), tg.credentialId({ ...items[0], x: ["y", 1] }));
+// An array whose length is over the limit (a proxy can report up to
+// 2**32-1) throws before any element is read, in bounded time (#148).
+let elementReads = 0;
+const longArray = (length) =>
+  new Proxy([], {
+    get(target, key) {
+      if (key === "length") return length;
+      if (typeof key === "string" && /^\d+$/.test(key)) return elementReads++, { ...bare, value: "0.5" };
+      return Reflect.get(target, key);
+    },
+  });
+for (const length of [2 ** 32 - 1, 10_000_001]) {
+  assert.throws(() => tg.toIjvCsv(longArray(length)), /^Error: items: input array longer than 10000000 items$/);
+  assert.throws(() => tg.atomId({ ...plainAtom, extra: { k: longArray(length) } }), /^Error: atom: input array longer than 10000000 items$/);
+}
+assert.equal(elementReads, 0);
+assert.equal(tg.toIjvCsv(longArray(2)), "i,j,v\nurn:a,urn:b,0.5\n");
+assert.equal(elementReads, 2);
+// A safe integer reads as an integer in both builds, whatever its size; a
+// larger one as a float (#123). The canonical bytes and IDs are the same as
+// for the BigInt.
+for (const [n, big] of [[2 ** 40, 2n ** 40n], [5e9, 5_000_000_000n], [-(2 ** 40), -(2n ** 40n)], [2 ** 53 - 1, 2n ** 53n - 1n]]) {
+  assert.throws(() => tg.atomId({ ...bare, content: n }), new RegExp(`^Error: invalid type: integer \`${n}\`, expected a string$`));
+  assert.equal(tg.credentialId({ ...items[0], x: n }), tg.credentialId({ ...items[0], x: big }));
+}
+assert.throws(() => tg.atomId({ ...bare, content: 2 ** 53 + 2 }), /^Error: invalid type: floating point `9007199254740994(\.0)?`, expected a string$/);
+// A key's JSON Pointer escapes `~` and `/` (#122).
+assert.throws(() => tg.atomId({ ...plainAtom, "a/b~c": NaN }), /^Error: atom: NaN at \/a~1b~0c is not valid JSON$/);
 
 // Every fallible export has a negative case (#54): a throw with its message,
 // or a `valid: false` result with its `error`. Same message in both builds.
