@@ -6,9 +6,14 @@
 # A job's check name is its `name:` (its id when it has none), with each
 # `${{ matrix.<key> }}` expanded over the key's inline list, e.g.
 # `test-${{ matrix.os }}` and `os: [ubuntu-latest, macos-latest]` make
-# test-ubuntu-latest and test-macos-latest. A matrix this cannot expand
-# (include, exclude, a list that is not inline, a matrix job with no name)
-# is an error, never a guess.
+# test-ubuntu-latest and test-macos-latest. A matrix job whose name has no
+# matrix expression gets GitHub's suffix: each combination's values in key
+# order, in parentheses, e.g. `name: test` with `os: [a, b]` and
+# `node: [22]` makes `test (a, 22)` and `test (b, 22)` (as GitHub names the
+# jobs of actions/setup-node's versions.yml). A matrix this cannot expand
+# (include, exclude, a list that is not inline, a nested or empty value, a
+# matrix job with no name, a `strategy:` not written as a block) is an
+# error, never a guess.
 #
 # The jobs block must be in the shape this reads, or it is an error: each job
 # id on a line of its own, `  <id>:` (two spaces, only a ` # comment` after
@@ -18,7 +23,9 @@
 # in its first four columns, or a `name:` that is empty, starts with a YAML
 # indicator or runs onto the next line fails, so no spelling hides a job.
 # A CRLF line end reads as LF (one trailing carriage return per line is
-# dropped, as YAML does); a carriage return anywhere else is an error.
+# dropped, as YAML does); a carriage return anywhere else is an error. A
+# column-0 line inside the jobs block must be a top-level `<key>:` (which
+# ends the block), and `jobs:` may appear once.
 #
 #   usage: scripts/check-ci-checks.sh [<workflow> [<env-file>]]
 #
@@ -46,6 +53,10 @@ die() { echo "error: $*" >&2; exit 2; }
 
 # One check name per line, from the workflow's jobs block.
 ci_names=$(awk -v q="'" '
+  BEGIN {
+    id = "[A-Za-z_][A-Za-z0-9_-]*"
+    topkey = "^(\"" id "\"|" q id q "|" id "):([ \t]|$)"
+  }
   function indent(s) { match(s, /^ */); return RLENGTH }
   function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
   function unquote(s) {
@@ -63,21 +74,40 @@ ci_names=$(awk -v q="'" '
     if (c == "\"" || c == q) {
       rest = substr(s, 2)
       if (c == "\"" && index(rest, "\\")) fail("job `" job "`: escapes in a quoted name are not supported: `" s "`")
+      if (c == q && index(rest, q q)) fail("job `" job "`: escapes in a quoted name are not supported: `" s "`")
       if (!index(rest, c)) fail("unclosed quote in `" s "`")
       s = substr(rest, 1, index(rest, c) - 1)
       rest = trim(substr(rest, index(rest, c) + 1))
       if (rest != "" && rest !~ /^#/) fail("text after the quoted value `" s "`")
+      if (s == "") fail("job `" job "`: its `name:` is empty")
       return s
     }
     sub(/[ \t]+#.*$/, "", s)
     return trim(s)
   }
   function fail(msg) { print "error: " FILENAME ":" FNR ": " msg > "/dev/stderr"; bad = 1; exit 2 }
-  function flush(   n, names, count, i, j, k, key, ref, vals, nv, done, out, outc) {
+  function flush(   n, names, count, i, j, k, key, ref, vals, nv, done, out, outc, suffix, sc) {
     if (job == "") return
     n = (name != "") ? name : job
     if (name == "" && has_matrix) fail("matrix job `" job "` has no name: give it one")
+    if (has_matrix && nkeys == 0) fail("job `" job "`: its matrix has no inline lists")
     count = 1; names[1] = n
+    # A name with no matrix expression: GitHub appends each combination of
+    # the values, in key order, as ` (v1, v2)`. A name with any (even one this
+    # cannot expand) gets no suffix; the loop below expands or rejects it.
+    if (has_matrix && n !~ /\$\{\{[^}]*matrix/) {
+      sc = 1; suffix[1] = ""
+      for (k = 1; k <= nkeys; k++) {
+        nv = split(matrix[mkeys[k]], vals, ",")
+        outc = 0
+        for (i = 1; i <= sc; i++)
+          for (j = 1; j <= nv; j++) { outc++; out[outc] = suffix[i] (k > 1 ? ", " : "") unquote(vals[j]) }
+        sc = outc
+        for (i = 1; i <= sc; i++) suffix[i] = out[i]
+      }
+      count = sc
+      for (i = 1; i <= sc; i++) names[i] = n " (" suffix[i] ")"
+    }
     done = 0
     while (!done) {
       done = 1; outc = 0
@@ -109,15 +139,24 @@ ci_names=$(awk -v q="'" '
   { sub(/\r$/, "") }
   /\r/ { fail("a carriage return inside a line") }
   # A key line may end in a ` # comment`; the comment is dropped.
-  /^jobs:([ \t]+#.*)?[ \t]*$/ { in_jobs = 1; next }
+  /^jobs:([ \t]+#.*)?[ \t]*$/ {
+    if (jobs_seen) fail("a second `jobs:` key")
+    flush(); jobs_seen = 1; in_jobs = 1; next
+  }
+  $0 ~ ("^([\"" q "]jobs[\"" q "]|jobs[ \t]+):") { fail("write the jobs key as `jobs:`") }
   !in_jobs { next }
   /^[ \t]*(#.*)?$/ { next }
   /^\t|^ \t|^  \t|^   \t/ { fail("a tab in the indentation at job depth") }
-  /^[^ ]/ { flush(); in_jobs = 0; next }
+  # Column 0 ends the jobs block only at a top-level key; YAML allows
+  # nothing else there.
+  /^[^ ]/ {
+    if ($0 !~ topkey) fail("a line at column 0 inside the jobs block: `" $0 "`")
+    flush(); in_jobs = 0; next
+  }
   /^  [A-Za-z0-9_-]+:([ \t]+#.*)?[ \t]*$/ {
     flush()
     job = $0; sub(/^  /, "", job); sub(/:.*$/, "", job)
-    name = ""; has_matrix = 0; in_matrix = 0; split("", matrix)
+    name = ""; has_matrix = 0; in_matrix = 0; split("", matrix); split("", mkeys); nkeys = 0
     first = 1; after_name = 0
     next
   }
@@ -128,6 +167,9 @@ ci_names=$(awk -v q="'" '
   first { first = 0; if (indent($0) != 4) fail("job `" job "`: indent its keys four spaces") }
   after_name { after_name = 0; if (indent($0) > 4) fail("job `" job "`: its `name:` runs onto the next line") }
   $0 ~ ("^    ([\"" q "]name[\"" q "]|name[ \t]+):") { fail("job `" job "`: write its name key as `name:`") }
+  $0 ~ ("^ +([\"" q "](strategy|matrix)[\"" q "]|(strategy|matrix)[ \t]+):") { fail("job `" job "`: write its strategy and matrix keys as `strategy:` and `matrix:`") }
+  # A flow, anchored or aliased strategy hides its matrix from this reader.
+  /^    strategy:[ \t]*[^ \t#]/ { fail("job `" job "`: write its strategy as a block, `strategy:` alone on its line") }
   /^    name:([ \t]|$)/ { name = $0; sub(/^    name:/, "", name); name = scalar(name); after_name = 1; next }
   in_matrix && indent($0) <= matrix_indent { in_matrix = 0 }
   in_matrix && indent($0) == matrix_indent + 2 {
@@ -135,8 +177,17 @@ ci_names=$(awk -v q="'" '
     key = entry; sub(/:.*/, "", key)
     if (key == "include" || key == "exclude") fail("job `" job "`: matrix " key " is not supported")
     if (entry !~ /^[A-Za-z0-9_-]+:[ \t]*\[.*\][ \t]*(#.*)?$/) fail("job `" job "`: matrix." key " is not an inline list")
+    if (key in matrix) fail("job `" job "`: matrix." key " is listed twice")
     vals = entry; sub(/^[^[]*\[/, "", vals); sub(/\][^]]*$/, "", vals)
-    matrix[key] = vals
+    if (vals ~ /[][{}]/) fail("job `" job "`: matrix." key " has a nested value")
+    nv = split(vals, parts, ",")
+    if (nv == 0) fail("job `" job "`: matrix." key " is an empty list")
+    for (j = 1; j <= nv; j++) {
+      part = trim(parts[j]); c = substr(part, 1, 1)
+      if ((c == "\"" || c == q) && (length(part) < 2 || substr(part, length(part), 1) != c)) fail("job `" job "`: matrix." key ": a comma inside a quoted value is not supported")
+      if (unquote(part) == "") fail("job `" job "`: matrix." key " has an empty value")
+    }
+    matrix[key] = vals; nkeys++; mkeys[nkeys] = key
     next
   }
   /^ +matrix:([ \t]+#.*)?[ \t]*$/ { has_matrix = 1; in_matrix = 1; matrix_indent = indent($0); next }
