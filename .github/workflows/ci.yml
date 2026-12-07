@@ -54,9 +54,11 @@ jobs:
       - name: "Suite: trustgraph-core does no I/O"
         run: scripts/check-core-purity.sh
       - name: "Suite: shellcheck"
-        run: shellcheck install.sh scripts/*.sh
+        run: shellcheck install.sh scripts/*.sh scripts/test/*.sh
       - name: "Suite: CI check names match AOS_CI_CHECKS_DEFAULT"
         run: scripts/check-ci-checks.sh
+      - name: "Suite: check-ci-checks.sh fixture tests"
+        run: scripts/test/test_check_ci_checks.sh
 
   test:
     name: test-${{ matrix.os }}
