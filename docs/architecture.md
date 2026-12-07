@@ -66,9 +66,11 @@ source uses `std::fs`, `std::net`, `std::env`, `Timestamp::now`, `getrandom`
 and the like (outside the feature-gated `src/random.rs`), or if its default
 dependency tree gains `getrandom`, `rand`, `tokio`, `libc` or an HTTP client.
 The tree is resolved for `wasm32-unknown-unknown`, `x86_64-unknown-linux-gnu`,
-`x86_64-apple-darwin` and `x86_64-pc-windows-msvc`, not the host, so the check
-catches Windows- and macOS-gated dependencies and gives the same answer on
-every machine.
+`x86_64-apple-darwin`, `x86_64-pc-windows-msvc` and the native package's
+aarch64 and musl release targets, not the host, so the check catches
+dependencies gated on Windows, macOS, aarch64 or musl and gives the same answer
+on every machine. One edge is allowed: on aarch64, `sha2` reaches `libc`
+through `cpufeatures`, for CPU feature detection, which is not I/O.
 CI also builds the core alone with default features.
 
 ## One API, three wrappers
