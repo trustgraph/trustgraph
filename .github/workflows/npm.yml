@@ -152,7 +152,7 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, image: "node:lts-slim" }
           - { target: x86_64-unknown-linux-musl, image: "node:lts-alpine" }
           - { target: aarch64-unknown-linux-musl, image: "node:lts-alpine" }
-          # Oldest supported Node.
+          # Oldest supported line, newest 22.x; ci.yml tests the 22.0.0 floor.
           - { target: x86_64-unknown-linux-gnu, image: "node:22-slim" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

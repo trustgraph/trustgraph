@@ -15,6 +15,8 @@ a local check mirrors a CI step.
 | shell | `shellcheck install.sh scripts/*.sh scripts/test/*.sh` | `install.sh`, `scripts/` | `lint` |
 | CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
 | CI check names script | `scripts/test/test_check_ci_checks.sh` (fixture tests: exit codes, trailing comments, renamed jobs, job, `name:`, `strategy:` and matrix shapes it does not read, GitHub's ` (v1, v2)` matrix suffix, column-0 lines in `jobs:`, CRLF) | `scripts/check-ci-checks.sh` | `lint` |
+| action pins | `scripts/check-action-pins.sh` (every `uses:` names a 40-hex commit SHA; local `./` actions excepted) | `.github/workflows/*.yml` | `lint` |
+| action pins script | `scripts/test/test_check_action_pins.sh` (fixture tests: exit codes, pinned and unpinned spellings, `uses` shapes it does not read) | `scripts/check-action-pins.sh` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
@@ -30,9 +32,9 @@ a local check mirrors a CI step.
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 
-The JS suites need Node 22 or newer (`docs/DEVELOPMENT.md`, "Node versions":
-mise runs the floor from `.tool-versions`, CI also runs the latest LTS from
-`.nvmrc`) and pnpm (`packageManager` in
+The JS suites need Node 22.20+, 24.12+ or 25+ (root `package.json` `engines`; `docs/DEVELOPMENT.md`, "Node versions":
+mise runs the newest 22.x from `.tool-versions`, CI runs the latest LTS from
+`.nvmrc` and the smoke tests on the floor release in `.node-floor`) and pnpm (`packageManager` in
 `package.json`); the WebAssembly build needs the `wasm32-unknown-unknown`
 target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
 When a version manager provides pnpm, a shell that has not activated it
@@ -69,7 +71,10 @@ warning fails the `lint` check; pass the same flags locally:
 6. `.github/workflows/ci.yml` or `.aos-pr-skills.env` changed:
    `scripts/check-ci-checks.sh`. `scripts/check-ci-checks.sh` changed: also
    `scripts/test/test_check_ci_checks.sh`.
-7. Docs only: nothing.
+7. `.github/workflows/` changed: `scripts/check-action-pins.sh`.
+   `scripts/check-action-pins.sh` changed: also
+   `scripts/test/test_check_action_pins.sh`.
+8. Docs only: nothing.
 
 ## Full suite and merge gates
 

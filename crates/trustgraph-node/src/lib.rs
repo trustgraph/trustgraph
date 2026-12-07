@@ -73,6 +73,14 @@ fn string_too_long(path: &str) -> InputError {
     (api::INPUT_TOO_LARGE_CODE, message)
 }
 
+/// An object key longer than [`api::MAX_STRING_BYTES`]: `path` is the JSON
+/// Pointer of the object that holds it. The key itself stays out of the
+/// message, which would otherwise carry the over-cap string.
+fn key_too_long(path: &str) -> InputError {
+    let (code, message) = string_too_long(path);
+    (code, format!("{message} (an object key)"))
+}
+
 /// Reads a JavaScript argument as JSON, then as `T`.
 ///
 /// The same rules as the WebAssembly package (`crates/trustgraph-wasm`), with
@@ -265,6 +273,9 @@ fn to_json<'env>(
             let mut map = serde_json::Map::new();
             for i in 0..keys.len() {
                 let Some(key) = keys.get::<String>(i).map_err(napi)? else { continue };
+                if key.len() > api::MAX_STRING_BYTES {
+                    return Err(key_too_long(path));
+                }
                 let len = path.len();
                 path.push('/');
                 path.push_str(&key.replace('~', "~0").replace('/', "~1"));

@@ -386,6 +386,47 @@ assert.throws(() => tg.lens(items, alice.did, { topic: overCap }), { code: "Inpu
 assert.throws(() => tg.verifyVcJwt("é".repeat(8_388_609)), { code: "InputTooLarge" });
 assert.equal(tg.verifyVcJwt(stringAtCap).valid, false);
 assert.equal(tg.credentialId({ ...items[0], x: stringAtCap }).startsWith("bafkrei"), true);
+// Every checked string argument, one row each (#241): `<function>: <argument>`.
+for (const [prefix, call] of [
+  ["normalizeId: id", () => tg.normalizeId(overCap)],
+  ["signAtom: secretKeyMultibase", () => tg.signAtom(plainAtom, overCap, now)],
+  ["signAtom: created", () => tg.signAtom(plainAtom, alice.secretKeyMultibase, overCap)],
+  ["buildFeed: secretKeyMultibase", () => tg.buildFeed([items[0]], overCap, now)],
+  ["buildFeed: updated", () => tg.buildFeed([items[0]], alice.secretKeyMultibase, overCap)],
+  ["verifyFeed: atoms", () => tg.verifyFeed(feed.index, overCap)],
+  ["verifyFeedWith: atoms", () => tg.verifyFeedWith(feed.index, overCap, aliceDoc)],
+  ["lens: root", () => tg.lens(items, overCap)],
+  ["rollup: root", () => tg.rollup(items, overCap, null, now)],
+  ["rollup: at", () => tg.rollup(items, alice.did, null, overCap)],
+  ["didDocumentUrl: did", () => tg.didDocumentUrl(overCap)],
+  ["resolveDidKey: did", () => tg.resolveDidKey(overCap)],
+  ["resolveDidWebvh: did", () => tg.resolveDidWebvh(overCap, webvhLog)],
+  ["resolveDidWebvh: didLog", () => tg.resolveDidWebvh(webvhDid, overCap)],
+  ["renderLens: root", () => tg.renderLens(items, overCap, "dot")],
+  ["renderLens: format", () => tg.renderLens(items, alice.did, overCap)],
+  ["signVcJwt: secretKeyMultibase", () => tg.signVcJwt(plainAtom, overCap, now)],
+  ["signVcJwt: created", () => tg.signVcJwt(plainAtom, alice.secretKeyMultibase, overCap)],
+  ["verifyVcJwt: jwt", () => tg.verifyVcJwt(overCap)],
+  ["verifyVcJwtWith: jwt", () => tg.verifyVcJwtWith(overCap, aliceDoc)],
+]) {
+  assert.throws(call, { name: "Error", code: "InputTooLarge", message: `${prefix}: string longer than 16777216 bytes` }, prefix);
+}
+// An object key over the cap throws too, naming the object that holds it,
+// not the key (#240). A key at the cap is read.
+assert.throws(() => tg.lens(items, alice.did, { [overCap]: 1 }), {
+  name: "Error",
+  code: "InputTooLarge",
+  message: "options: string longer than 16777216 bytes (an object key)",
+});
+assert.throws(() => tg.credentialId({ ...items[0], x: { [overCap]: 1 } }), {
+  code: "InputTooLarge",
+  message: "credential: string longer than 16777216 bytes at /x (an object key)",
+});
+assert.throws(() => tg.signAtom({ ...plainAtom, x: [{ [overCap]: "" }] }, alice.secretKeyMultibase, now), {
+  code: "InputTooLarge",
+  message: "atom: string longer than 16777216 bytes at /x/0 (an object key)",
+});
+assert.equal(tg.credentialId({ ...items[0], x: { [stringAtCap]: 1 } }).startsWith("bafkrei"), true);
 // A safe integer reads as an integer in both builds, whatever its size; a
 // larger one as a float (#123). The canonical bytes and IDs are the same as
 // for the BigInt.
