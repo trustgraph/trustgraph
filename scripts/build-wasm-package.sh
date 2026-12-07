@@ -14,10 +14,11 @@ out=target/npm/trustgraph-wasm
 wasm=target/wasm32-unknown-unknown/wasm/trustgraph_wasm.wasm
 
 # Check for wasm-bindgen before the build, and say how to install the right one.
+# Read the version first: with none in Cargo.lock, that error is all it prints.
 if ! command -v wasm-bindgen >/dev/null 2>&1; then
-  version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p') || version=""
+  version=$(scripts/wasm-bindgen-version.sh) || exit 1
   echo "error: wasm-bindgen not found. Install it with:" >&2
-  echo "  cargo install wasm-bindgen-cli --version ${version:?no wasm-bindgen in Cargo.lock}" >&2
+  echo "  cargo install wasm-bindgen-cli --version $version" >&2
   exit 1
 fi
 
