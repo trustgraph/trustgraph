@@ -1,7 +1,8 @@
 // Compile-only check of the @trustgraph/trustgraph-wasm package's types (its
-// web build): the shared API plus wasm-bindgen's initializers. Needs the
-// package built first (scripts/build-wasm-package.sh); tsconfig.wasm.json maps
-// the package name to target/npm/trustgraph-wasm.
+// web build, as a bundler resolves it through the "exports" map): the shared
+// API plus wasm-bindgen's initializers. Needs the package built first
+// (scripts/build-wasm-package.sh); `pnpm run typecheck:wasm` links it into
+// tests/js/node_modules.
 import init, {
   generateKeypair, initSync, type InitInput, type InitOutput, type KeyInfo, type SyncInitInput,
 } from "@trustgraph/trustgraph-wasm";

@@ -28,9 +28,10 @@ const EXTRA = {
   napi: ["__napiBindingTarget"],
 };
 
-// The compile-only check must call every declared function.
-const types = read("tests/js/types.ts");
-const uncalled = declared.filter((name) => !types.includes(`tg.${name}(`));
+// The compile-only check must call every declared function: a `tg.<name>(`
+// call in code, not in a comment (a `//` after `:` is a URL, kept).
+const types = read("tests/js/types.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(?<!:)\/\/.*$/gm, "");
+const uncalled = declared.filter((name) => !new RegExp(`(?<![\\w.])tg\\.${name}\\(`).test(types));
 assert.deepEqual(uncalled, [], "tests/js/types.ts does not call these functions of bindings/trustgraph.d.ts");
 
 const builds = process.argv.slice(2);
