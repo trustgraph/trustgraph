@@ -75,6 +75,10 @@ pages cannot fetch the `.wasm`):
 
 - **Node:** `import * as tg from "@trustgraph/trustgraph-wasm"` resolves to the
   CommonJS build, which loads the `.wasm` itself. No `init()`.
+- **Bundling for Node** (`esbuild --platform=node`, for example): the bundle
+  gets that same build, but TypeScript with `"moduleResolution": "bundler"`
+  reads the browser types, so calls to `init` and `initSync` still typecheck.
+  Set `"customConditions": ["node"]` under `compilerOptions` in your tsconfig.
 - **No `fetch`** (Convex queries and mutations): call
   `tg.initSync({ module: wasmBytes })` with the bytes of
   `trustgraph_wasm_bg.wasm` instead of `await init()`.
