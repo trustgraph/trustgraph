@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
-use std::io::Write;
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener};
 use std::thread;
 
 use assert_cmd::Command;
@@ -12,13 +12,20 @@ use predicates::prelude::*;
 
 #[test]
 fn https_fetches_reach_the_tls_handshake() {
-    // A plain TCP server that answers a TLS ClientHello with plain HTTP.
+    // A plain TCP server that answers a TLS ClientHello with plain HTTP. It
+    // reads the ClientHello first and drains until the client closes: a socket
+    // closed with unread bytes sends a reset, and Windows then aborts the
+    // client's read (os error 10053) before it sees the reply.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
+            let mut hello = [0_u8; 4096];
+            let _ = stream.read(&mut hello);
             let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+            let _ = stream.shutdown(Shutdown::Write);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
         }
     });
 
