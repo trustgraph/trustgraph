@@ -123,6 +123,30 @@ DENIED = [
     "echo foo\\\\\nrm -rf /tmp/claude-501",  # `\\` is a literal backslash: the newline still ends the line
     # a wrapper's value
     "timeout 10 rm -rf /tmp/claude-501",
+    # quotes shlex cannot read (`$'...'`) before a newline
+    "echo $'it\\'s' ;\nrm -rf /tmp/claude-501",
+    "echo $'it\\'s' &&\nrm -rf /tmp/claude-501",
+    # a comment ends at its newline: a `\` at its end continues nothing, a quote or `<<` in it opens nothing
+    "# note: C:\\\nrm -rf /tmp/claude-501",
+    "# don't panic\nrm -rf /tmp/claude-501",
+    "# see <<EOF\nrm -rf /tmp/claude-501",
+    "rm -rf /tmp/claude-501  # clean up",
+    # a `#` inside a word, quoted or escaped starts no comment
+    "echo a#b; rm -rf /tmp/claude-501",
+    "curl http://x/#frag && rm -rf /tmp/claude-501",
+    "echo $#; rm -rf /tmp/claude-501",
+    "echo ${#arr[@]}; rm -rf /tmp/claude-501",
+    "echo issue#123 && rm -rf /tmp/claude-501",
+    "echo `date`#x; rm -rf /tmp/claude-501",
+    "echo $(date)#x; rm -rf /tmp/claude-501",
+    "echo '#'; rm -rf /tmp/claude-501",
+    "echo \"a # b\" && rm -rf /tmp/claude-501",
+    "echo \\# x; rm -rf /tmp/claude-501",
+    # a `\` line continuation inside double quotes
+    "rm -rf \"/tmp/claude-\\\n501\"",
+    # not a heredoc: a here-string, a shift, a delimiter with no end line
+    "cat <<< \"x\"\nrm -rf /tmp/claude-501",
+    "echo $((1<<x))\nrm -rf /tmp/claude-501",
 ]
 
 
@@ -176,6 +200,20 @@ ALLOWED = [
     f"rm -rf \\\n  {SESSION}/scratchpad/foo",
     # a redirection's fd number is not an operand (`2` from this cwd would be a session directory)
     f"cd /tmp/claude-501 && rm -rf {SESSION_ID}/scratchpad/foo 2>/dev/null",
+    # a `#` inside quotes is no comment: the newline after it is quoted too
+    "echo \"a # b\nrm -rf /tmp/claude-501\"",
+    "echo 'a # b\nrm -rf /tmp/claude-501'",
+    # a `#` inside a word, with no rm after it
+    "echo a#b",
+    "curl -s http://example.com/#frag",
+    # a scratchpad delete split across lines, and after a comment that ends in `\`
+    f"rm -rf {SESSION}/scratch\\\npad/foo",
+    f"rm -rf \"{SESSION}/scratch\\\npad/foo\"",
+    f"# note: C:\\\nrm -rf {SESSION}/scratchpad/foo",
+    # heredoc bodies are data, whatever the delimiter and wherever the heredoc is
+    "git commit -F- <<'END-MSG'\nrm -rf /tmp/claude-501\nEND-MSG",
+    "cat <<-\"EOF\" > notes.md\n\trm -rf /tmp/claude-501\n\tEOF",
+    "git commit -m \"$(cat <<'EOF'\nfix: it's \"done\"\n\nrm -rf /tmp/claude-501\nEOF\n)\"",
 ]
 
 
