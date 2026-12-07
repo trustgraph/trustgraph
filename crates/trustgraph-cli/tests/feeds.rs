@@ -36,7 +36,9 @@ impl User {
 
     fn cmd(&self) -> Command {
         let mut cmd = Command::cargo_bin("trust").unwrap();
-        cmd.env("TRUST_HOME", self.home.path()).env_remove("TRUST_KEY");
+        // Tests that want offline say `--offline`; an ambient TRUST_OFFLINE
+        // would stop every fetch before it reached the test server.
+        cmd.env("TRUST_HOME", self.home.path()).env_remove("TRUST_KEY").env_remove("TRUST_OFFLINE");
         // Talk to the local test server directly, never through a proxy.
         for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
             cmd.env_remove(var);
@@ -307,6 +309,41 @@ fn rejects_tampered_feeds_and_stores_nothing() {
     // All or nothing: no atoms stored, nothing followed.
     assert_eq!(bob.run(&["query"]), "");
     assert_eq!(bob.run(&["following"]), "");
+}
+
+/// See #155: pull, like follow, verifies the whole feed before it stores
+/// any of it, so one bad atom among good ones stores nothing.
+#[test]
+fn pull_of_a_feed_with_one_bad_atom_stores_nothing() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    alice.rate("https://ramen.example", "0.5");
+    let dir = tempfile::tempdir().unwrap();
+    alice.publish(dir.path(), &[]);
+    let path = dir.path().to_str().unwrap();
+    let original = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    // Line 1 stays good; line 2's value changes under a re-signed index.
+    let tampered = original.replace("\"value\":\"0.5\"", "\"value\":\"-1\"");
+    assert_ne!(tampered, original);
+    assert!(tampered.lines().next() == original.lines().next(), "the first atom is untouched");
+    resign(dir.path(), &alice.keypair(), &tampered);
+
+    // A one-off pull of a feed Bob does not follow.
+    bob.cmd()
+        .args(["pull", path])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("verification failed").and(predicate::str::contains("line 2")));
+    assert_eq!(bob.run(&["query"]), "");
+
+    // A followed feed that goes bad later: its pull stores nothing new.
+    let carol = User::new();
+    alice.publish(dir.path(), &[]);
+    carol.run(&["follow", "--no-pull", path]);
+    resign(dir.path(), &alice.keypair(), &tampered);
+    carol.cmd().args(["pull"]).assert().failure().stderr(predicate::str::contains("verification failed"));
+    carol.cmd().args(["pull", path]).assert().failure();
+    assert_eq!(carol.run(&["query"]), "");
 }
 
 #[test]
