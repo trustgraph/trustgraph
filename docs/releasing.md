@@ -147,6 +147,15 @@ run.
   `@trustgraph/trustgraph` with `npm pack`, install the tarball in a scratch
   project and require it (`tests/js/pack.mjs`; the recipe is in
   [`crates/trustgraph-node/README.md`](../crates/trustgraph-node/README.md)).
+  They check that the root package packs no `.node` and that the WebAssembly
+  package ships every file its `types` and `exports` name
+  (`tests/js/pack-wasm.mjs`).
+- **Publish credentials reach tag pushes only.** The `Package …` jobs build,
+  assemble and dry-run publish each package on every run, with no
+  credentials, and upload the result. On a tag push, the `Publish …` jobs
+  download it and publish it: they are the only jobs with `id-token: write`
+  and `NPM_TOKEN`, and they restore no cache and install no dependencies.
+  Pull request runs and manual runs skip them.
 - Locally:
 
   ```sh
@@ -175,14 +184,27 @@ run.
   why Dependabot skips it; bump its actions in `[dist.github-action-commits]`.
   To upgrade dist, change `cargo-dist-version` and run `dist generate` with
   that version.
-- **Action pins:** every `uses:` in `npm.yml`, `release.yml` and
+- **Action pins:** every `uses:` in `ci.yml`, `npm.yml`, `release.yml` and
   `release-plz.yml` is pinned to a full commit SHA, with the tag it was taken
-  from as a comment (`actions/checkout@<sha> # v7`). Dependabot bumps the pins
-  in `npm.yml` and `release-plz.yml`. For `release.yml`, put the new
-  `"<sha> # <tag>"` in `[dist.github-action-commits]` and run `dist generate`.
+  from as a comment (`actions/checkout@<sha> # v7`). `ci.yml` is pinned too
+  because it shares caches with the jobs that build the npm packages: its
+  runs on `main`, the default branch, save pnpm store caches (setup-node's
+  `cache: pnpm`, keyed by OS, CPU and `pnpm-lock.yaml`) that a tag run of
+  `npm.yml` restores, so a compromised tag there could reach what is
+  published to npm (#167). Its Rust caches are not shared: `rust-cache` keys
+  them by job id and by `RUSTFLAGS`, and both differ between the two
+  workflows. `scripts/check-action-pins.sh`, in `ci.yml`'s `lint` job, fails
+  on any `uses:` in `.github/workflows/` not pinned to a full SHA (local
+  `./` actions excepted; #255).
+  Dependabot bumps the pins in `ci.yml`, `npm.yml` and `release-plz.yml`. For
+  `release.yml`, put the new `"<sha> # <tag>"` in
+  `[dist.github-action-commits]` and run `dist generate`.
   `dtolnay/rust-toolchain` is pinned to a commit of its `stable` branch with
-  `toolchain: stable`; Dependabot ignores it, so bump it by hand. Find a
-  tag's commit with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
+  `toolchain: stable` (`ci.yml`'s `msrv` job: its `1.85` branch); Dependabot
+  ignores it, so bump it by hand. Find a tag's commit with
+  `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`. Every
+  `actions/checkout` sets `persist-credentials: false`, so the job token is
+  not left in `.git/config` while later steps run.
 - **Targets:** the `trust` binaries are listed in `dist-workspace.toml`; the
   native npm targets in `crates/trustgraph-node/package.json` (`napi.targets`)
   and the matrix in `npm.yml`.

@@ -28,6 +28,7 @@ A flag always wins over its environment variable: `--home` over
 | `TRUST_KEY` | The default for `--key`, on every command that takes it (see below). Unset, the key is `default` |
 | `TRUST_OFFLINE` | `true` is the same as `--offline`; `false` is the default. Any other value (`1`, `yes`) is an error |
 | `TRUST_HTTP_TIMEOUT` | How long a fetch may stall, in whole seconds, at least 1 (default 30). Applies to feed and DID fetches ([feeds](feeds.md)) |
+| `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
 | `HTTPS_PROXY`, `NO_PROXY` | The usual proxy settings, for feed and DID fetches |
 | `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback `http://` origin instead of the DID's domain |
 
@@ -101,10 +102,13 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 
 ### The store lock
 
-`trust add`, `trust rate` and `trust pull` hold `atoms.ndjson.lock` next to
-the store while each appends, so several runs can add at once. The file holds
-the process id of the run that holds it. A run that finds it waits up to 10
-seconds, then fails with `the store is locked: … held by process <pid>`.
+`trust add`, `trust rate`, `trust pull` and `trust follow` hold
+`atoms.ndjson.lock` next to the store while each appends, so several runs can
+add at once. The file holds the process id of the run that holds it. A run
+that finds it waits up to 10 seconds, then fails with `the store is locked: …
+held by process <pid>`. Set `TRUST_LOCK_TIMEOUT` to a whole number of seconds,
+at least 1, to wait longer or shorter; any other value fails every command
+that opens the store.
 
 `trust` never deletes a lock it did not make: it cannot tell for sure on
 every platform whether that process is still running, and a reused process

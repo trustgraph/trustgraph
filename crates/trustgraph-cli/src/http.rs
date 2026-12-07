@@ -71,20 +71,35 @@ fn tls_config() -> ureq::tls::TlsConfig {
 
 /// [`STALL_TIMEOUT`], or [`STALL_TIMEOUT_ENV`] if it is set.
 fn stall_timeout() -> Result<Duration> {
-    parse_stall_timeout(std::env::var_os(STALL_TIMEOUT_ENV).as_deref())
+    seconds_from_env(STALL_TIMEOUT_ENV, STALL_TIMEOUT)
 }
 
-/// Reads a [`STALL_TIMEOUT_ENV`] value: unset or empty means
-/// [`STALL_TIMEOUT`]; otherwise a whole number of seconds, at least 1, as
-/// Rust parses a `u64` (spaces around it are ignored, a leading `+` is
-/// allowed).
+/// Reads a [`STALL_TIMEOUT_ENV`] value (see [`parse_seconds`]).
+#[cfg(test)]
 fn parse_stall_timeout(value: Option<&OsStr>) -> Result<Duration> {
+    parse_seconds(STALL_TIMEOUT_ENV, value, STALL_TIMEOUT)
+}
+
+/// Reads the environment variable `var` as a timeout (see [`parse_seconds`]).
+///
+/// # Errors
+///
+/// If `var` is set to anything but a whole number of seconds, at least 1.
+pub fn seconds_from_env(var: &str, default: Duration) -> Result<Duration> {
+    parse_seconds(var, std::env::var_os(var).as_deref(), default)
+}
+
+/// Reads the `value` of the environment variable `var` as a timeout: unset
+/// or empty means `default`; otherwise a whole number of seconds, at least
+/// 1, as Rust parses a `u64` (spaces around it are ignored, a leading `+`
+/// is allowed). Anything else fails, naming `var`.
+fn parse_seconds(var: &str, value: Option<&OsStr>, default: Duration) -> Result<Duration> {
     let Some(value) = value.filter(|v| !v.is_empty()) else {
-        return Ok(STALL_TIMEOUT);
+        return Ok(default);
     };
     match value.to_str().and_then(|v| v.trim().parse::<u64>().ok()) {
         Some(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
-        _ => bail!("{STALL_TIMEOUT_ENV} must be a whole number of seconds, at least 1"),
+        _ => bail!("{var} must be a whole number of seconds, at least 1"),
     }
 }
 

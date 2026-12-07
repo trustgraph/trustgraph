@@ -68,26 +68,36 @@ Commit titles, not by the merger ([`releasing.md`](releasing.md)).
 
 ## Node versions
 
-- **The floor is Node 22.** Node 22 is the oldest Node release line that
+- **The floor is Node 22.0.0.** Node 22 is the oldest Node release line that
   still gets updates (Node 20 reached end of life in April 2026), so the
   packages work in every Convex Node runtime that is still maintained. Both
-  packages already declare `>= 22`. Raising the floor drops users on the
+  published packages declare `>= 22`, and CI tests that floor's first
+  release, 22.0.0 (`.node-floor`). Raising the floor drops users on the
   older line: it is a breaking change, and it needs a reason and a `!`
   commit.
-- **Where it is set.** The `engines.node` fields in `package.json`,
+- **Where it is set.** The `engines.node` fields in
   `crates/trustgraph-node/package.json` and
-  `crates/trustgraph-wasm/package.json` (`>= 22`), and `.tool-versions`
-  (`node 22`). Check: `grep -rn '"node": ">=' package.json crates/*/package.json`.
-  To move the floor, change all four files, plus the `node:22-slim` image
-  in `.github/workflows/npm.yml`.
+  `crates/trustgraph-wasm/package.json` (`>= 22`), and `.node-floor`
+  (`22.0.0`, the exact release the CI floor steps install). Check:
+  `grep -n '"node": ' crates/*/package.json; cat .node-floor`. To move the
+  floor, change those three files, plus the `node:22-slim` image in
+  `.github/workflows/npm.yml`.
+- **The contributor toolchain** needs more than the floor: the locked dev
+  dependencies declare `^22.13.0` and `^22.20 || ^24.12 || >=25` (the
+  `@napi-rs/lzma` packages). The root `package.json` (private, never
+  published) declares that range, and `.tool-versions` says `node 22`, which
+  mise resolves to the newest 22.x. Check:
+  `grep -oE 'engines: \{node: [^}]*\}' pnpm-lock.yaml | sort | uniq -c`.
+  The CI floor steps run no `pnpm install`, so the dev range does not bind
+  them.
 - **Locally.** mise reads `.tool-versions` before `.nvmrc`, so a mise shell
-  runs the floor. nvm and shells without mise read `.nvmrc`, which says
+  runs the newest 22.x. nvm and shells without mise read `.nvmrc`, which says
   `lts/*` (the latest LTS).
 - **CI** tests both. The `wasm` and `node-<os>` jobs run their suites on the
   latest LTS (`.nvmrc`), then run the smoke tests again on the floor
-  (`.tool-versions`). The `node-<os>` jobs also run interop on the floor,
-  on all three OSes. `npm.yml` runs the published addon's smoke test on
-  `node:22-slim`.
+  (`.node-floor`), and print `node --version` first. The `node-<os>` jobs
+  also run interop on the floor, on all three OSes. `npm.yml` runs the
+  published addon's smoke test on `node:22-slim` (the newest 22.x).
 
 ## Review focus
 
