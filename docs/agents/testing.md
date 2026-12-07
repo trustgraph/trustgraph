@@ -15,6 +15,8 @@ a local check mirrors a CI step.
 | shell | `shellcheck install.sh scripts/*.sh scripts/test/*.sh` | `install.sh`, `scripts/` | `lint` |
 | CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
 | CI check names script | `scripts/test/test_check_ci_checks.sh` (fixture tests: exit codes, trailing comments, renamed jobs, job and `name:` shapes it does not read, CRLF) | `scripts/check-ci-checks.sh` | `lint` |
+| action pins | `scripts/check-action-pins.sh` (every `uses:` names a 40-hex commit SHA; local `./` actions excepted) | `.github/workflows/*.yml` | `lint` |
+| action pins script | `scripts/test/test_check_action_pins.sh` (fixture tests: exit codes, pinned and unpinned spellings, `uses` shapes it does not read) | `scripts/check-action-pins.sh` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
@@ -69,7 +71,10 @@ warning fails the `lint` check; pass the same flags locally:
 6. `.github/workflows/ci.yml` or `.aos-pr-skills.env` changed:
    `scripts/check-ci-checks.sh`. `scripts/check-ci-checks.sh` changed: also
    `scripts/test/test_check_ci_checks.sh`.
-7. Docs only: nothing.
+7. `.github/workflows/` changed: `scripts/check-action-pins.sh`.
+   `scripts/check-action-pins.sh` changed: also
+   `scripts/test/test_check_action_pins.sh`.
+8. Docs only: nothing.
 
 ## Full suite and merge gates
 

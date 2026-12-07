@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Every `uses:` in the workflows must name a full commit SHA, so a moved tag
+# cannot change what CI runs (docs/releasing.md, "Action pins"; #255). Local
+# actions (`./...`) are exempt.
+#
+# A `uses:` line must be in the shape this reads, or it is an error:
+# `uses: <value>` or `- uses: <value>` at any indent (spaces only), the value
+# plain or quoted ('...' or "..."), and only a ` # comment` after it. Any
+# other line with a `uses` key (`- {uses: x}`, `"uses": x`, `uses :`, a value
+# on the next line, a plain value that does not start with a letter, digit,
+# `.` or `/`: an anchor, alias, block scalar or expression) fails, so no
+# spelling hides a tag.
+# Whole-line comments are skipped. A CRLF line end reads as LF.
+#
+#   usage: scripts/check-action-pins.sh [<workflow>...]
+#   (default: .github/workflows/*.yml and *.yaml)
+#
+# Exit 0 when every `uses:` is pinned; 1 when one is not; 2 when a file
+# cannot be read, there are no files, or a `uses` line is in a shape this
+# does not read.
+#
+# Tests: scripts/test/test_check_action_pins.sh.
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  cd "$(dirname "$0")/.."
+  shopt -s nullglob
+  set -- .github/workflows/*.yml .github/workflows/*.yaml
+  shopt -u nullglob
+  [ "$#" -gt 0 ] || { echo "error: no workflow files in .github/workflows" >&2; exit 2; }
+fi
+
+# A line with a `uses` key, however spelled.
+key_re="uses[\"']?[[:space:]]*:"
+# The one shape read: indent, optional `- `, `uses:`, a value, a comment.
+line_re="^ *(- +)?uses: +([A-Za-z0-9./][^[:space:]\"'#]*|\"[^\"]*\"|'[^']*')( +#.*)?$"
+pinned_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$'
+
+unpinned=0 unparsed=0 count=0
+for f in "$@"; do
+  if [ ! -r "$f" ] || [ -d "$f" ]; then
+    echo "error: cannot read $f" >&2
+    unparsed=1
+    continue
+  fi
+  n=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*# ]] && continue
+    [[ $line =~ $key_re ]] || continue
+    if ! [[ $line =~ $line_re ]]; then
+      echo "error: $f:$n: a \`uses\` line in a shape this does not read (write \`uses: <action>@<sha> # <tag>\`): $line" >&2
+      unparsed=1
+      continue
+    fi
+    count=$((count + 1))
+    value=${BASH_REMATCH[2]}
+    case $value in \"*\" | \'*\') value=${value:1:${#value}-2} ;; esac
+    case $value in ./*) continue ;; esac
+    if ! [[ $value =~ $pinned_re ]]; then
+      echo "error: $f:$n: \`$value\` is not pinned to a full commit SHA (write \`<action>@<40-hex sha> # <tag>\`)" >&2
+      unpinned=1
+    fi
+  done < "$f"
+done
+
+[ "$unparsed" = 0 ] || exit 2
+[ "$unpinned" = 0 ] || exit 1
+echo "all $count uses: lines in $# workflow files are pinned to a commit SHA"

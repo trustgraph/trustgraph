@@ -188,9 +188,14 @@ run.
   `release-plz.yml` is pinned to a full commit SHA, with the tag it was taken
   from as a comment (`actions/checkout@<sha> # v7`). `ci.yml` is pinned too
   because it shares caches with the jobs that build the npm packages: its
-  runs on `main`, the default branch, save Rust and pnpm caches that a tag run
-  of `npm.yml` restores, so a compromised tag there could reach what is
-  published to npm (#167).
+  runs on `main`, the default branch, save pnpm store caches (setup-node's
+  `cache: pnpm`, keyed by OS, CPU and `pnpm-lock.yaml`) that a tag run of
+  `npm.yml` restores, so a compromised tag there could reach what is
+  published to npm (#167). Its Rust caches are not shared: `rust-cache` keys
+  them by job id and by `RUSTFLAGS`, and both differ between the two
+  workflows. `scripts/check-action-pins.sh`, in `ci.yml`'s `lint` job, fails
+  on any `uses:` in `.github/workflows/` not pinned to a full SHA (local
+  `./` actions excepted; #255).
   Dependabot bumps the pins in `ci.yml`, `npm.yml` and `release-plz.yml`. For
   `release.yml`, put the new `"<sha> # <tag>"` in
   `[dist.github-action-commits]` and run `dist generate`.
