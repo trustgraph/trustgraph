@@ -22,6 +22,9 @@ on:
       - crates/trustgraph-node/index.js
       - tests/js/pack.mjs
       - crates/trustgraph-wasm/package.json
+      - bindings/*.d.ts
+      - tests/js/smoke.mjs
+      - crates/trustgraph-core/tests/vectors/didwebvh/basic-create/did.jsonl
   workflow_dispatch:
 
 permissions:
