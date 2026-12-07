@@ -879,3 +879,19 @@ fn contact_rm_of_an_unknown_name_fails() {
     // The known contact is untouched.
     assert_eq!(env.json_lines(&["contact", "list"], "").len(), 1);
 }
+
+/// See #176: a store line with the same key twice inside its untyped
+/// `credential` is skipped with a warning, as a duplicate in a typed field is.
+#[test]
+fn store_lines_with_a_duplicate_key_are_skipped() {
+    let env = Env::new();
+    let store = env.home.path().join("atoms.ndjson");
+    env.run(&["add"], r#"{"source":"urn:a","target":"urn:b"}"#);
+    let line = std::fs::read_to_string(&store).unwrap();
+    let line = line.trim_end().strip_suffix('}').unwrap();
+    std::fs::write(&store, format!("{line},\"credential\":{{\"k\":1,\"k\":2}}}}\n")).unwrap();
+    let out = env.cmd().arg("query").assert().success().get_output().clone();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("atoms.ndjson:1: not a valid record: duplicate key `k`"), "{stderr}");
+}

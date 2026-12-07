@@ -584,8 +584,7 @@ pub fn verify_vc_jwt(jwt: &str) -> Verification {
 /// Never fails.
 #[must_use]
 pub fn verify_vc_jwt_with(jwt: &str, resolved: &Json) -> Verification {
-    let result = jose::claimed_issuer(jwt)
-        .ok_or_else(|| Error::InvalidCredential("vc+jwt: the payload has no string `issuer`".into()))
+    let result = jose::issuer_to_resolve(jwt)
         .and_then(|issuer| resolved_document(resolved, &issuer, jose::signed_at(jwt)))
         .and_then(|doc| jose::verify_with(jwt, &doc))
         .and_then(|v| Ok((v.atom.id()?, jose::credential_id(jwt), v.atom)));
