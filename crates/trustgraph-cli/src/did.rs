@@ -19,7 +19,7 @@ use trustgraph_core::{Keypair, TrustAtom, credential, jose};
 use crate::cli::{DidCommand, DidWebCommand, DidWebvhCommand, LocationArgs, ResolveArgs};
 use crate::commands::{Outcome, now};
 use crate::home::{Home, Identity};
-use crate::io::Output;
+use crate::io::{Output, read_text};
 use crate::resolver::Resolver;
 
 /// A key, and the DID it signs as.
@@ -194,11 +194,8 @@ fn resolve<W: Write>(home: &Home, offline: bool, args: &ResolveArgs, out: &mut O
     let resolver = Resolver::new(home, offline)?;
     let resolution = match &args.log {
         Some(path) => {
-            let log = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            let witness = match &args.witness {
-                Some(p) => Some(fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?),
-                None => None,
-            };
+            let log = read_text(path)?;
+            let witness = args.witness.as_deref().map(read_text).transpose()?;
             Resolved::Log(resolver.add_webvh_log(&args.did, log, witness)?)
         }
         None => resolver.resolve(&args.did)?,
