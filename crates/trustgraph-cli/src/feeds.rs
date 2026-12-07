@@ -127,7 +127,11 @@ fn authority(input: &str) -> (usize, &str) {
 /// Nor is a raw `@` and then a raw `/` in a password (`user:p@ss/word@host`):
 /// it ends at that `@`. Messages and printed `"feed"`s use
 /// [`redact_userinfo_in_message`], which hides all of it.
-/// A `file://` URL's drive (`file://C:/x/@y`) is a path, not a user name.
+/// An empty port (`https://example.com:/@alice`) and a `file://` URL's drive
+/// (`file://C:/x/@y`) are no user name, but only when that last `@` comes
+/// right after a `/`: `https://first.last:/pw@host/` and
+/// `file://u:/pw@host/x` are a user name and password. So a password that
+/// ends in a raw `/` after either (`first.last:/pw/@host`) is not caught.
 fn userinfo(input: &str) -> Option<(usize, usize)> {
     let (start, authority) = authority(input);
     if let Some(at) = authority.rfind('@') {
@@ -137,16 +141,18 @@ fn userinfo(input: &str) -> Option<(usize, usize)> {
     let shaped = if start == 0 {
         input[..last].contains(':')
     } else {
-        !is_host_and_port(authority) && !is_drive(&input[..start], authority)
+        let after_slash = input[..last].ends_with('/');
+        !(is_host_and_port(authority, after_slash) || after_slash && is_drive(&input[..start], authority))
     };
     shaped.then_some((start, last))
 }
 
 /// True if `authority` is a host with an optional numeric port
 /// (`example.com`, `example.com:8443`, `[::1]:80`), not `user:pw`.
-/// The port may be empty (RFC 3986 §3.2.3: `example.com:`), but only after
-/// an IP literal or a host with a `.`, so `user:` still reads as a user name.
-fn is_host_and_port(authority: &str) -> bool {
+/// The port may be empty (RFC 3986 §3.2.3: `example.com:`) when
+/// `empty_port` says so, and then only after an IP literal or a host with a
+/// `.`, so `user:` still reads as a user name.
+fn is_host_and_port(authority: &str, empty_port: bool) -> bool {
     let (host, after_host) = match authority.strip_prefix('[') {
         Some(rest) => match rest.split_once(']') {
             Some((_, after)) => (None, after),
@@ -159,7 +165,8 @@ fn is_host_and_port(authority: &str) -> bool {
     };
     after_host.is_empty()
         || after_host.strip_prefix(':').is_some_and(|port| {
-            port.bytes().all(|b| b.is_ascii_digit()) && (!port.is_empty() || host.is_none_or(|host| host.contains('.')))
+            port.bytes().all(|b| b.is_ascii_digit())
+                && (!port.is_empty() || empty_port && host.is_none_or(|host| host.contains('.')))
         })
 }
 
@@ -618,6 +625,27 @@ mod tests {
         // Not a drive: still a user name and password.
         for input in ["file://CD:/x/@y", "https://C:/x/@y", "file://u:p@host/x"] {
             assert!(Location::parse(input).expect_err(input).to_string().contains("user name or password"), "{input}");
+        }
+    }
+
+    #[test]
+    fn an_empty_port_or_a_drive_then_a_password_is_refused_and_hidden() {
+        // An empty port or a drive is no user name only when the last `@`
+        // comes right after a `/` (`example.com:/@alice`, `file://C:/x/@y`).
+        // Otherwise it is a user name and a password, as before #189: never
+        // sent (`first.last` resolved, `pw` in the path) nor printed.
+        for (input, shown) in [
+            ("https://first.last:/pw@host.example/", "https://***@host.example/"),
+            ("https://first.last:/pw@host.example/feed", "https://***@host.example/feed"),
+            ("http://127.0.0.1:/pw@host.example/", "http://***@host.example/"),
+            ("file://u:/pw@host/x", "file://***@host/x"),
+            ("FILE://C:/x/pw@host", "FILE://***@host"),
+        ] {
+            let err = format!("{:#}", Location::parse(input).expect_err(input));
+            assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
+            assert!(!err.contains("pw") && !err.contains("first.last") && !err.contains("u:/"), "{input}: {err}");
+            assert_eq!(redact_userinfo_in_message(input), shown);
+            assert!(!strip_userinfo(input).contains("pw"), "{input}");
         }
     }
 

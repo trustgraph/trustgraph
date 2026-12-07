@@ -747,21 +747,25 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     let mut following = Following::load(&path)?;
     // Match what was typed, or what it resolves to without any user name
     // and password. Failing that, match a feed an older `trust` stored with
-    // one by the same URL without it, so long as only one feed matches:
-    // read either way (see `feeds::redact_userinfo_in_message`), so also as
-    // `trust following` shows it (`https://***@host/…`).
+    // one by the same URL without it, so long as only one feed matches.
+    // Typed with one (`***` too), it may also be as `trust following` shows
+    // such a feed (`https://***@host/…`; see
+    // `feeds::redact_userinfo_in_message`). Typed without, it is not: the
+    // shown `https://***@alice/…` of `https://u:pw@evil.example/@alice/…`
+    // is not `https://alice/…`.
     // Only a URL (`scheme://…`) has a user name and password: a path
     // (`/a/x:y@z`, `./w://d/x:y@z`, or `C:\a\x@y`, missing or not) is taken
     // as typed, never as `***@z`; so is a stored one.
     let is_url = |s: &str| feeds::has_scheme(s) && !s.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://"));
     let without_userinfo = |s: &str| if is_url(s) { feeds::strip_userinfo(s).into_owned() } else { s.to_owned() };
     let bare = without_userinfo(feed);
+    let typed_userinfo = bare != feed;
     // A local path can hold a `:` and an `@` too, so resolve it as typed first.
     let resolved = Location::parse(feed).or_else(|_| Location::parse(&bare)).map(|l| l.name()).ok();
     let is = |stored: &str| stored == feed || stored == bare || Some(stored) == resolved.as_deref();
     let is_old = |stored: &str| {
-        is_url(stored)
-            && (is(&without_userinfo(stored)) || is(&without_userinfo(&feeds::redact_userinfo_in_message(stored))))
+        is(&without_userinfo(stored))
+            || typed_userinfo && is(&without_userinfo(&feeds::redact_userinfo_in_message(stored)))
     };
     let exact = following.feeds.iter().any(|f| is(&f.feed));
     let gone = |f: &Followed| if exact { is(&f.feed) } else { is_old(&f.feed) };
@@ -782,7 +786,7 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     // Typed with a user name and password (`***` too), it may resolve to a
     // wrong split of them (`user:p@ss/word@host` to host `ss`): show what
     // was stored.
-    let shown = if bare == feed { resolved.as_deref().unwrap_or(feed) } else { &removed };
+    let shown = if typed_userinfo { &removed } else { resolved.as_deref().unwrap_or(feed) };
     out.json(&json!({ "feed": feeds::redact_userinfo_in_message(shown), "following": false }))?;
     Ok(Outcome::Success)
 }

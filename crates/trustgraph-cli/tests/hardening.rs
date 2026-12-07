@@ -462,3 +462,25 @@ fn unfollow_takes_a_path_with_a_scheme_like_part_as_typed() {
         assert!(listed.contains(&serde_json::json!(stored).to_string()), "{stored} by {typed}: {listed}");
     }
 }
+
+#[test]
+fn unfollow_without_a_password_never_takes_a_feed_by_how_it_is_shown() {
+    // `trust following` shows `https://u:pw@evil.example/@alice/index.json`
+    // as `https://***@alice/index.json`, but that is no feed on host `alice`:
+    // only input typed with a user name or password (`***` too) is matched
+    // as shown.
+    let env = Env::new();
+    let stored = "https://u:pw@evil.example/@alice/index.json";
+    for typed in ["https://alice/index.json", "https://alice"] {
+        write_following(&env, &[stored]);
+        let err = env.stderr(&["unfollow", typed]);
+        assert!(err.contains("not following") && !err.contains("pw"), "{typed}: {err}");
+        let listed = std::fs::read_to_string(env.home.path().join("following.json")).unwrap();
+        assert!(listed.contains(&serde_json::json!(stored).to_string()), "{typed}: {listed}");
+    }
+    // As shown, it still goes.
+    let out = stdout(env.cmd().args(["unfollow", "https://***@alice/index.json"]).assert().success().get_output());
+    assert!(!out.contains("pw") && !out.contains("evil"), "{out}");
+    let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+    assert!(listed.is_empty(), "{listed}");
+}
