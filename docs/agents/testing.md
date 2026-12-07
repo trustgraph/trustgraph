@@ -73,6 +73,24 @@ checks are on the head commit's check runs
 (`gh api repos/<repo>/commits/<sha>/check-runs`), which the merge gate reads;
 `gh pr checks` does not list them.
 
+**Cancelled checks.** Since #121, `ci.yml` has a concurrency group: a new
+`pull_request` run on a PR cancels that PR's older run that is still in
+progress. A `workflow_dispatch` run never cancels another. So a head can show
+a `cancelled` check beside a newer run of the same job. A cancelled run was
+stopped and gave no verdict on the code; it is not a red. Read the newest run
+of each check:
+
+- `aos-status.sh` (the per-check loop under "the CI checks") takes, for each
+  check, the non-skipped run that started last. A cancelled run that has a
+  newer run beside it does not count: the check reads that newer run's
+  conclusion. When the cancelled run is the newest, the check reads
+  `CANCELLED`, and READY refuses with `ci check <check> CANCELLED`.
+- `pr-merge-land.sh` waits on CI with `ci_wait_green`
+  (`lib/merge-ci-wait.sh`), which reads that same `ci=` verdict. Its
+  `*CANCELLED*` arm never reopens the PR: it removes and re-adds the
+  `ci-signoff` label once, and a cancellation that still stands after that
+  ends the run with INSTRUMENT.
+
 There are no owner gates (`--gate`) and no owner-only CI labels.
 
 ## Reporting a run
