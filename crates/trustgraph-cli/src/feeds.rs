@@ -101,7 +101,8 @@ impl Location {
 }
 
 /// The authority of `input` (what follows `scheme://`, or the start when
-/// there is no scheme) up to the first `/`, `?` or `#`, and where it starts.
+/// there is no scheme) up to the first `/`, `?` or `#`, and where it starts
+/// (0 when there is no scheme).
 /// A `://` after the first `/`, `?`, `#` or `@` is not a scheme's
 /// (`user:pw@host/?next=https://x` has none).
 fn authority(input: &str) -> (usize, &str) {
@@ -110,17 +111,59 @@ fn authority(input: &str) -> (usize, &str) {
     (start, rest.split(['/', '?', '#']).next().unwrap_or_default())
 }
 
-/// True if `input`'s authority has a user name or password (`user:pw@`).
+/// Where `input`'s user name and password are: the start of its authority
+/// (see [`authority`]) and the index of the `@` that ends them, or `None`
+/// when it has none.
+///
+/// The authority ends at the first `/`, `?` or `#`, and its user name and
+/// password at its last `@`. A raw `/`, `?` or `#` in a password ends that
+/// authority early, though (`https://user:pa/ss@host/`), so when what comes
+/// before the first of them is not a host and port (`user:pa`), they run to
+/// the last `@` of all. Input with no scheme is not a URL at all; there, a
+/// `:` anywhere before the last `@` is enough (`https:/user:pw@host/`).
+fn userinfo(input: &str) -> Option<(usize, usize)> {
+    let (start, authority) = authority(input);
+    if let Some(at) = authority.rfind('@') {
+        return Some((start, start + at));
+    }
+    let last = start + input[start..].rfind('@')?;
+    let shaped = if start == 0 { input[..last].contains(':') } else { !is_host_and_port(authority) };
+    shaped.then_some((start, last))
+}
+
+/// True if `authority` is a host with an optional numeric port
+/// (`example.com`, `example.com:8443`, `[::1]:80`), not `user:pw`.
+fn is_host_and_port(authority: &str) -> bool {
+    let after_host = match authority.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((_, after)) => after,
+            None => return false,
+        },
+        None => authority.find(':').map_or("", |colon| &authority[colon..]),
+    };
+    after_host.is_empty()
+        || after_host.strip_prefix(':').is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// True if `input` has a user name or password (`user:pw@`).
 fn has_userinfo(input: &str) -> bool {
-    authority(input).1.contains('@')
+    userinfo(input).is_some()
 }
 
 /// `input` with any user name and password replaced by `***`, so neither
 /// reaches a message: `https://user:pw@host/x` → `https://***@host/x`.
 pub fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
-    let (start, authority) = authority(input);
-    match authority.rfind('@') {
-        Some(at) => format!("{}***{}", &input[..start], &input[start + at..]).into(),
+    match userinfo(input) {
+        Some((start, at)) => format!("{}***{}", &input[..start], &input[at..]).into(),
+        None => input.into(),
+    }
+}
+
+/// `input` without any user name and password:
+/// `https://user:pw@host/x`, or `https://***@host/x`, → `https://host/x`.
+pub fn strip_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
+    match userinfo(input) {
+        Some((start, at)) => format!("{}{}", &input[..start], &input[at + 1..]).into(),
         None => input.into(),
     }
 }
@@ -402,6 +445,39 @@ mod tests {
         assert_eq!(redact_userinfo("u:hunter2@h/?next=https://x"), "***@h/?next=https://x");
         let err = Location::parse("u:hunter2@h/?next=https://x").unwrap_err().to_string();
         assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    #[test]
+    fn redacts_passwords_with_raw_delimiters_and_urls_without_a_scheme() {
+        for (input, redacted) in [
+            // A raw `/`, `?` or `#` in a password (see #162).
+            ("https://user:hun/ter2@example.com/feed", "https://***@example.com/feed"),
+            ("https://user:hun?ter2@example.com/feed", "https://***@example.com/feed"),
+            ("https://user:hun#ter2@example.com/feed", "https://***@example.com/feed"),
+            ("http://user:h/u?n#ter2@127.0.0.1:9/", "http://***@127.0.0.1:9/"),
+            ("https://user:/hunter2@example.com", "https://***@example.com"),
+            ("https://user:hun/ter2@example.com/@alice/", "https://***@alice/"),
+            // No `://`, so not a URL at all (see #156).
+            ("https:/user:hunter2@example.com/feed", "***@example.com/feed"),
+            ("https:user:hunter2@example.com", "***@example.com"),
+            ("htps//user:hunter2@example.com/feed", "***@example.com/feed"),
+            ("user:hun/ter2@example.com", "***@example.com"),
+        ] {
+            assert_eq!(redact_userinfo(input), redacted, "{input}");
+            assert_eq!(strip_userinfo(input), redacted.replace("***@", ""), "{input}");
+            let err = Location::parse(input).expect_err(input).to_string();
+            assert!(!err.contains("hun") && !err.contains("ter2"), "{input}: {err}");
+            assert!(err.contains("***@"), "{input}: {err}");
+        }
+        // A host and port, then an `@` in the path, is no password.
+        for input in ["https://example.com:8443/@alice/", "http://[::1]:8080/@a", "https://[::1]/@a", "example.com/@a"]
+        {
+            assert_eq!(redact_userinfo(input), input);
+            assert_eq!(strip_userinfo(input), input);
+        }
+        assert_eq!(web_url("https://example.com:8443/@alice/"), "https://example.com:8443/@alice/index.json");
+        assert_eq!(strip_userinfo("https://user:pw@example.com/x"), "https://example.com/x");
+        assert_eq!(strip_userinfo("https://***@example.com/x"), "https://example.com/x");
     }
 
     #[test]

@@ -175,9 +175,12 @@ content; bare domains always use HTTPS. Every fetch over plain http prints a
 read, or block them; that includes an `https://` feed that redirects to
 `http://` (the warning names where it landed). A URL with a user name or password
 (`https://user:pw@host/`) is refused: feeds are public, so `trust` sends no
-credentials. Its errors show such a URL as `https://***@host/` (as do
-`trust unfollow`, and `trust pull` for a feed an older `trust` stored with
-one), and it is never stored. Proxies are taken from the usual
+credentials. Its errors show such a URL as `https://***@host/`, even when
+the password holds a raw `/`, `?` or `#`, or the input is no URL at all
+(`https:/user:pw@host/`), and it is never stored. A feed an older `trust`
+stored with one shows the same way in `trust following`, `trust pull`
+and `trust unfollow`; `trust unfollow` finds it by its URL without the
+password, unless two followed feeds differ only in theirs. Proxies are taken from the usual
 `HTTPS_PROXY` / `NO_PROXY` environment variables.
 
 **Timeouts.** A feed fetch fails (`… URL: timed out (…)`, exit code 1) when the host takes more than 15 s to connect, or
