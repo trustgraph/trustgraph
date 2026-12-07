@@ -145,7 +145,8 @@ fn help_entry(help: &str, name: &str) -> String {
     let joined = help.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     let start = joined.find(&format!("- {name}: ")).unwrap_or_else(|| panic!("no entry for {name}"));
     let rest = &joined[start + 2..];
-    let end = rest.find(" - ").unwrap_or(rest.len());
+    // The last `--to` entry ends where `--from` starts, whose doc also says "[export only]".
+    let end = [" - ", " --from <FROM>"].iter().filter_map(|sep| rest.find(sep)).min().unwrap_or(rest.len());
     rest[..end].to_owned()
 }
 
