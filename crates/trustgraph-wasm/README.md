@@ -20,3 +20,62 @@ Under the `node` condition the package loads the `.wasm` itself and exports
 the shared API only.
 
 Build with `scripts/build-wasm-package.sh` (output in `target/npm/trustgraph-wasm`).
+The package is not on npm yet: build it, then install it from that folder
+(`npm install path/to/target/npm/trustgraph-wasm`) or copy its `web/` folder
+next to your page.
+
+## Browser quickstart
+
+The browser build must load its `.wasm` before the first call: `await init()`
+once, then use the functions. A call before `init()` resolves fails with
+`TypeError: Cannot read properties of undefined`.
+
+With a bundler (the package installed from the folder above):
+
+```js
+import init, * as tg from "@trustgraph/trustgraph-wasm";
+
+await init(); // fetches trustgraph_wasm_bg.wasm from next to the module
+
+const me = tg.generateKeypair();
+const credential = tg.signAtom(
+  { source: me.did, target: "https://sushi.example", content: "sushi", value: 0.9 },
+  me.secretKeyMultibase,
+  new Date().toISOString(),
+);
+console.log(tg.verify(credential).valid); // true
+```
+
+`init()` finds the `.wasm` with `new URL("trustgraph_wasm_bg.wasm", import.meta.url)`.
+If your bundler does not copy that file, serve it yourself and pass its URL:
+`await init({ module_or_path: "/assets/trustgraph_wasm_bg.wasm" })`. The
+package exports the file as `@trustgraph/trustgraph-wasm/trustgraph_wasm_bg.wasm`.
+
+Plain ES modules, no bundler: copy `target/npm/trustgraph-wasm/web/` next to
+your page as `trustgraph-wasm/`, and serve the folder over http (`file://`
+pages cannot fetch the `.wasm`):
+
+```html
+<script type="module">
+  import init, * as tg from "./trustgraph-wasm/trustgraph_wasm.js";
+
+  await init(); // or init({ module_or_path: "./trustgraph-wasm/trustgraph_wasm_bg.wasm" })
+
+  const me = tg.generateKeypair();
+  const credential = tg.signAtom(
+    { source: me.did, target: "https://sushi.example", content: "sushi", value: 0.9 },
+    me.secretKeyMultibase,
+    new Date().toISOString(),
+  );
+  document.body.textContent = JSON.stringify(tg.verify(credential), null, 2);
+</script>
+```
+
+## Other runtimes
+
+- **Node:** `import * as tg from "@trustgraph/trustgraph-wasm"` resolves to the
+  CommonJS build, which loads the `.wasm` itself. No `init()`.
+- **No `fetch`** (Convex queries and mutations): call
+  `tg.initSync({ module: wasmBytes })` with the bytes of
+  `trustgraph_wasm_bg.wasm` instead of `await init()`.
+- **The native package** `@trustgraph/trustgraph` needs no initialization.

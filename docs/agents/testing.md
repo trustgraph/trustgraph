@@ -41,13 +41,19 @@ target and the `wasm-bindgen` CLI at the version in `Cargo.lock`.
 
 ## Checks before a push
 
-Before each push, run the narrowest checks that cover the change:
+Before each push, run the narrowest checks that cover the change. CI's `env`
+sets `RUSTFLAGS="-D warnings"` and `RUSTDOCFLAGS="-D warnings"`, so a
+warning fails the `lint` check; pass the same flags locally:
 
 1. Always: `cargo fmt --all --check` and
-   `cargo clippy --workspace --all-targets --locked`.
-2. Rust code changed: `cargo test` for each crate you touched.
-3. `trustgraph-core` changed: also `scripts/check-core-purity.sh`, and
-   `cargo test -p trustgraph-cli` (the CLI's end-to-end tests use the core).
+   `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --locked`.
+2. Rust code changed: `cargo test` for each crate you touched, and
+   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
+3. `trustgraph-core` changed: also
+   `RUSTFLAGS="-D warnings" cargo clippy -p trustgraph-core --all-targets --locked`
+   (the core alone, default features: the workspace run unifies features and
+   hides what the core's own build warns about), `scripts/check-core-purity.sh`,
+   and `cargo test -p trustgraph-cli` (the CLI's end-to-end tests use the core).
 4. Bindings, `bindings/` or `tests/js/` changed: the WebAssembly or native
    addon row above, and the export parity row on that build.
 5. Shell scripts changed: `shellcheck`.
