@@ -197,7 +197,7 @@ pub fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Like [`redact_userinfo`], for a message (an error, or a line on
+/// Like `redact_userinfo` (in the tests), for a message (an error, or a line on
 /// stderr) or a printed `"feed"`, never a stored one: once `input` has a
 /// user name or password, everything up to its last `@` is hidden. So a
 /// password with a raw `@` and then a raw `/` (`https://user:p@ss/word@host/`)
