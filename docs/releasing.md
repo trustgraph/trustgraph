@@ -147,6 +147,15 @@ run.
   `@trustgraph/trustgraph` with `npm pack`, install the tarball in a scratch
   project and require it (`tests/js/pack.mjs`; the recipe is in
   [`crates/trustgraph-node/README.md`](../crates/trustgraph-node/README.md)).
+  They check that the root package packs no `.node` and that the WebAssembly
+  package ships every file its `types` and `exports` name
+  (`tests/js/pack-wasm.mjs`).
+- **Publish credentials reach tag pushes only.** The `Package …` jobs build,
+  assemble and dry-run publish each package on every run, with no
+  credentials, and upload the result. On a tag push, the `Publish …` jobs
+  download it and publish it: they are the only jobs with `id-token: write`
+  and `NPM_TOKEN`, and they restore no cache and install no dependencies.
+  Pull request runs and manual runs skip them.
 - Locally:
 
   ```sh
