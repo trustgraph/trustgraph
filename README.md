@@ -178,6 +178,14 @@ Contacts name people, not feeds: `trust follow` and `trust pull` take a
 feed's URL, domain or path, never `@NAME`. `trust following --format table`
 shows each feed's owner by contact name.
 
+### Flags and environment
+
+`--home`, `--pretty` and `--offline` work with every command. Each has an
+environment variable where it makes sense: `TRUST_HOME`, `TRUST_OFFLINE=true`,
+and `TRUST_KEY` for `--key`; a flag always wins over its variable.
+[docs/cli.md](docs/cli.md) lists every flag of every command, and every
+variable `trust` reads.
+
 ## Sharing
 
 Share your ratings by publishing them as a **feed**: two static files
