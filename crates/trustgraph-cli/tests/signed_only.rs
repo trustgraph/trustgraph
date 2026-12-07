@@ -307,6 +307,52 @@ fn an_unresolvable_issuer_is_looked_up_once_per_run() {
     assert_eq!(server.hits(), before);
 }
 
+#[test]
+fn without_signed_only_a_did_web_replaces_is_checked_from_the_cache_only() {
+    let server = Server::start();
+    let home = web_home(&server);
+    // One more rating as WEB_DID, replacing the first stored one.
+    let first: Json = serde_json::from_str(fs::read_to_string(home.store()).unwrap().lines().next().unwrap()).unwrap();
+    let replaced = home.run(&["id", "--credential"], &first["credential"].to_string());
+    let fixed = home.run(
+        &[
+            "atom",
+            "--key",
+            "org",
+            "-t",
+            "https://fixed.example",
+            "-c",
+            "sushi",
+            "-v",
+            "0.5",
+            "--replaces",
+            replaced.trim(),
+            "--sign",
+        ],
+        "",
+    );
+    home.cmd(&["add"], &fixed)
+        .env("TRUST_DID_TEST_ORIGIN", &server.origin)
+        .env_remove("TRUST_OFFLINE")
+        .assert()
+        .success();
+
+    // Cached by `trust add`: the replaces counts, with no request.
+    let before = server.hits();
+    let (entries, stderr) = web_json(&home, &server, false, &["lens", WEB_DID]);
+    assert_eq!(entries.len(), WEB_RATINGS, "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    assert_eq!(server.hits(), before, "a plain lens fetched the issuer");
+
+    // Not cached: the replaces is ignored with the cause, still with no request.
+    fs::remove_dir_all(home.dir.path().join("cache")).unwrap();
+    let (entries, stderr) = web_json(&home, &server, false, &["lens", WEB_DID]);
+    assert_eq!(entries.len(), WEB_RATINGS + 1, "{stderr}");
+    assert!(stderr.contains("warning: ignored the replaces of stored atom"), "{stderr}");
+    assert!(stderr.contains("not in the cache"), "{stderr}");
+    assert_eq!(server.hits(), before, "a plain lens fetched the issuer");
+}
+
 impl Home {
     /// Edits the value of the first stored atom (its credential intact).
     fn tamper_web(&self) {

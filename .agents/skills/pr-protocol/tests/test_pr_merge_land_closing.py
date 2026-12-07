@@ -63,3 +63,38 @@ def test_the_bring_forward_path_checks_the_links_too(land):
     proc, out, calls, _ = land(links=[[]], links_after_resave=[[]])
     assert proc.returncode == 1, out
     assert "closing link(s) missing" in _result(out), out
+
+
+def _fleet_base_next(tmp_path, monkeypatch):
+    """A fleet whose AOS_BASE_BRANCH is `next` while the repo's default stays `main` (#119)."""
+    from pathlib import Path
+    fixture = Path(__file__).with_name("fixture.aos-pr-skills.env").read_text()
+    env = tmp_path / "next.aos-pr-skills.env"
+    env.write_text(fixture.replace('AOS_BASE_BRANCH="main"', 'AOS_BASE_BRANCH="next"'))
+    monkeypatch.setenv("AOS_PR_SKILLS_ENV", str(env))
+
+
+def test_a_pr_into_a_fleet_base_that_is_not_the_default_skips_the_link_check(land, tmp_path, monkeypatch):
+    # GitHub links no closing issue on a PR into `next`; checking it as if it
+    # were the default branch read every link as MISSING and stopped every merge.
+    _fleet_base_next(tmp_path, monkeypatch)
+    proc, out, calls, _ = land(as_is=True, status=AS_IS, pr_base="next", links=[[]], links_after_resave=[[]])
+    assert proc.returncode == 0, out
+    assert "SKIP base=next is not main" in out, out
+    assert not _resaves(calls), calls
+    assert MERGE in calls, calls
+
+
+def test_a_pr_into_the_default_branch_is_checked_whatever_the_fleet_base(land, tmp_path, monkeypatch):
+    _fleet_base_next(tmp_path, monkeypatch)
+    proc, out, calls, _ = land(as_is=True, status=AS_IS, links=[[]], links_after_resave=[[]])
+    assert proc.returncode == 1, out
+    assert "closing link(s) missing" in _result(out), out
+
+
+def test_an_unreadable_default_branch_is_instrument(land):
+    proc, out, calls, _ = land(as_is=True, status=AS_IS, default_branch="")
+    assert proc.returncode == 2, out
+    assert _result(out).startswith("RESULT: INSTRUMENT"), out
+    assert "default branch" in _result(out), out
+    assert not [c for c in calls if c.startswith("gh pr merge")], calls

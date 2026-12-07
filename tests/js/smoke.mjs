@@ -244,4 +244,36 @@ assert.equal(tg.canonicalAtom(inherited), tg.canonicalAtom(bare));
 const hidden = Object.defineProperty({ ...plainAtom, [Symbol("s")]: 1 }, "hidden", { value: 1, enumerable: false });
 assert.equal(tg.canonicalAtom(hidden), tg.canonicalAtom(plainAtom));
 
+// A JS exception thrown while reading input (a revoked proxy, a throwing
+// proxy trap or getter) becomes a clean error, and the module stays usable
+// after many of them (#128).
+const revoked = Proxy.revocable({}, {});
+revoked.revoke();
+const throwers = {
+  "a revoked proxy": revoked.proxy,
+  "a proxy whose ownKeys throws": new Proxy({}, { ownKeys() { throw 0; } }),
+  "an array proxy whose length throws": new Proxy([1], { get() { throw 0; } }),
+  "an array proxy whose elements throw": new Proxy([1], { get: (t, k) => (k === "length" ? 1 : thrower()) }),
+  "a throwing getter": Object.defineProperty({}, "x", { get: () => thrower(), enumerable: true }),
+};
+function thrower() {
+  throw 0;
+}
+const plainId = tg.atomId(plainAtom);
+for (const [name, bad] of Object.entries(throwers)) {
+  for (let i = 0; i < 1000; i++) {
+    assert.throws(() => tg.atomId({ ...plainAtom, extra: bad }), wasm ? /^Error: atom: cannot read \/extra(\/0|\/x)?$/ : undefined, name);
+  }
+  assert.equal(tg.atomId(plainAtom), plainId, `usable after ${name}`);
+}
+assert.throws(() => tg.atomId(revoked.proxy), wasm ? /^Error: atom: cannot read the input$/ : TypeError);
+
+// Arrays are read by index, as JSON.stringify reads them, never through an
+// overridden Symbol.iterator (#124).
+const iterated = [{ ...bare, value: "0.5" }];
+iterated[Symbol.iterator] = function* () {
+  yield { ...bare, value: "0.9" };
+};
+assert.equal(tg.toIjvCsv(iterated), "i,j,v\nurn:a,urn:b,0.5\n");
+
 console.log(`smoke test passed: ${process.argv[2]}`);
