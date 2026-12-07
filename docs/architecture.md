@@ -112,11 +112,17 @@ the packages are proven to behave identically.
 
 Both packages check arguments before converting them. A JSON argument nested
 more than 128 levels deep throws `<argument>: input nested too deeply`, and one
-that contains itself throws `<argument>: cyclic input`; the module or process
-stays usable. A non-string where a string is expected throws an error with
-`code: "StringExpected"` (in the WebAssembly build, a `TypeError` naming the
-function and argument), and `keypairFromSeed` takes only a `Uint8Array`
-(`code: "InvalidArg"` otherwise).
+that contains itself throws `<argument>: cyclic input`. A JavaScript exception
+thrown while an argument is read (a revoked proxy, a throwing proxy trap or
+getter) is caught: the WebAssembly build throws `<argument>: cannot read
+<pointer>` (the JSON Pointer of the value, or `the input` for the argument
+itself), and the native addon rethrows the exception. After any of these
+errors the module or process stays usable. Both builds read arrays by index,
+as `JSON.stringify` does, never through `Symbol.iterator`. A non-string where
+a string is expected throws an error with `code: "StringExpected"` (in the
+WebAssembly build, a `TypeError` naming the function and argument), and
+`keypairFromSeed` takes only a `Uint8Array` (`code: "InvalidArg"`
+otherwise).
 
 ## Where each build fits
 
@@ -195,8 +201,8 @@ The native package uses napi-rs's per-platform layout (one small npm package
 per OS/CPU, installed as optional dependencies, chosen by the generated
 `index.js`), the same pattern as `@resvg/resvg-js`. Targets are listed in
 [`crates/trustgraph-node/package.json`](../crates/trustgraph-node/package.json).
-CI builds and tests it on Linux, macOS and Windows (Windows support is
-experimental). Releases build all eight
+CI builds and tests it on Linux, macOS and Windows (Windows is
+experimental: built and tested in CI, not tried by hand). Releases build all eight
 targets and publish both npm packages from `.github/workflows/npm.yml`; see
 [releasing](releasing.md).
 
