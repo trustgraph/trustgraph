@@ -12,10 +12,21 @@ import pytest
 HOOK = Path(__file__).resolve().parents[1] / "scripts" / "aos-guard-rm.py"
 TMPDIR = "/var/folders/ab/cd1234/T/"
 SESSION = "/private/tmp/claude-501/-Users-me-code-app/0b9f6c3e-1a2b-4c5d-8e7f-001122334455"
+SESSION_ID = "-Users-me-code-app/0b9f6c3e-1a2b-4c5d-8e7f-001122334455"
 
 
-def run(command: str, *, cwd: str = "/Users/me/code/app", tool: str = "Bash", raw: str | None = None):
-    env = {**os.environ, "TMPDIR": TMPDIR, "HOME": "/Users/me"}
+def run(
+    command: str,
+    *,
+    cwd: str = "/Users/me/code/app",
+    tool: str = "Bash",
+    raw: str | None = None,
+    tmpdir: str | None = TMPDIR,
+):
+    env = {**os.environ, "HOME": "/Users/me"}
+    env.pop("TMPDIR", None)
+    if tmpdir is not None:
+        env["TMPDIR"] = tmpdir
     payload = raw if raw is not None else json.dumps(
         {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command}, "cwd": cwd}
     )
@@ -71,6 +82,36 @@ DENIED = [
     "cd /tmp && rm -rf claude-501",
     "cd /private/tmp/claude-501 && rm -rf ./*",
     "xargs rm -rf /tmp/claude-501",
+    # the uid as a variable or a command substitution
+    "rm -rf /tmp/claude-$(id -u)",
+    "rm -rf /tmp/claude-$( id -u )",
+    "rm -rf \"/private/tmp/claude-$(/usr/bin/id -u)\"",
+    "rm -rf /tmp/claude-$UID",
+    "rm -rf /tmp/claude-${UID}",
+    "rm -rf \"/tmp/claude-${EUID}\"",
+    "rm -rf /tmp/claude-$EUID/-Users-me-code-app",
+    "rm -rf /tmp/claude-`id -u`",
+    "rm -rf \"/tmp/claude-`id -u`/\"",
+    f"rm -rf /tmp/claude-$UID/{SESSION_ID}",
+    "rm -rf /tmp/claude-$(id -u)/*",
+    "bash -c 'rm -rf /tmp/claude-$UID'",
+    "rm -rf \"${TMPDIR:-/tmp}/claude-501\"",
+    "rm -rf ${TMPDIR-/tmp}/claude-$(id -u)",
+    "rm -rf ${TMPDIR:=/tmp}/claude-501/-Users-me-code-app",
+    "rm -rf \"${TMPDIR:-/tmp}\"",
+    # rm after a shell keyword
+    "if [ -d /tmp/claude-501 ]; then rm -rf /tmp/claude-501; fi",
+    "if [ -d /tmp/claude-501 ]\nthen\n  rm -rf /tmp/claude-501\nfi",
+    "if rm -rf /tmp/claude-501; then :; fi",
+    "if false; then :; elif rm -rf /tmp/claude-501; then :; fi",
+    "if false; then :; else rm -rf /tmp/claude-501; fi",
+    "{ rm -rf /tmp/claude-501; }",
+    "! rm -rf /tmp/claude-501",
+    "while :; do rm -rf /tmp/claude-501; done",
+    "until false; do rm -rf /tmp/claude-501; done",
+    "for d in a b; do rm -rf /tmp/claude-501; done",
+    "if ! sudo rm -rf /tmp; then :; fi",
+    "if [ -d \"/tmp/claude-$(id -u)\" ]; then rm -rf \"/tmp/claude-$(id -u)\"; fi",
 ]
 
 
@@ -106,6 +147,19 @@ ALLOWED = [
     "grep -rn 'rm -rf /tmp/claude-501' .",
     "cat > notes.md <<'EOF'\nrm -rf /tmp/claude-501\nEOF\necho ok",
     "",
+    # the uid as a variable, below a session directory or not a claude-<uid> dir
+    f"rm -rf /tmp/claude-$UID/{SESSION_ID}/scratchpad/foo",
+    f"rm -rf \"/tmp/claude-$(id -u)/{SESSION_ID}/scratchpad\"",
+    "rm -f /tmp/claude-$UID.log",
+    "rm -rf /tmp/$name",
+    "rm -rf \"${TMPDIR:-/tmp}/pytest-of-me\"",
+    "echo /tmp/claude-$(id -u)",
+    "ls /tmp/claude-`id -u`",
+    # shell keywords before a safe command
+    f"if [ -d {SESSION}/scratchpad/foo ]; then rm -rf {SESSION}/scratchpad/foo; fi",
+    "while read -r f; do rm -f \"$f\"; done < list.txt",
+    "{ echo /tmp/claude-501; }",
+    "if [ -d /tmp/claude-501 ]; then echo yes; fi",
 ]
 
 
@@ -116,6 +170,20 @@ def test_allows_other_commands(command):
 
 def test_relative_cleanup_inside_the_scratchpad_is_allowed():
     assert run("rm -rf foo bar/*", cwd=SESSION + "/scratchpad") is None
+
+
+@pytest.mark.parametrize("command", ["rm -rf \"${TMPDIR:-/tmp}/claude-501\"", "rm -rf ${TMPDIR-/tmp}"])
+def test_tmpdir_default_is_read_when_tmpdir_is_unset(command):
+    assert run(command, tmpdir=None)["permissionDecision"] == "deny"
+
+
+def test_tmpdir_set_wins_over_its_default():
+    assert run("rm -rf \"${TMPDIR:-/Users/me/elsewhere}\"")["permissionDecision"] == "deny"
+    assert run("rm -rf \"${TMPDIR:-/Users/me/elsewhere}\"", tmpdir=None) is None
+
+
+def test_an_empty_tmpdir_takes_the_colon_default():
+    assert run("rm -rf \"${TMPDIR:-/tmp}\"", tmpdir="")["permissionDecision"] == "deny"
 
 
 def test_other_tools_are_not_read():

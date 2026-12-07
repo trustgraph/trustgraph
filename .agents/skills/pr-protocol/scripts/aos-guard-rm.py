@@ -13,9 +13,11 @@ It denies a Bash command that would delete, by `rm`, `rmdir`, `unlink`, or `find
 - a glob that matches one of those (`/tmp/*`, `/tmp/claude-*/*`).
 A path below a session directory (`.../<session>/scratchpad/foo`) is allowed, and so is every other command.
 
-It reads each part of a command list (`;`, `&&`, `||`, `|`, newlines), skips wrappers (`sudo`, `command`, `env`,
-`xargs`, ...), follows `cd`, and reads the script of `bash -c` / `sh -c` / `eval`. Best effort: exotic shell
-syntax can get past it. It fails open: on any error it prints nothing and exits 0.
+It reads each part of a command list (`;`, `&&`, `||`, `|`, newlines), skips shell keywords (`if`, `then`, `do`,
+`!`, `{`, ...) and wrappers (`sudo`, `command`, `env`, `xargs`, ...), follows `cd`, and reads the script of
+`bash -c` / `sh -c` / `eval`. It reads the uid written as `$UID`, `$EUID` or `$(id -u)`, and `${TMPDIR:-/tmp}`.
+Best effort: exotic shell syntax (such as a path held in a variable) can get past it. It fails open: on any error
+it prints nothing and exits 0.
 A denial is the PreToolUse JSON `permissionDecision: "deny"` on stdout, with exit 0.
 """
 
@@ -46,6 +48,14 @@ WRAPPERS = {
     "timeout": {"-s", "-k"},
     "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"},
 }
+# Shell keywords that can come before a command: `if rm ...`, `then rm ...`, `{ rm ...; }`, `! rm ...`.
+KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{"}
+# The uid written as a variable or a command substitution: `$UID`, `${EUID}`, `$(id -u)`, `` `id -u` ``.
+UID_FORMS = re.compile(
+    r"\$\{E?UID\}|\$E?UID(?![A-Za-z0-9_])|\$\(\s*(?:/usr/bin/|/bin/)?id\s+-u\s*\)|`\s*(?:/usr/bin/|/bin/)?id\s+-u\s*`"
+)
+# `${TMPDIR:-x}`, `${TMPDIR-x}`, `${TMPDIR:=x}`, `${TMPDIR=x}`: TMPDIR when set, else x.
+TMPDIR_DEFAULT = re.compile(r"\$\{TMPDIR(:?)[-=]([^}]*)\}")
 GLOB_CHARS = re.compile(r"[*?\[]")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -68,9 +78,20 @@ def roots() -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def uid() -> str:
+    return str(os.getuid()) if hasattr(os, "getuid") else "501"
+
+
 def expand(token: str) -> str:
     home = os.environ.get("HOME", "")
     tmpdir = os.environ.get("TMPDIR") or "/tmp"
+
+    def tmpdir_or(m: re.Match) -> str:
+        value = os.environ.get("TMPDIR")
+        is_set = bool(value) if m.group(1) else value is not None  # `:-` also takes the default when empty
+        return value if is_set and value is not None else m.group(2)
+
+    token = TMPDIR_DEFAULT.sub(tmpdir_or, token)
     token = re.sub(r"\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])", lambda _: tmpdir, token)
     token = re.sub(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])", lambda _: home, token)
     if home and (token == "~" or token.startswith("~/")):
@@ -108,11 +129,10 @@ def protected(path: str) -> bool:
 def samples() -> list[str]:
     """Paths a glob is matched against when the real directories do not exist."""
     out = []
-    uid = f"claude-{os.getuid()}" if hasattr(os, "getuid") else "claude-501"
     for root in roots():
         parts = root.strip("/").split("/")
         out += ["/" + "/".join(parts[:i]) for i in range(len(parts) + 1)]
-        for name in dict.fromkeys([uid, "claude-0", "claude-501", "claude-1000"]):
+        for name in dict.fromkeys([f"claude-{uid()}", "claude-0", "claude-501", "claude-1000"]):
             base = f"{root}/{name}"
             out += [
                 base,
@@ -160,7 +180,7 @@ def drop_heredocs(command: str) -> str:
 
 
 def tokens(command: str) -> list[str]:
-    command = drop_heredocs(command).replace("`", " ; ")
+    command = UID_FORMS.sub(lambda _: uid(), drop_heredocs(command)).replace("`", " ; ")
     lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
@@ -194,11 +214,11 @@ def segments(toks: list[str]) -> list[list[str]]:
 
 
 def unwrap(seg: list[str]) -> list[str]:
-    """Drop leading assignments and wrappers (`sudo`, `command`, `env`, ...) and their options."""
+    """Drop leading assignments, shell keywords and wrappers (`sudo`, `command`, `env`, ...) and their options."""
     i = 0
     while i < len(seg):
         word = seg[i]
-        if ASSIGN.match(word):
+        if ASSIGN.match(word) or word in KEYWORDS:
             i += 1
             continue
         name = posixpath.basename(word)

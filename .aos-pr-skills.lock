@@ -151,5 +151,5 @@ patch .agents/skills/pr-protocol/scripts/check-closing-intent.sh https://github.
 patch .agents/skills/pr-protocol/tests/merge_land_harness.py https://github.com/harlantwood/pr-skills/pull/1
 patch .agents/skills/pr-protocol/tests/test_check_closing_intent.py https://github.com/harlantwood/pr-skills/pull/4
 patch .agents/skills/pr-protocol/tests/test_pr_merge_land_closing.py https://github.com/harlantwood/pr-skills/pull/1
-patch .agents/skills/pr-protocol/scripts/aos-guard-rm.py https://github.com/harlantwood/pr-skills/pull/6
-patch .agents/skills/pr-protocol/tests/test_aos_guard_rm.py https://github.com/harlantwood/pr-skills/pull/6
+patch .agents/skills/pr-protocol/scripts/aos-guard-rm.py https://github.com/harlantwood/pr-skills/pull/7
+patch .agents/skills/pr-protocol/tests/test_aos_guard_rm.py https://github.com/harlantwood/pr-skills/pull/7
