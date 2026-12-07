@@ -40,6 +40,16 @@ pub const INPUT_TOO_DEEP: &str = "input nested too deeply";
 /// itself, prefixed with the argument's name.
 pub const CYCLIC_INPUT: &str = "cyclic input";
 
+/// The longest array the JavaScript bindings accept in one argument. Both
+/// bindings check an array's `length` before they read its elements, so a
+/// proxy that reports a huge length (up to 2^32-1) throws an error at once
+/// instead of being read element by element.
+pub const MAX_INPUT_LENGTH: u32 = 10_000_000;
+
+/// The error both JavaScript bindings throw for an array longer than
+/// [`MAX_INPUT_LENGTH`], prefixed with the argument's name.
+pub const INPUT_TOO_LONG: &str = "input array longer than 10000000 items";
+
 /// The core's version.
 #[must_use]
 pub fn version() -> &'static str {
@@ -704,6 +714,11 @@ mod tests {
 
     fn alice() -> KeyInfo {
         keypair_from_seed(&[1; 32]).unwrap()
+    }
+
+    #[test]
+    fn input_too_long_names_the_limit() {
+        assert!(INPUT_TOO_LONG.ends_with(&format!(" {MAX_INPUT_LENGTH} items")));
     }
 
     fn signed(target: &str, value: &str) -> Json {

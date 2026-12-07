@@ -112,13 +112,18 @@ the packages are proven to behave identically.
 
 Both packages check arguments before converting them. A JSON argument nested
 more than 128 levels deep throws `<argument>: input nested too deeply`, and one
-that contains itself throws `<argument>: cyclic input`. A JavaScript exception
-thrown while an argument is read (a revoked proxy, a throwing proxy trap or
-getter) is caught: the WebAssembly build throws `<argument>: cannot read
-<pointer>` (the JSON Pointer of the value, or `the input` for the argument
-itself), and the native addon rethrows the exception. After any of these
+that contains itself throws `<argument>: cyclic input`. An array whose
+`length` is over 10,000,000 (a proxy can report up to 2^32-1) throws
+`<argument>: input array longer than 10000000 items` before any element is
+read. A JavaScript exception thrown while an argument is read (a revoked
+proxy, a throwing proxy trap or getter) is caught, and both builds throw
+`<argument>: cannot read <pointer>` (the JSON Pointer of the value, or `the
+input` for the argument itself), never the exception. After any of these
 errors the module or process stays usable. Both builds read arrays by index,
-as `JSON.stringify` does, never through `Symbol.iterator`. A `Date`, `Map` or
+as `JSON.stringify` does, never through `Symbol.iterator`, and both read a
+Proxy-wrapped array as an array, as `Array.isArray` does. A number that is a
+safe integer (up to 2^53-1 in size) reads as an integer, any other number as
+a float. A `Date`, `Map` or
 `Set` (or a subclass) throws `<argument>: a Date at <pointer> is not valid
 JSON` rather than reading as `{}`, and an options object with an unknown field
 throws `options: unknown field <name>`. A non-string where
