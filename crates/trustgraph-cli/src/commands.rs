@@ -734,7 +734,7 @@ fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &m
     let mut following = Following::load(&path)?;
     let mut entry = Followed { feed: location.name(), ..Followed::default() };
     if following.get(&entry.feed).is_some() {
-        bail!("already following {}; use `trust pull` to update it", feeds::redact_userinfo(&entry.feed));
+        bail!("already following {}; use `trust pull` to update it", feeds::redact_userinfo_in_message(&entry.feed));
     }
     if args.no_pull {
         out.json(&json!({ "feed": feeds::redact_userinfo(&entry.feed), "following": true }))?;
@@ -772,7 +772,7 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
             bail!(
                 "{} matches {matching} followed feeds that differ only in a user name or password; give the one \
                  to stop following in full, or edit {}",
-                feeds::redact_userinfo(feed),
+                feeds::redact_userinfo_in_message(feed),
                 path.display()
             );
         }
@@ -780,7 +780,7 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     }
     following.feeds.retain(|f| !is(&f.feed));
     if following.feeds.len() == before {
-        bail!("not following {}; see `trust following`", feeds::redact_userinfo(feed));
+        bail!("not following {}; see `trust following`", feeds::redact_userinfo_in_message(feed));
     }
     following.save(&path)?;
     out.json(&json!({ "feed": feeds::redact_userinfo(resolved.as_deref().unwrap_or(feed)), "following": false }))?;
@@ -841,7 +841,7 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
-                eprintln!("error: {}: {err:#}", feeds::redact_userinfo(&entry.feed));
+                eprintln!("error: {}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
                 out.json(&json!({ "feed": feeds::redact_userinfo(&entry.feed), "error": format!("{err:#}") }))?;
             }
         }

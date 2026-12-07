@@ -51,7 +51,7 @@ impl Location {
             bail!(
                 "`{}`: feed URLs cannot carry a user name or password; feeds are public, so trust sends no \
                  credentials",
-                redact_userinfo(input)
+                redact_userinfo_in_message(input)
             );
         }
         if let Some(path) = strip_prefix_ignore_case(input, "file://") {
@@ -63,7 +63,7 @@ impl Location {
             }
         }
         if input.contains("://") {
-            bail!("`{}`: only https://, http:// and file:// feeds are supported", redact_userinfo(input));
+            bail!("`{}`: only https://, http:// and file:// feeds are supported", redact_userinfo_in_message(input));
         }
         let path = Path::new(input);
         if path.exists() {
@@ -76,7 +76,7 @@ impl Location {
         if looks_like_domain {
             return Ok(Self::Web(format!("https://{input}/{WELL_KNOWN_DIR}/{INDEX_FILE}")));
         }
-        bail!("`{}` is not a URL, a domain, or an existing file or directory", redact_userinfo(input))
+        bail!("`{}` is not a URL, a domain, or an existing file or directory", redact_userinfo_in_message(input))
     }
 
     fn local(path: &Path) -> Result<Self> {
@@ -124,6 +124,9 @@ fn authority(input: &str) -> (usize, &str) {
 /// What still reads as a host and port is not caught: a password that is all
 /// digits up to a raw `/` (`user:12/34@host`), or a bare user name with one
 /// (`tok/en@host`); URL parsers read those as host `user` or `tok` too.
+/// Nor is a raw `@` and then a raw `/` in a password (`user:p@ss/word@host`):
+/// it ends at that `@`. Messages use [`redact_userinfo_in_message`], which
+/// hides all of it; a printed `"feed"` of one an older `trust` stored does not.
 fn userinfo(input: &str) -> Option<(usize, usize)> {
     let (start, authority) = authority(input);
     if let Some(at) = authority.rfind('@') {
@@ -159,6 +162,20 @@ pub fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
     match userinfo(input) {
         Some((start, at)) => format!("{}***{}", &input[..start], &input[at..]).into(),
         None => input.into(),
+    }
+}
+
+/// Like [`redact_userinfo`], for a message (an error, or a line on
+/// stderr), never a stored or printed `"feed"`: once `input` has a user
+/// name or password, everything up to its last `@` is hidden. So a password
+/// with a raw `@` and then a raw `/` (`https://user:p@ss/word@host/`) shows
+/// as `https://***@host/`, not `https://***@ss/word@host/`. An `@` in the
+/// path hides the host too (`https://u:pw@host/@alice` → `https://***@alice`),
+/// which is the safe side for a message.
+pub fn redact_userinfo_in_message(input: &str) -> std::borrow::Cow<'_, str> {
+    match (userinfo(input), input.rfind('@')) {
+        (Some((start, _)), Some(last)) => format!("{}***{}", &input[..start], &input[last..]).into(),
+        _ => input.into(),
     }
 }
 
@@ -282,7 +299,7 @@ fn redirect_warning(requested: &str, landed: &ureq::http::Uri) -> Option<String>
         format!(
             "warning: {requested} redirected to plain http ({}): anyone on the network can see or block this fetch \
              (its atoms are still checked against their signatures)",
-            redact_userinfo(&landed.to_string())
+            redact_userinfo_in_message(&landed.to_string())
         )
     })
 }
@@ -511,5 +528,24 @@ mod tests {
         let loaded = Following::load(&path).unwrap();
         assert_eq!(loaded.feeds, following.feeds);
         assert!(loaded.get("https://a.example/index.json").is_some());
+    }
+
+    #[test]
+    fn messages_hide_a_password_with_a_raw_at_then_a_raw_slash() {
+        for (input, shown) in [
+            ("https://user:p@ss/word@example.com/feed", "https://***@example.com/feed"),
+            ("https://u:a@b/c@example.com/", "https://***@example.com/"),
+            ("user:p@ss/word@example.com", "***@example.com"),
+            ("https://user:pw@example.com/x", "https://***@example.com/x"),
+        ] {
+            assert_eq!(redact_userinfo_in_message(input), shown, "{input}");
+            let err = Location::parse(input).expect_err(input).to_string();
+            assert!(!err.contains("ss/word") && !err.contains("b/c") && !err.contains("pw"), "{input}: {err}");
+            assert!(err.contains(shown), "{input}: {err}");
+        }
+        // No user name or password: nothing is hidden, `@` in the path or not.
+        for input in ["https://example.com/@alice/", "https://example.com:8443/a@b", "/tmp/a@b"] {
+            assert_eq!(redact_userinfo_in_message(input), input);
+        }
     }
 }

@@ -277,3 +277,17 @@ fn unfollow_by_a_missing_path_shaped_like_a_password_removes_nothing() {
         assert_eq!(listed.iter().map(|f| f["feed"].as_str().unwrap()).collect::<Vec<_>>(), feeds, "{missing}");
     }
 }
+
+#[test]
+fn a_password_with_a_raw_at_then_a_raw_slash_is_hidden_in_errors() {
+    let env = Env::new();
+    for args in [
+        &["follow", "--no-pull", "https://user:p@ss/word@127.0.0.1:9/feed"][..],
+        &["pull", "https://user:p@ss/word@127.0.0.1:9/feed"],
+        &["unfollow", "https://user:p@ss/word@127.0.0.1:9/feed"],
+    ] {
+        let err = env.stderr(args);
+        assert!(!err.contains("ss/word") && !err.contains("user:"), "{args:?}: {err}");
+        assert!(err.contains("***@127.0.0.1:9/feed"), "{args:?}: {err}");
+    }
+}

@@ -177,11 +177,15 @@ read, or block them; that includes an `https://` feed that redirects to
 (`https://user:pw@host/`) is refused: feeds are public, so `trust` sends no
 credentials. Its errors show such a URL as `https://***@host/`, even when
 the password holds a raw `/`, `?` or `#` (unless what comes before it reads
-as a port, as in `user:12/34@host`), or the input is no URL at all
+as a port, as in `user:12/34@host`) or a raw `@` and then a raw `/`
+(`user:p@ss/word@host`), or the input is no URL at all
 (`https:/user:pw@host/`), and it is never stored. A feed an older `trust`
 stored with one shows the same way in `trust following`, `trust pull`
-and `trust unfollow`; `trust unfollow` finds it by its URL without the
-password, unless two followed feeds differ only in theirs. Proxies are taken from the usual
+and `trust unfollow`, except that a `"feed"` field on stdout shows the
+part of a password after a raw `@` and then a raw `/` (`ss/word`);
+`trust unfollow` finds it by its URL without the password, unless two
+followed feeds differ only in theirs, and takes a local path as typed,
+`:` and `@` included. Proxies are taken from the usual
 `HTTPS_PROXY` / `NO_PROXY` environment variables.
 
 **Timeouts.** A feed fetch fails (`… URL: timed out (…)`, exit code 1) when the host takes more than 15 s to connect, or
