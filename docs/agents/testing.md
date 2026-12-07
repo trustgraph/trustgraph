@@ -21,6 +21,7 @@ a local check mirrors a CI step.
 | JS interop | `node tests/js/interop.mjs <build>` | `tests/js/interop.mjs` | `wasm`, `node-<os>` |
 | types | `pnpm run typecheck` | `bindings/`, `tests/js/types.ts` | `wasm` |
 | native addon | `pnpm install --frozen-lockfile && pnpm run build:node && pnpm run test:node` | `crates/trustgraph-node` | `node-<os>` |
+| native package | `node tests/js/pack.mjs` (after the native addon build): `npm pack`, install the tarball in a scratch project, check its files and that its exports match `bindings/trustgraph.d.ts`, run the smoke test | `crates/trustgraph-node/package.json`, `crates/trustgraph-node/index.js`, `tests/js/pack.mjs` | `npm` (`Native …` jobs on macOS and Windows) |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
 

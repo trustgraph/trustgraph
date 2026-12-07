@@ -108,7 +108,10 @@ run.
   `cargo-deny` and coverage (CI).
 - **Pull requests that touch `npm.yml`** or the npm build, and manual runs
   (Actions → npm → Run workflow), build and test every npm package and run
-  `pnpm publish --dry-run` for each.
+  `pnpm publish --dry-run` for each. On macOS and Windows they also pack
+  `@trustgraph/trustgraph` with `npm pack`, install the tarball in a scratch
+  project and require it (`tests/js/pack.mjs`; the recipe is in
+  [`crates/trustgraph-node/README.md`](../crates/trustgraph-node/README.md)).
 - Locally:
 
   ```sh

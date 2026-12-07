@@ -201,8 +201,10 @@ pnpm run build:node && pnpm run test:node
 ```
 
 The native package uses napi-rs's per-platform layout (one small npm package
-per OS/CPU, installed as optional dependencies, chosen by the generated
-`index.js`), the same pattern as `@resvg/resvg-js`. Targets are listed in
+per OS/CPU, installed as optional dependencies, chosen by napi-rs's generated
+loader, `binding.js`), the same pattern as `@resvg/resvg-js`. The tracked
+entry point, `index.js`, re-exports exactly the functions in
+`bindings/trustgraph.d.ts`. Targets are listed in
 [`crates/trustgraph-node/package.json`](../crates/trustgraph-node/package.json).
 CI builds and tests it on Linux, macOS and Windows (Windows is
 experimental: built and tested in CI, not tried by hand). Releases build all eight
