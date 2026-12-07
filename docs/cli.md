@@ -1,0 +1,175 @@
+# `trust` flags and environment
+
+Every flag of every `trust` command, taken from its `--help`. For what each
+command does, see [Commands](../README.md#commands); `trust <command> --help`
+is the full reference.
+
+## Global flags
+
+These work with every command, before or after its name
+(`trust --pretty key list` and `trust key list --pretty` are the same).
+
+| flag | env var | what it does |
+| :--- | :--- | :--- |
+| `--home <DIR>` | `TRUST_HOME` | Directory for keys, contacts and the local store. Default: the platform data directory (`trust info` shows it) |
+| `--pretty` | | Pretty-print JSON output |
+| `--offline` | `TRUST_OFFLINE` | Never use the network: resolve `did:web` and `did:webvh` DIDs from the cache only, and follow or pull local feeds only |
+| `-h`, `--help` | | Print help (`--help` is longer than `-h` where a command has long help) |
+| `-V`, `--version` | | Print the version (on `trust` itself only) |
+
+## Environment
+
+A flag always wins over its environment variable: `--home` over
+`TRUST_HOME`, `--key` over `TRUST_KEY`.
+
+| variable | what it does |
+| :--- | :--- |
+| `TRUST_HOME` | Same as `--home` |
+| `TRUST_KEY` | The default for `--key`, on every command that takes it (see below). Unset, the key is `default` |
+| `TRUST_OFFLINE` | `true` is the same as `--offline`; `false` is the default. Any other value (`1`, `yes`) is an error |
+| `TRUST_HTTP_TIMEOUT` | How long a fetch may stall, in whole seconds, at least 1 (default 30). Applies to feed and DID fetches ([feeds](feeds.md)) |
+| `HTTPS_PROXY`, `NO_PROXY` | The usual proxy settings, for feed and DID fetches |
+| `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback `http://` origin instead of the DID's domain |
+
+## Command flags
+
+Each command also takes the global flags. A command not listed here takes
+no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
+`pull`, `info`, `completions`, and `key list`, `key show`, `key export`.
+
+`--key <KEY>` names the key to use (default `default`, or `TRUST_KEY`).
+
+### Keys and contacts
+
+| command | flags |
+| :--- | :--- |
+| `key new [NAME]` | `--force`: replace an existing key with the same name |
+| `key import [NAME]` | `--force`: replace an existing key with the same name |
+| `contact add NAME DID` | `--force`: replace an existing contact with the same name |
+| `contact list` | `--format json\|table` (default `json`) |
+
+### Making and signing atoms
+
+**`trust rate`**
+
+| flag | what it does |
+| :--- | :--- |
+| `-t`, `--target <TARGET>` | Who or what you are rating: a DID, URL, `@contact`, or other identifier |
+| `-v`, `--value <VALUE>` | Trust value from -1 through 0 to 1, or `RATING/BEST` (e.g. `4/5`) |
+| `-c`, `--content <CONTENT>` | What the trust is about: a topic or comma-separated tags |
+| `-y`, `--yes` | Don't ask for confirmation |
+| `--no-add` | Print the signed credential instead of adding it to the store |
+| `--key <KEY>` | The key to sign with |
+
+**`trust atom`**
+
+| flag | what it does |
+| :--- | :--- |
+| `-t`, `--target <TARGET>` | Who or what is being rated (required) |
+| `-v`, `--value <VALUE>` | Trust value from -1 through 0 to 1, or `RATING/BEST` |
+| `-c`, `--content <CONTENT>` | What the trust is about: a topic or comma-separated tags |
+| `-s`, `--source <SOURCE>` | Who is rating, as an absolute URI (default: the DID of `--key`) |
+| `--replaces <CREDENTIAL_ID>` | The credential this atom supersedes (from `trust id --credential`) |
+| `-e`, `--extra <KEY=VALUE>` | Extra fields (repeatable) |
+| `--timestamp <TIMESTAMP>` | Timestamp, RFC 3339 (default: now) |
+| `--no-timestamp` | Leave out the timestamp (signed atoms always have one) |
+| `--sign` | Sign the atom, producing a Verifiable Credential |
+| `--key <KEY>` | The key to sign with, and the default source |
+
+**`trust sign [FILE]`**
+
+| flag | what it does |
+| :--- | :--- |
+| `--key <KEY>` | The key to sign with |
+| `--created <CREATED>` | Proof creation time, RFC 3339 (default: now) |
+
+**`trust id [FILE]`**
+
+| flag | what it does |
+| :--- | :--- |
+| `--credential` | Print the credential ID (of the exact signed credential) instead of the atom ID |
+
+**`trust convert [FILE]`**
+
+| flag | what it does |
+| :--- | :--- |
+| `--to <TO>` | Output format: `atom`, `credential`, `canonical`, `reputon`, `vc-jwt`, `caip-261`, `ijv-csv`, `atproto-label`, `nostr-label`, `schema-org` |
+| `--from <FROM>` | Input format: `atom` (default), `reputon`, `vc-jwt`, `caip-261` |
+| `--topic <TOPIC>` | For `ijv-csv`: only atoms about this topic |
+| `--negative <NEGATIVE>` | For `ijv-csv`: `drop` (default) or `keep` zero and negative values |
+| `--key <KEY>` | The key that signs `--to vc-jwt` |
+
+### Reading the store
+
+**`trust query`**
+
+| flag | what it does |
+| :--- | :--- |
+| `--source <SOURCE>` | Only atoms from this source |
+| `--target <TARGET>` | Only atoms about this target |
+| `--topic <TOPIC>` | Only atoms about this topic (matches whole content or any tag) |
+| `--content-prefix <CONTENT_PREFIX>` | Only atoms whose content starts with this |
+| `--signed-only` | Only signed atoms |
+| `--full` | Print full records (ID, atom and credential) instead of atoms |
+| `--format <FORMAT>` | `json` (default) or `table` |
+
+**`trust lens [AGENT]`**
+
+| flag | what it does |
+| :--- | :--- |
+| `--depth <DEPTH>` | Maximum hops from the agent to a rating (default 3; 1 = direct ratings only) |
+| `--decay <DECAY>` | How much each hop after the first counts, 0 to 1 (default 0.5) |
+| `--topic <TOPIC>` | Only follow and score trust about this topic |
+| `--signed-only` | Only use signed atoms |
+| `--limit <LIMIT>` | Show at most this many results |
+| `--min-value <VALUE>` | Only show results scoring at least this much (-1 to 1, or `RATING/BEST`) |
+| `--max-value <VALUE>` | Only show results scoring at most this much |
+| `--explain` | Show how each score came about |
+| `--format <FORMAT>` | `json` (default), `table`, `dot` or `mermaid` |
+| `--rollup` | Print rollup atoms instead of scores (pipe them to `trust sign`) |
+| `--key <KEY>` | Whose lens, when no `AGENT` is given |
+
+### Identity (`trust did`)
+
+**`trust did resolve DID`**
+
+| flag | what it does |
+| :--- | :--- |
+| `--log <FILE>` | Verify this `did:webvh` log (`did.jsonl`) instead of fetching it; it is cached for later offline use |
+| `--witness <FILE>` | The `did-witness.json` that goes with `--log` |
+| `--version-id <VERSION_ID>` | `did:webvh`: resolve the version with this `versionId` |
+| `--version-number <VERSION_NUMBER>` | `did:webvh`: resolve this version number |
+| `--version-time <VERSION_TIME>` | `did:webvh`: resolve the version in force at this time (RFC 3339) |
+
+**`trust did web create`** and **`trust did webvh create`**
+
+| flag | `web` | `webvh` | what it does |
+| :--- | :---: | :---: | :--- |
+| `--domain <HOST[:PORT]>` | yes | yes | The domain that will host the DID (required) |
+| `--path <PATH>` | yes | yes | A path on the domain, e.g. `dids/alice` (default `/.well-known/`) |
+| `--key <KEY>` | yes | yes | The key that becomes the DID |
+| `-o`, `--output <OUTPUT>` | yes | yes | Where to write `did.json` / `did.jsonl` (`-` for stdout) |
+| `--force` | yes | yes | Replace the key's existing `did:web` or `did:webvh` identity |
+| `--prerotate` | | yes | Commit now to the next key, so a stolen current key can't take the DID over |
+| `--portable` | | yes | Allow moving the DID to another domain later |
+| `--version-time <VERSION_TIME>` | | yes | Time of this version, RFC 3339 (default: now) |
+
+**`trust did webvh rotate`**
+
+| flag | what it does |
+| :--- | :--- |
+| `--key <KEY>` | The key whose DID to rotate |
+| `--version-time <VERSION_TIME>` | Time of this version, RFC 3339 (default: now) |
+| `-o`, `--output <OUTPUT>` | Where to write `did.jsonl` (`-` for stdout; default `did.jsonl`) |
+
+See [identity](identity.md) for how these fit together.
+
+### Feeds
+
+| command | flags |
+| :--- | :--- |
+| `publish` | `-o`, `--out <DIR>`: where to write the feed (default `feed`). `--well-known`: write to `DIR/.well-known/trust/`. `--key <KEY>` (alias `--as`): whose atoms to publish |
+| `follow FEED` | `--no-pull`: only add the feed to the list; don't pull it now |
+| `following` | `--format json\|table` (default `json`) |
+
+See [feeds](feeds.md).
