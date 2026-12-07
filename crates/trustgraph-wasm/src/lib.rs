@@ -21,6 +21,19 @@ use wasm_bindgen::prelude::*;
 
 type JsResult<T> = Result<T, JsValue>;
 
+// `js_sys::Array::is_array` and `js_sys::Object::keys` are declared without
+// `catch`, so a throw inside them (a revoked proxy, a proxy whose `ownKeys`
+// trap throws) unwinds through wasm frames and leaves the module broken after
+// enough calls (#128). These declarations catch the throw as a `Result`.
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Array, js_name = isArray, catch)]
+    fn try_is_array(value: &JsValue) -> Result<bool, JsValue>;
+
+    #[wasm_bindgen(js_namespace = Object, js_name = keys, catch)]
+    fn try_keys(object: &JsValue) -> Result<js_sys::Array, JsValue>;
+}
+
 fn error(message: &str) -> JsValue {
     JsError::new(message).into()
 }
@@ -99,13 +112,17 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
         Err(not_json("undefined", path))
     } else if value.is_function() {
         Err(not_json("a function", path))
-    } else if js_sys::Array::is_array(value) {
+    } else if try_is_array(value).map_err(|_| unreadable(path))? {
         enter(value, parents)?;
+        // By index, as `JSON.stringify` and the native addon read it, never
+        // through `Symbol.iterator` (#124). Every read can throw on a proxy.
+        let length = js_sys::Reflect::get(value, &JsValue::from_str("length")).map_err(|_| unreadable(path))?;
         let mut items = Vec::new();
-        for (i, item) in js_sys::Array::from(value).iter().enumerate() {
+        for i in 0..array_length(&length) {
             let len = path.len();
             path.push('/');
             path.push_str(&i.to_string());
+            let item = js_sys::Reflect::get_u32(value, i).map_err(|_| unreadable(path))?;
             items.push(to_json(&item, path, parents)?);
             path.truncate(len);
         }
@@ -115,17 +132,15 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
         enter(value, parents)?;
         let object: &js_sys::Object = value.unchecked_ref();
         let mut map = serde_json::Map::new();
-        for key in js_sys::Object::keys(object).iter() {
+        for key in try_keys(object).map_err(|_| unreadable(path))?.iter() {
             let key = key.as_string().unwrap_or_default();
-            let item =
-                js_sys::Reflect::get(object, &JsValue::from_str(&key)).map_err(|_| format!("cannot read {key}"))?;
-            if item.is_undefined() {
-                continue;
-            }
             let len = path.len();
             path.push('/');
             path.push_str(&key.replace('~', "~0").replace('/', "~1"));
-            map.insert(key, to_json(&item, path, parents)?);
+            let item = js_sys::Reflect::get(object, &JsValue::from_str(&key)).map_err(|_| unreadable(path))?;
+            if !item.is_undefined() {
+                map.insert(key, to_json(&item, path, parents)?);
+            }
             path.truncate(len);
         }
         parents.pop();
@@ -161,6 +176,19 @@ fn non_finite(n: f64) -> String {
     } else {
         "-Infinity".to_owned()
     }
+}
+
+/// An array's `length` as an index bound: a proxy can report any value, so a
+/// non-number is 0, and `as` saturates (NaN and negatives are 0).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn array_length(length: &JsValue) -> u32 {
+    length.as_f64().map_or(0, |n| n as u32)
+}
+
+/// A JavaScript call threw while reading the value at `path` (a JSON
+/// Pointer; empty for the argument itself).
+fn unreadable(path: &str) -> String {
+    if path.is_empty() { "cannot read the input".to_owned() } else { format!("cannot read {path}") }
 }
 
 fn not_json(what: &str, path: &str) -> String {
