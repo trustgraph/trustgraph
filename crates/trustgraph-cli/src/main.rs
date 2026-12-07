@@ -22,6 +22,14 @@ use crate::commands::Outcome;
 use crate::io::Output;
 
 fn main() -> ExitCode {
+    // HTTPS uses rustls with ring, whichever ureq 3.x resolves: ureq is built
+    // without a crypto provider and takes this process default (#117).
+    // An `Err` only means a provider is already installed. rustls 0.23.48
+    // deprecates the ring provider (no post-quantum key exchange); ureq 3.5's
+    // own `rustls` feature used the same provider, so this keeps today's TLS.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let cli = Cli::parse();
     let mut out = Output::new(std::io::stdout().lock(), cli.pretty);
 

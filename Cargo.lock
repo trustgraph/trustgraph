@@ -1445,6 +1445,7 @@ dependencies = [
  "directories",
  "jiff",
  "predicates",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",

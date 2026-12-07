@@ -1,0 +1,38 @@
+//! HTTPS has a TLS crypto provider: ureq is built without one, and `trust`
+//! installs ring at start-up (#117).
+
+#![allow(clippy::unwrap_used)] // Panicking is how tests fail.
+
+use std::io::Write;
+use std::net::TcpListener;
+use std::thread;
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+
+#[test]
+fn https_fetches_reach_the_tls_handshake() {
+    // A plain TCP server that answers a TLS ClientHello with plain HTTP.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        }
+    });
+
+    // With no provider, ureq panics (exit 101) as soon as TCP connects; with
+    // one, the handshake fails and `trust` reports it as an ordinary error.
+    let home = tempfile::tempdir().unwrap();
+    let mut cmd = Command::cargo_bin("trust").unwrap();
+    cmd.env("TRUST_HOME", home.path()).env_remove("TRUST_KEY");
+    for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+        cmd.env_remove(var);
+    }
+    cmd.args(["follow", &format!("{origin}/index.json")])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(format!("fetching {origin}/index.json")))
+        .stderr(predicate::str::contains("panicked").not());
+}
