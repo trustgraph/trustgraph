@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use jiff::{Timestamp, Unit};
 use serde_json::{Value as Json, json};
+use trustgraph_core::did;
 use trustgraph_core::export::ijv::{CsvOptions, Negative};
 use trustgraph_core::render::{self, GraphFormat, RenderOptions};
 use trustgraph_core::{Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed};
@@ -276,11 +277,18 @@ fn lines<W: Write, T: serde::Serialize>(out: &mut Output<W>, values: &[T]) -> Re
     Ok(Outcome::Success)
 }
 
+/// All or nothing: every item is read and verified before the first one is
+/// written, so a bad item (named by its number) leaves the store unchanged.
 fn add<W: Write>(home: &Home, resolver: &Resolver, args: &InputArgs, out: &mut Output<W>) -> Result<Outcome> {
-    let mut store = home.open_store()?;
+    let mut records = Vec::new();
     for (n, json) in read_items(args)? {
         let record = record(resolver, json).with_context(|| format!("item {n}"))?;
-        let (id, credential_id) = (record.id, record.credential_id()?);
+        let credential_id = record.credential_id().with_context(|| format!("item {n}"))?;
+        records.push((record, credential_id));
+    }
+    let mut store = home.open_store()?;
+    for (record, credential_id) in records {
+        let id = record.id;
         let added = store.add(record)?;
         match credential_id {
             Some(credential_id) => {
@@ -308,15 +316,59 @@ fn record(resolver: &Resolver, json: Json) -> Result<Record> {
     }
 }
 
-/// With `--signed-only`, the stored records whose credential still
-/// verifies and still holds the stored atom. The store is a plain file, so a
-/// stored credential is checked again rather than trusted; each record that
-/// fails is skipped with a warning on stderr. Without `--signed-only`, every
-/// matching record.
+/// Checks stored credentials again. The store is a plain file, so a stored
+/// credential is verified again rather than trusted.
 ///
 /// Each `did:web` or `did:webvh` issuer is resolved at most once per run
 /// before its records are checked: a failure is remembered, so an
 /// unreachable issuer costs one lookup, not one per record.
+struct StoredCheck {
+    resolver: Resolver,
+    /// Issuer → why it does not resolve (`None`: it resolves).
+    issuers: HashMap<String, Option<String>>,
+}
+
+impl StoredCheck {
+    /// With `offline`, a `did:web` or `did:webvh` issuer verifies only from
+    /// the DID cache, and nothing is fetched.
+    fn new(home: &Home, offline: bool) -> Result<Self> {
+        Ok(Self { resolver: Resolver::new(home, offline)?, issuers: HashMap::new() })
+    }
+
+    /// Why `stored` is not a signed record whose credential verifies and
+    /// holds the stored atom, or `None` if it is one.
+    fn problem(&mut self, stored: &Record) -> Option<String> {
+        let Some(credential) = &stored.credential else { return Some("it is not signed".to_owned()) };
+        let issuer = credential::from_credential(credential).ok().map(|atom| atom.source);
+        if let Some(issuer) = issuer.filter(|i| !i.starts_with("did:key:")) {
+            let resolver = &self.resolver;
+            let failure = self
+                .issuers
+                .entry(issuer)
+                .or_insert_with_key(|issuer| resolver.resolve(issuer).err().map(|err| format!("{err:#}")));
+            if let Some(failure) = failure {
+                return Some(format!("its issuer does not resolve: {failure}"));
+            }
+        }
+        mismatch(stored, record(&self.resolver, credential.clone()))
+    }
+}
+
+/// Why `stored` does not hold what its credential, `verified`, holds, or
+/// `None` if it does.
+fn mismatch(stored: &Record, verified: Result<Record>) -> Option<String> {
+    match verified {
+        Ok(verified) if verified.credential.is_none() => Some("its credential is not signed".to_owned()),
+        Ok(verified) if verified.id == stored.id && verified.atom == stored.atom => None,
+        Ok(_) => Some("it does not match its credential".to_owned()),
+        Err(err) => Some(format!("its credential does not verify: {err:#}")),
+    }
+}
+
+/// With `--signed-only`, the stored records whose credential still
+/// verifies and still holds the stored atom (see [`StoredCheck`]); each
+/// record that fails is skipped with a warning on stderr. Without
+/// `--signed-only`, every matching record.
 fn checked<'a>(
     home: &Home,
     offline: bool,
@@ -326,39 +378,46 @@ fn checked<'a>(
     if !q.signed_only {
         return Ok(records.collect());
     }
-    let resolver = Resolver::new(home, offline)?;
-    // Issuer → why it does not resolve (`None`: it resolves).
-    let mut issuers: HashMap<String, Option<String>> = HashMap::new();
+    let mut check = StoredCheck::new(home, offline)?;
     Ok(records
         .filter(|stored| {
-            let Some(credential) = &stored.credential else { return false };
-            let issuer = credential::from_credential(credential).ok().map(|atom| atom.source);
-            if let Some(issuer) = issuer.filter(|i| !i.starts_with("did:key:")) {
-                let failure = issuers
-                    .entry(issuer)
-                    .or_insert_with_key(|issuer| resolver.resolve(issuer).err().map(|err| format!("{err:#}")));
-                if let Some(failure) = failure {
-                    eprintln!("warning: skipped stored atom {}: its issuer does not resolve: {failure}", stored.id);
-                    return false;
-                }
+            if !stored.is_signed() {
+                return false;
             }
-            match record(&resolver, credential.clone()) {
-                Ok(verified) if verified.credential.is_none() => {
-                    eprintln!("warning: skipped stored atom {}: its credential is not signed", stored.id);
-                    false
-                }
-                Ok(verified) if verified.id == stored.id && verified.atom == stored.atom => true,
-                Ok(_) => {
-                    eprintln!("warning: skipped stored atom {}: it does not match its credential", stored.id);
-                    false
-                }
-                Err(err) => {
-                    eprintln!("warning: skipped stored atom {}: its credential does not verify: {err:#}", stored.id);
+            match check.problem(stored) {
+                None => true,
+                Some(problem) => {
+                    eprintln!("warning: skipped stored atom {}: {problem}", stored.id);
                     false
                 }
             }
         })
         .collect())
+}
+
+/// [`Supersession::current`] for stored records that were not checked
+/// (no `--signed-only`): a record's `replaces` counts only when its
+/// credential verifies and holds the stored atom (see [`StoredCheck`]);
+/// otherwise it is ignored with a warning on stderr. Never fetches: a
+/// `did:web` or `did:webvh` issuer verifies only from the DID cache.
+fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
+    let mut check = StoredCheck::new(home, true)?;
+    let mut replacing = Vec::new();
+    for record in records.iter().filter(|r| r.is_signed() && r.atom.replaces.is_some()) {
+        match check.problem(record) {
+            None => replacing.push(&record.atom),
+            Some(problem) => eprintln!("warning: ignored the replaces of stored atom {}: {problem}", record.id),
+        }
+    }
+    let supersession = Supersession::new(replacing);
+    let mut current = Vec::with_capacity(records.len());
+    for &record in records {
+        match record.credential_id()? {
+            Some(id) if supersession.is_replaced(&record.atom, id) => {}
+            _ => current.push(record),
+        }
+    }
+    Ok(current)
 }
 
 fn query<W: Write>(home: &Home, offline: bool, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {
@@ -445,7 +504,9 @@ fn lens<W: Write>(home: &Home, offline: bool, args: LensArgs, out: &mut Output<W
     let store = home.open_store()?;
     let q = Query { signed_only: args.signed_only, ..Query::default() };
     let records = checked(home, offline, store.query(&q), &q)?;
-    let graph: TrustGraph = Supersession::current(&records)?.into_iter().map(|r| &r.atom).collect();
+    // Under --signed-only every record was just checked.
+    let current = if args.signed_only { Supersession::current(&records)? } else { current_unchecked(home, &records)? };
+    let graph: TrustGraph = current.into_iter().map(|r| &r.atom).collect();
     let mut entries = graph.lens(&agent, &options);
     if let Some(limit) = args.limit {
         entries.truncate(limit);
@@ -608,10 +669,23 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let did = signer.did();
     let store = home.open_store()?;
     let mine = Query { source: Some(did.clone()), ..Query::default() };
+    let owner = signer.owner();
     let (mut credentials, mut unsigned) = (Vec::new(), 0);
     for record in store.query(&mine) {
         match &record.credential {
-            Some(credential) => credentials.push(credential.clone()),
+            Some(credential) => {
+                // The store is a plain file: check each credential against
+                // this key's own DID document (no network) before shipping it.
+                let verified = owner
+                    .document_for(credential)
+                    .and_then(|document| did::verify_atom_with(credential, &document))
+                    .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
+                    .map_err(anyhow::Error::from);
+                if let Some(problem) = mismatch(record, verified) {
+                    bail!("stored atom {}: {problem}; no feed written", record.id);
+                }
+                credentials.push(credential.clone());
+            }
             None => unsigned += 1,
         }
     }
@@ -682,7 +756,7 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
     let before = following.feeds.len();
     following.feeds.retain(|f| f.feed != feed && Some(&f.feed) != resolved.as_ref());
     if following.feeds.len() == before {
-        bail!("not following {feed}; see `trust following`");
+        bail!("not following {}; see `trust following`", feeds::redact_userinfo(feed));
     }
     following.save(&path)?;
     out.json(&json!({ "feed": resolved.as_deref().unwrap_or(feed), "following": false }))?;
@@ -742,7 +816,7 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
-                eprintln!("error: {}: {err:#}", entry.feed);
+                eprintln!("error: {}: {err:#}", feeds::redact_userinfo(&entry.feed));
                 out.json(&json!({ "feed": entry.feed, "error": format!("{err:#}") }))?;
             }
         }

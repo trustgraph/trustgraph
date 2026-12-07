@@ -142,10 +142,10 @@ at a time, for scripts that want the pieces.
 | `trust verify [FILE]` | Verify credentials. Exits 1 if any are invalid. `did:web`/`did:webvh` issuers are fetched over HTTPS and cached (`--offline` to never fetch) |
 | `trust id [--credential] [FILE]` | Print atom IDs, or credential IDs (CIDv1, `bafkrei…`) |
 | `trust convert --to FORMAT [--from FORMAT] [FILE]` | Convert between formats, including [IETF reputons](#reputons) and [others](#other-formats) |
-| `trust add [FILE]` | Add atoms or signed credentials to the local store |
+| `trust add [FILE]` | Add atoms or signed credentials to the local store. All or nothing: every item is verified first, and on any failure nothing is stored, the error names the item, and it exits 1 |
 | `trust query [--source] [--target] [--topic] [--signed-only] [--format]` | Search the local store. `--signed-only` verifies each stored credential again and skips, with a warning, any that fails |
-| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`) |
-| `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed |
+| `trust lens [AGENT] [--topic] [--signed-only] [--depth] [--decay] [--min-value] [--max-value] [--explain] [--format] [--rollup]` | View the graph through an agent's lens (`--signed-only` as for `query`). A stored `replaces` counts only when its credential verifies (a `did:web` or `did:webvh` issuer from the DID cache only; nothing is fetched); otherwise it is ignored with a warning |
+| `trust publish [--out DIR] [--well-known] [--as KEY]` | Write your signed atoms as a static feed. Each stored credential is verified first; if one fails, nothing is written |
 | `trust follow URL\|DOMAIN\|PATH` | Follow a feed: fetch it, verify every atom, store them |
 | `trust pull [FEED]` | Fetch what's new from the feeds you follow (or one feed) |
 | `trust following [--format]` / `trust unfollow FEED` | List or stop following feeds |
@@ -158,7 +158,10 @@ at a time, for scripts that want the pieces.
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
 or concatenated JSON (or `vc+jwt` tokens, one per line). Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
-`$TRUST_HOME`. `$TRUST_KEY` selects the key.
+`$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
+write to the store at once: each holds `atoms.ndjson.lock` while it appends,
+so an atom is stored once. If a crashed run leaves that file behind, `trust
+add` says so after 10 seconds; delete it when no other `trust` is running.
 
 **Output formats.** Output is JSON (one object per line) unless you ask for
 something else, whether or not it goes to a terminal, so pipes and scripts
@@ -172,8 +175,9 @@ labelled with its rating (and the topic). Distrust is drawn dashed.
 `--source`, the lens `AGENT`, query filters), `@NAME` means the contact
 `NAME`, and is an error if there is no such contact. A bare `NAME` is also
 replaced when a contact by that name exists, and is used as is otherwise.
-Contact names may only contain letters, digits, `-` and `_`, so DIDs, URLs
-and anything else with a `:` or `/` are never replaced. Contacts are kept in
+Contact names (like key names) may only contain letters, digits, `-` and
+`_`, and may not start with `-`, so DIDs, URLs and anything else with a `:`
+or `/` are never replaced, and no name reads as a flag. Contacts are kept in
 `contacts.json` in the `trust` home; atoms always hold the full identifier.
 Contacts name people, not feeds: `trust follow` and `trust pull` take a
 feed's URL, domain or path, never `@NAME`. `trust following --format table`
