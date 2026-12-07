@@ -211,12 +211,15 @@ CI fails if the wasm grows past 1 MiB.
 
 ## Node versions
 
-- **Development and CI** use the latest Node LTS: `.nvmrc` says `lts/*`
-  (Node 24 today), so CI moves to the next LTS automatically when it is
-  promoted. The root `package.json` asks for Node 24 or newer.
-- **The published packages** support Node 22 and newer, the oldest release
-  line still maintained, so they work in every Convex Node runtime still
-  receiving updates. CI runs the smoke test on Node 22 to keep that promise.
+The policy is in `docs/DEVELOPMENT.md`, "Node versions". In short:
+
+- **The floor is Node 22**, the oldest release line still maintained, so the
+  packages work in every Convex Node runtime still receiving updates. The
+  `engines` fields of the root and both packages say `>= 22`, and
+  `.tool-versions` pins 22 for mise.
+- **CI** runs the suites on the latest LTS (`.nvmrc` says `lts/*`, so CI
+  moves to the next LTS when it is promoted) and the smoke tests on the
+  floor, on every OS the native addon is tested on.
 
 ## Building
 
