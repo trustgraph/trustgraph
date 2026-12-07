@@ -21,7 +21,7 @@
   "exports": {
     ".": {
       "node": {
-        "types": "./trustgraph.d.ts",
+        "types": "./trustgraph.d.cts",
         "default": "./node/trustgraph_wasm.cjs"
       },
       "types": "./trustgraph-wasm.d.ts",
@@ -33,6 +33,7 @@
     "web/",
     "node/",
     "trustgraph.d.ts",
+    "trustgraph.d.cts",
     "trustgraph-wasm.d.ts"
   ],
   "sideEffects": false,

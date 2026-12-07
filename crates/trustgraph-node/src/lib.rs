@@ -5,8 +5,9 @@
 //! Node actions, via `externalPackages`). Inside Convex queries and
 //! mutations, use the WebAssembly package instead.
 //!
-//! Every function throws a JavaScript `Error` with the core's message on
-//! invalid input; the API is documented in `bindings/trustgraph.d.ts`.
+//! Every function throws a JavaScript `Error` with the core's message and a
+//! stable `code` (`trustgraph_core::Error::code`) on invalid input; the API
+//! is documented in `bindings/trustgraph.d.ts`.
 
 // napi-rs passes JavaScript values in as owned Rust values, and errors become
 // thrown JS exceptions (documented above), so these pedantic lints don't apply.
@@ -24,18 +25,52 @@ use serde_json::Value;
 use trustgraph_core::api::{self, LensRequest, WebvhOptions};
 use trustgraph_core::export::ijv::CsvOptions;
 
-type Result<T> = napi::Result<T>;
+/// A result whose error's `code` is a string: the core's
+/// [`trustgraph_core::Error::code`], one of the `api::*_CODE` constants, or a
+/// napi status name.
+type Result<T> = napi::Result<T, String>;
+
+/// An error with `code`: the same code and message the WebAssembly package
+/// throws for the same input.
+fn coded(code: &str, message: String) -> napi::Error<String> {
+    napi::Error::new(code.to_owned(), message)
+}
+
+/// A napi failure, keeping its status name as the code.
+fn status(e: napi::Error) -> napi::Error<String> {
+    coded(e.status.as_ref(), e.reason.clone())
+}
 
 fn core<T>(result: trustgraph_core::Result<T>) -> Result<T> {
-    result.map_err(|e| napi::Error::from_reason(e.to_string()))
+    result.map_err(|e| coded(e.code(), e.to_string()))
 }
 
 fn json<T: serde::Serialize>(value: &T) -> Result<Value> {
-    serde_json::to_value(value).map_err(|e| napi::Error::from_reason(e.to_string()))
+    core(serde_json::to_value(value).map_err(trustgraph_core::Error::from))
 }
 
-fn reason(message: String) -> napi::Error {
-    napi::Error::from_reason(message)
+/// A string argument, checked against [`api::MAX_STRING_BYTES`] with the
+/// WebAssembly package's message. napi-rs has already copied it in.
+fn text(value: &str, function: &str, arg: &str) -> Result<()> {
+    if value.len() > api::MAX_STRING_BYTES {
+        return Err(coded(api::INPUT_TOO_LARGE_CODE, format!("{function}: {arg}: {}", api::STRING_TOO_LONG)));
+    }
+    Ok(())
+}
+
+/// An input error from [`to_json`]: its code and message.
+type InputError = (&'static str, String);
+
+fn invalid(message: String) -> InputError {
+    (api::INVALID_INPUT_CODE, message)
+}
+
+/// A string longer than [`api::MAX_STRING_BYTES`], at `path` in a JSON
+/// argument.
+fn string_too_long(path: &str) -> InputError {
+    let message =
+        if path.is_empty() { api::STRING_TOO_LONG.to_owned() } else { format!("{} at {path}", api::STRING_TOO_LONG) };
+    (api::INPUT_TOO_LARGE_CODE, message)
 }
 
 /// Reads a JavaScript argument as JSON, then as `T`.
@@ -45,12 +80,16 @@ fn reason(message: String) -> napi::Error {
 /// `JSON.stringify` does; `undefined` anywhere else (a missing argument, an
 /// array element), `NaN`, `Infinity`, functions and symbols throw.
 fn from_js<T: DeserializeOwned>(value: Unknown<'_>, what: &str) -> Result<T> {
-    if value.get_type()? == ValueType::Undefined {
-        return Err(reason(format!("{what} is required")));
+    if value.get_type().map_err(status)? == ValueType::Undefined {
+        return Err(coded(api::INVALID_INPUT_CODE, format!("{what} is required")));
     }
-    let js = Reader::new(Env::from_raw(value.value().env))?;
-    let json = to_json(&js, value, &mut String::new(), &mut Vec::new()).map_err(|e| reason(format!("{what}: {e}")))?;
-    serde_json::from_value(json).map_err(|e| reason(format!("{what}: {e}")))
+    let js = Reader::new(Env::from_raw(value.value().env)).map_err(status)?;
+    let json = to_json(&js, value, &mut String::new(), &mut Vec::new())
+        .map_err(|(code, message)| coded(code, format!("{what}: {message}")))?;
+    serde_json::from_value(json).map_err(|e| {
+        let message = format!("{what}: {e}");
+        coded(trustgraph_core::Error::from(e).code(), message)
+    })
 }
 
 /// [`from_js`] for an optional argument: `undefined` or `null` is `None`.
@@ -61,15 +100,15 @@ fn optional<T: DeserializeOwned>(value: Option<Unknown<'_>>, what: &str) -> Resu
 /// Enters an array or object: fails if it contains itself or nests deeper
 /// than [`api::MAX_INPUT_DEPTH`], before the recursion can overflow V8's
 /// stack and abort the process.
-fn enter<'env>(value: Unknown<'env>, parents: &mut Vec<Unknown<'env>>) -> std::result::Result<(), String> {
+fn enter<'env>(value: Unknown<'env>, parents: &mut Vec<Unknown<'env>>) -> std::result::Result<(), InputError> {
     let env = Env::from_raw(value.value().env);
     for parent in parents.iter() {
-        if env.strict_equals(*parent, value).map_err(|e| e.reason.clone())? {
-            return Err(api::CYCLIC_INPUT.to_owned());
+        if env.strict_equals(*parent, value).map_err(|e| invalid(e.reason.clone()))? {
+            return Err(invalid(api::CYCLIC_INPUT.to_owned()));
         }
     }
     if parents.len() == api::MAX_INPUT_DEPTH {
-        return Err(api::INPUT_TOO_DEEP.to_owned());
+        return Err(invalid(api::INPUT_TOO_DEEP.to_owned()));
     }
     parents.push(value);
     Ok(())
@@ -94,15 +133,30 @@ struct Reader<'env> {
     is_prototype_of: Unknown<'env>,
     /// `Date.prototype`, `Map.prototype` and `Set.prototype`.
     prototypes: Vec<(Unknown<'env>, &'static str)>,
+    /// `Object.prototype`.
+    object_prototype: Unknown<'env>,
+    /// `Reflect.apply` again, for the brand checks, whose result is unused.
+    apply_brand: Function<'env, FnArgs<(Unknown<'env>, Unknown<'env>, Vec<Unknown<'env>>)>, Unknown<'env>>,
+    /// Brand checks for a `Date`, `Map` or `Set` from another realm (#174):
+    /// `Date.prototype.getTime`, `Map.prototype.has` and `Set.prototype.has`
+    /// each throw unless their `this` has the internal slot, and read no
+    /// property and call no proxy trap.
+    brands: Vec<(Unknown<'env>, &'static str)>,
 }
 
 impl<'env> Reader<'env> {
-    fn new(env: Env) -> Result<Self> {
+    fn new(env: Env) -> napi::Result<Self> {
         let global = env.get_global()?;
         let reflect = global.get_named_property::<Object<'env>>("Reflect")?;
         let object = global.get_named_property_unchecked::<Object<'env>>("Object")?;
-        let prototype = |constructor: &str| -> Result<Unknown<'env>> {
+        let prototype = |constructor: &str| -> napi::Result<Unknown<'env>> {
             global.get_named_property_unchecked::<Object<'env>>(constructor)?.get_named_property("prototype")
+        };
+        let method = |constructor: &str, name: &str| -> napi::Result<Unknown<'env>> {
+            global
+                .get_named_property_unchecked::<Object<'env>>(constructor)?
+                .get_named_property::<Object<'env>>("prototype")?
+                .get_named_property(name)
         };
         Ok(Self {
             is_array: global.get_named_property_unchecked::<Object<'env>>("Array")?.get_named_property("isArray")?,
@@ -118,15 +172,34 @@ impl<'env> Reader<'env> {
                 (prototype("Map")?, "a Map"),
                 (prototype("Set")?, "a Set"),
             ],
+            object_prototype: prototype("Object")?,
+            apply_brand: reflect.get_named_property("apply")?,
+            brands: vec![
+                (method("Date", "getTime")?, "a Date"),
+                (method("Map", "has")?, "a Map"),
+                (method("Set", "has")?, "a Set"),
+            ],
         })
     }
 
     /// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125):
     /// `<constructor>.prototype.isPrototypeOf(value)`, as the WebAssembly
-    /// package checks it.
-    fn not_json_object(&self, value: Unknown<'env>) -> Result<Option<&'static str>> {
+    /// package checks it, finds one from this realm (a subclass, a proxy of
+    /// one). A value that does not inherit this realm's `Object.prototype`
+    /// (one from another realm, as `vm.runInNewContext` makes, #174) gets a
+    /// brand check too. Plain objects from this realm, the common case, never
+    /// reach the brand checks, which throw on every non-match.
+    fn not_json_object(&self, value: Unknown<'env>) -> napi::Result<Option<&'static str>> {
         for &(prototype, what) in &self.prototypes {
             if self.apply.call(FnArgs::from((self.is_prototype_of, prototype, vec![value])))? {
+                return Ok(Some(what));
+            }
+        }
+        if self.apply.call(FnArgs::from((self.is_prototype_of, self.object_prototype, vec![value])))? {
+            return Ok(None);
+        }
+        for &(brand, what) in &self.brands {
+            if self.apply_brand.call(FnArgs::from((brand, value, vec![]))).is_ok() {
                 return Ok(Some(what));
             }
         }
@@ -142,8 +215,8 @@ fn to_json<'env>(
     value: Unknown<'env>,
     path: &mut String,
     parents: &mut Vec<Unknown<'env>>,
-) -> std::result::Result<Value, String> {
-    let napi = |e: napi::Error| e.reason.clone();
+) -> std::result::Result<Value, InputError> {
+    let napi = |e: napi::Error| invalid(e.reason.clone());
     Ok(match value.get_type().map_err(napi)? {
         ValueType::Null => Value::Null,
         ValueType::Boolean => Value::Bool(bool::from_unknown(value).map_err(napi)?),
@@ -151,7 +224,13 @@ fn to_json<'env>(
             let n = f64::from_unknown(value).map_err(napi)?;
             number(n).ok_or_else(|| not_json(&non_finite(n), path))?
         }
-        ValueType::String => Value::String(String::from_unknown(value).map_err(napi)?),
+        ValueType::String => {
+            let s = String::from_unknown(value).map_err(napi)?;
+            if s.len() > api::MAX_STRING_BYTES {
+                return Err(string_too_long(path));
+            }
+            Value::String(s)
+        }
         ValueType::BigInt => bigint(&BigInt::from_unknown(value).map_err(napi)?)
             .ok_or_else(|| not_json("a BigInt outside i64::MIN..u64::MAX", path))?,
         ValueType::Undefined => return Err(not_json("undefined", path)),
@@ -163,7 +242,7 @@ fn to_json<'env>(
             let length = js.get.call(FnArgs::from((value, "length".to_owned()))).map_err(|_| unreadable(path))?;
             let length = array_length(length).map_err(napi)?;
             if length > api::MAX_INPUT_LENGTH {
-                return Err(api::INPUT_TOO_LONG.to_owned());
+                return Err((api::INPUT_TOO_LARGE_CODE, api::INPUT_TOO_LONG.to_owned()));
             }
             let mut items = Vec::new();
             for i in 0..length {
@@ -217,14 +296,14 @@ fn number(n: f64) -> Option<Value> {
 /// non-number is 0, and `as` saturates (NaN and negatives are 0). The same
 /// rule as the WebAssembly package's.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn array_length(length: Unknown<'_>) -> Result<u32> {
+fn array_length(length: Unknown<'_>) -> napi::Result<u32> {
     Ok(if length.get_type()? == ValueType::Number { f64::from_unknown(length)? as u32 } else { 0 })
 }
 
 /// A JavaScript call threw while reading the value at `path` (a JSON
 /// Pointer; empty for the argument itself).
-fn unreadable(path: &str) -> String {
-    if path.is_empty() { "cannot read the input".to_owned() } else { format!("cannot read {path}") }
+fn unreadable(path: &str) -> InputError {
+    invalid(if path.is_empty() { "cannot read the input".to_owned() } else { format!("cannot read {path}") })
 }
 
 /// A `BigInt` as a JSON integer, when it fits `i64` or `u64` (as the
@@ -248,8 +327,12 @@ fn non_finite(n: f64) -> String {
     }
 }
 
-fn not_json(what: &str, path: &str) -> String {
-    if path.is_empty() { format!("{what} is not valid JSON") } else { format!("{what} at {path} is not valid JSON") }
+fn not_json(what: &str, path: &str) -> InputError {
+    invalid(if path.is_empty() {
+        format!("{what} is not valid JSON")
+    } else {
+        format!("{what} at {path} is not valid JSON")
+    })
 }
 
 fn request(options: Option<Unknown<'_>>) -> Result<LensRequest> {
@@ -299,6 +382,7 @@ pub fn credential_id(credential: Unknown<'_>) -> Result<String> {
 /// Converts an ID in any accepted form (`bafkrei…`, `Qm…`, `ipfs://…`) to `bafkrei…`.
 #[napi]
 pub fn normalize_id(id: String) -> Result<String> {
+    text(&id, "normalizeId", "id")?;
     core(api::normalize_id(&id))
 }
 
@@ -319,6 +403,8 @@ pub fn to_credential(atom: Unknown<'_>) -> Result<Value> {
 /// Signs an atom at time `created` (RFC 3339).
 #[napi]
 pub fn sign_atom(atom: Unknown<'_>, secret_key_multibase: String, created: String) -> Result<Value> {
+    text(&secret_key_multibase, "signAtom", "secretKeyMultibase")?;
+    text(&created, "signAtom", "created")?;
     let atom: Value = from_js(atom, "atom")?;
     core(api::sign_atom(atom, &secret_key_multibase, &created))
 }
@@ -334,6 +420,8 @@ pub fn verify(credential: Unknown<'_>) -> Result<Value> {
 /// owner, stamped `updated` (RFC 3339).
 #[napi]
 pub fn build_feed(credentials: Unknown<'_>, secret_key_multibase: String, updated: String) -> Result<Value> {
+    text(&secret_key_multibase, "buildFeed", "secretKeyMultibase")?;
+    text(&updated, "buildFeed", "updated")?;
     let credentials: Vec<Value> = from_js(credentials, "credentials")?;
     json(&core(api::build_feed(&credentials, &secret_key_multibase, &updated))?)
 }
@@ -341,6 +429,7 @@ pub fn build_feed(credentials: Unknown<'_>, secret_key_multibase: String, update
 /// Verifies a feed owned by a did:key: `{valid, owner?, updated?, ids?, atoms?, error?}`.
 #[napi]
 pub fn verify_feed(index: Unknown<'_>, atoms: String) -> Result<Value> {
+    text(&atoms, "verifyFeed", "atoms")?;
     let index: Value = from_js(index, "index")?;
     json(&api::verify_feed(&index, &atoms))
 }
@@ -349,6 +438,7 @@ pub fn verify_feed(index: Unknown<'_>, atoms: String) -> Result<Value> {
 /// `{didLog, didWitness?}` for a did:webvh owner).
 #[napi]
 pub fn verify_feed_with(index: Unknown<'_>, atoms: String, resolved: Unknown<'_>) -> Result<Value> {
+    text(&atoms, "verifyFeedWith", "atoms")?;
     let index: Value = from_js(index, "index")?;
     let resolved: Value = from_js(resolved, "resolved")?;
     json(&api::verify_feed_with(&index, &atoms, &resolved))
@@ -357,6 +447,7 @@ pub fn verify_feed_with(index: Unknown<'_>, atoms: String, resolved: Unknown<'_>
 /// The Agent Lens for `root` over `items`, best first.
 #[napi]
 pub fn lens(items: Unknown<'_>, root: String, options: Option<Unknown<'_>>) -> Result<Value> {
+    text(&root, "lens", "root")?;
     let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::lens(items, &root, &request(options)?))?)
 }
@@ -364,6 +455,8 @@ pub fn lens(items: Unknown<'_>, root: String, options: Option<Unknown<'_>>) -> R
 /// Rollup atoms (unsigned) for `root`'s lens, timestamped `at` (RFC 3339).
 #[napi]
 pub fn rollup(items: Unknown<'_>, root: String, options: Option<Unknown<'_>>, at: String) -> Result<Value> {
+    text(&root, "rollup", "root")?;
+    text(&at, "rollup", "at")?;
     let items: Vec<Value> = from_js(items, "items")?;
     json(&core(api::rollup(items, &root, &request(options)?, &at))?)
 }
@@ -371,18 +464,22 @@ pub fn rollup(items: Unknown<'_>, root: String, options: Option<Unknown<'_>>, at
 /// Where a `did:web` document or `did:webvh` log is published.
 #[napi]
 pub fn did_document_url(did: String) -> Result<String> {
+    text(&did, "didDocumentUrl", "did")?;
     core(api::did_document_url(&did))
 }
 
 /// The DID document of a `did:key`.
 #[napi]
 pub fn resolve_did_key(did: String) -> Result<Value> {
+    text(&did, "resolveDidKey", "did")?;
     core(api::resolve_did_key(&did))
 }
 
 /// Verifies a `did:webvh` log and resolves the DID.
 #[napi]
 pub fn resolve_did_webvh(did: String, did_log: String, options: Option<Unknown<'_>>) -> Result<Value> {
+    text(&did, "resolveDidWebvh", "did")?;
+    text(&did_log, "resolveDidWebvh", "didLog")?;
     let options = optional::<WebvhOptions>(options, "options")?.unwrap_or_default();
     json(&core(api::resolve_did_webvh(&did, &did_log, &options))?)
 }
@@ -419,6 +516,8 @@ pub fn render_lens(
     options: Option<Unknown<'_>>,
     labels: Option<Unknown<'_>>,
 ) -> Result<String> {
+    text(&root, "renderLens", "root")?;
+    text(&format, "renderLens", "format")?;
     let items: Vec<Value> = from_js(items, "items")?;
     let labels = optional::<BTreeMap<String, String>>(labels, "labels")?.unwrap_or_default();
     core(api::render_lens(items, &root, &format, &request(options)?, labels))
@@ -427,6 +526,8 @@ pub fn render_lens(
 /// Signs an atom as an `application/vc+jwt` (VC-JOSE-COSE, `alg: Ed25519`).
 #[napi]
 pub fn sign_vc_jwt(atom: Unknown<'_>, secret_key_multibase: String, created: String) -> Result<String> {
+    text(&secret_key_multibase, "signVcJwt", "secretKeyMultibase")?;
+    text(&created, "signVcJwt", "created")?;
     let atom: Value = from_js(atom, "atom")?;
     core(api::sign_vc_jwt(atom, &secret_key_multibase, &created))
 }
@@ -434,12 +535,14 @@ pub fn sign_vc_jwt(atom: Unknown<'_>, secret_key_multibase: String, created: Str
 /// Verifies an `application/vc+jwt`: `{valid, id?, credentialId?, issuer?, atom?, error?}`.
 #[napi]
 pub fn verify_vc_jwt(jwt: String) -> Result<Value> {
+    text(&jwt, "verifyVcJwt", "jwt")?;
     json(&api::verify_vc_jwt(&jwt))
 }
 
 /// Verifies an `application/vc+jwt` against its issuer's resolved DID (as for `verifyWith`).
 #[napi]
 pub fn verify_vc_jwt_with(jwt: String, resolved: Unknown<'_>) -> Result<Value> {
+    text(&jwt, "verifyVcJwtWith", "jwt")?;
     let resolved: Value = from_js(resolved, "resolved")?;
     json(&api::verify_vc_jwt_with(&jwt, &resolved))
 }

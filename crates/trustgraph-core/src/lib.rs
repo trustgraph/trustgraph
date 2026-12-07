@@ -10,6 +10,7 @@
 //!   the `eddsa-jcs-2022` cryptosuite, in the strict v1 profile.
 //! - [`jose`]: the same credentials secured as `application/vc+jwt`
 //!   (VC-JOSE-COSE), an alternative to the Data Integrity proof.
+//! - [`json`]: strict JSON parsing, where a duplicate object key is an error.
 //! - [`ContentId`]: atom and credential IDs, CIDv1 (`bafkrei…`).
 //! - [`context`]: the bundled Trust Graph v1 JSON-LD context.
 //! - [`did`]: DID documents, `did:web` and `did:webvh` (verifiable history,
@@ -57,6 +58,7 @@ pub mod feed;
 pub mod graph;
 pub mod id;
 pub mod jose;
+pub mod json;
 pub mod keys;
 #[cfg(feature = "random")]
 pub mod random;

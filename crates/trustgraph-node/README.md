@@ -9,6 +9,18 @@ Use it for heavy work in Node, including Convex Node actions via
 pnpm install && pnpm run build:node && pnpm run test:node   # from the repo root
 ```
 
+## Errors
+
+Every error has a stable `code` (`ErrorCode` in the
+[types](https://github.com/trustgraph/trustgraph/blob/main/bindings/trustgraph.d.ts)),
+the same as the WebAssembly package throws for the same input, with the same
+message: `StringExpected`, `InvalidArg`, `InvalidInput`, `InputTooLarge`,
+`Json`, `InvalidValue`, `InvalidAtom`, `InvalidId`, `InvalidKey`,
+`InvalidCredential`, `InvalidDid`, `InvalidFeed`, `InvalidReputon`,
+`Verification` and `Random`. Branch on `e.code`, not the message. A string
+over 16 MiB (16,777,216 UTF-8 bytes) or an array over 10,000,000 items throws
+`InputTooLarge`.
+
 ## Install a local build
 
 To try a local build in another project, pack it with the binary for this

@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const path = resolve(process.argv[2]);
 let tg;
@@ -54,7 +55,7 @@ assert.deepEqual(view.map((e) => e.target), [bob.did, "https://sushi.example"]);
 assert.equal(view[1].score, 0.8);
 assert.equal(view[1].confidence, 0.5);
 assert.deepEqual(tg.lens(items, alice.did), tg.lens(items, alice.did, null));
-assert.throws(() => tg.lens(items, alice.did, { decay: 2 }), /decay/);
+assert.throws(() => tg.lens(items, alice.did, { decay: 2 }), /^Error: invalid input: decay must be 0\.\.=1, got 2$/);
 
 assert.deepEqual(tg.lens(items, alice.did, { minValue: 0.9 }).map((e) => e.target), [bob.did]);
 assert.deepEqual(tg.lens(items, alice.did, { maxValue: 0.9 }).map((e) => e.target), ["https://sushi.example"]);
@@ -90,7 +91,7 @@ const sushi = response.reputons.find((r) => r.rated === "https://sushi.example")
 assert.deepEqual([sushi.rater, sushi.assertion, sushi.rating, sushi.confidence, sushi["sample-size"]], [alice.did, "sushi", 0.9, 0.5, 1]);
 assert.deepEqual(tg.fromReputons(response), rollups);
 assert.deepEqual(tg.fromReputons(tg.toReputons(items)), items.map((c) => tg.parseAtom(c)));
-assert.throws(() => tg.toReputons([{ source: "urn:a", target: "urn:b" }]), /no value/);
+assert.throws(() => tg.toReputons([{ source: "urn:a", target: "urn:b" }]), /^Error: invalid reputon: item 1: invalid reputon: a reputon needs a rating; the atom has no value$/);
 assert.throws(() => tg.fromReputons({ application: "x" }), /reputons/);
 
 const feed = tg.buildFeed([items[0]], alice.secretKeyMultibase, now);
@@ -148,11 +149,11 @@ assert.equal(tg.toIjvCsv(items, { topic: "pizza", negative: "keep" }), "i,j,v\n"
 assert.deepEqual(tg.toAtprotoLabels(items).map((l) => l.val), ["trusted-sushi", "trusted-sushi"]);
 assert.equal(tg.toNostrLabels(items)[1].kind, 1985);
 assert.equal(tg.toSchemaOrg(items)["@graph"][1].reviewRating.ratingValue, 0.8);
-assert.throws(() => tg.toSchemaOrg([{ source: "urn:x:a", target: "urn:x:b" }]), /no value/);
+assert.throws(() => tg.toSchemaOrg([{ source: "urn:x:a", target: "urn:x:b" }]), /^Error: invalid input: item 1: the atom has no value, which a schema\.org Rating \(ratingValue\) needs$/);
 
 assert.equal(tg.canonicalAtom({ target: "urn:b", source: "urn:a" }), '{"source":"urn:a","target":"urn:b"}');
 assert.equal(tg.toCredential({ source: "urn:a", target: "urn:b" }).type[1], "TrustAtomCredential");
-assert.throws(() => tg.parseAtom({ source: "urn:a" }), /target/);
+assert.throws(() => tg.parseAtom({ source: "urn:a" }), /^Error: missing field `target`$/);
 assert.throws(() => tg.parseAtom({ source: "alice", target: "urn:b" }), /absolute URI/);
 
 // DIDs: hosts fetch did:web / did:webvh documents themselves and pass them in.
@@ -175,7 +176,7 @@ assert.equal(resolution.didDocument.id, webvhDid);
 assert.equal(resolution.didDocumentMetadata.versionNumber, 1);
 assert.deepEqual(tg.resolveDidWebvh(webvhDid, webvhLog, null), resolution);
 assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog, { version: 1 }), /options: unknown field `version`/);
-assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog.replace("Multikey", "MultiKey")), /entry hash/);
+assert.throws(() => tg.resolveDidWebvh(webvhDid, webvhLog.replace("Multikey", "MultiKey")), new RegExp(`^Error: invalid DID: ${webvhDid}: log entry 1: the entry hash does not match \\(the log was altered or entries are missing\\)$`));
 assert.match(tg.verifyWith(items[0], { didLog: webvhLog }).error, /webvh/);
 // vc+jwt verifies against a resolved DID the same way.
 assert.deepEqual(tg.verifyVcJwtWith(jwt, aliceDoc), jwtCheck);
@@ -245,6 +246,15 @@ class MyMap extends Map {}
 assert.throws(() => tg.atomId({ ...plainAtom, extra: new MyMap() }), /atom: a Map at \/extra is not valid JSON/);
 assert.throws(() => tg.atomId({ ...plainAtom, extra: new Proxy({}, { getPrototypeOf: thrower }) }), /^Error: atom: cannot read \/extra$/);
 assert.equal(tg.atomId(plainAtom), tg.atomId({ ...plainAtom }), "usable after a throwing getPrototypeOf");
+// A Date, Map or Set from another realm (vm.runInNewContext) throws the same
+// error as one from this realm (#174); a plain object from another realm, or
+// one with a null prototype, still reads as an object.
+for (const [name, source] of [["Date", "new Date(0)"], ["Map", "new Map([['x', 1]])"], ["Set", "new Set([1])"]]) {
+  assert.throws(() => tg.atomId({ ...plainAtom, content: runInNewContext(source) }), new RegExp(`^Error: atom: a ${name} at /content is not valid JSON$`));
+  assert.throws(() => tg.lens([], alice.did, runInNewContext(source)), new RegExp(`^Error: options: a ${name} is not valid JSON$`));
+}
+assert.equal(tg.credentialId({ ...items[0], x: runInNewContext("({ k: [1] })") }), tg.credentialId({ ...items[0], x: { k: [1] } }));
+assert.equal(tg.credentialId({ ...items[0], x: Object.assign(Object.create(null), { k: 1 }) }), tg.credentialId({ ...items[0], x: { k: 1 } }));
 // A misspelt option throws, never is ignored (#76).
 assert.throws(() => tg.lens(items, alice.did, { signedonly: true }), /options: unknown field `signedonly`/);
 assert.throws(() => tg.rollup(items, alice.did, { Depth: 2 }, now), /options: unknown field `Depth`/);
@@ -319,6 +329,63 @@ for (const length of [2 ** 32 - 1, 10_000_001]) {
 assert.equal(elementReads, 0);
 assert.equal(tg.toIjvCsv(longArray(2)), "i,j,v\nurn:a,urn:b,0.5\n");
 assert.equal(elementReads, 2);
+// The cap is inclusive: an array of exactly 10,000,000 items passes the
+// length check and its elements are read (#199). The first read throws, so
+// the case runs in bounded time.
+const atCap = new Proxy([], {
+  get(target, key) {
+    if (key === "length") return 10_000_000;
+    if (typeof key === "string" && /^\d+$/.test(key)) throw new Error("element read");
+    return Reflect.get(target, key);
+  },
+});
+assert.throws(() => tg.toIjvCsv(atCap), /^Error: items: cannot read \/0$/);
+assert.throws(() => tg.atomId({ ...plainAtom, extra: { k: atCap } }), /^Error: atom: cannot read \/extra\/k\/0$/);
+
+// Every error carries a stable `code` (#92): the core error's kind, or the
+// input check's, the same in both builds and with the same message. One input
+// per code the API throws; `InvalidValue`, `Verification` and `Random` are
+// documented but not thrown here (a bad `value` fails as `Json` while the
+// atom is read; buildFeed reports a bad signature as `InvalidFeed`).
+for (const [code, call, message] of [
+  ["InvalidAtom", () => tg.atomId({ ...plainAtom, source: "not a uri" }), /^invalid trust atom: source must not contain whitespace/],
+  ["InvalidId", () => tg.normalizeId("nope"), /^invalid content ID: `nope` is not a CIDv1/],
+  ["InvalidKey", () => tg.resolveDidKey("did:example:x"), /^invalid key: `did:example:x` is not a did:key$/],
+  ["InvalidCredential", () => tg.parseAtom({ "@context": [], foo: 1 }), /^invalid credential: `foo` is not allowed/],
+  ["InvalidDid", () => tg.didDocumentUrl("did:web:"), /^invalid DID: `did:web:`: /],
+  ["InvalidFeed", () => tg.buildFeed([{}], alice.secretKeyMultibase, now), /^invalid feed: atom 1: invalid credential: not signed$/],
+  ["InvalidReputon", () => tg.fromReputons({ application: "x", reputons: [{}] }), /^invalid reputon: missing field `rater`$/],
+  ["InvalidInput", () => tg.lens(items, alice.did, { depth: 0 }), /^invalid input: depth must be 1..=10, got 0$/],
+  ["InvalidInput", () => tg.signAtom(nanAtom, alice.secretKeyMultibase, now), /^atom: NaN at \/value is not valid JSON$/],
+  ["InvalidInput", () => tg.verify(), /^credential is required$/],
+  ["InvalidInput", () => tg.verify(cyclic), /^credential: cyclic input$/],
+  ["Json", () => tg.atomId({ target: bob.did }), /^missing field `source`$/],
+  ["Json", () => tg.atomId({ ...plainAtom, value: "2" }), /^invalid trust value `2`: /],
+  ["Json", () => tg.lens(items, alice.did, { bogus: 1 }), /^options: unknown field `bogus`/],
+  ["InputTooLarge", () => tg.toIjvCsv(longArray(10_000_001)), /^items: input array longer than 10000000 items$/],
+]) {
+  assert.throws(call, { name: "Error", code, message }, code);
+}
+
+// Strings over 16 MiB (UTF-8 bytes) throw `InputTooLarge`, as an argument and
+// anywhere in a JSON argument (#77). The cap is inclusive.
+const overCap = "x".repeat(16_777_217);
+const stringAtCap = overCap.slice(1);
+assert.throws(() => tg.signAtom({ ...plainAtom, content: overCap }, alice.secretKeyMultibase, now), {
+  name: "Error",
+  code: "InputTooLarge",
+  message: "atom: string longer than 16777216 bytes at /content",
+});
+assert.throws(() => tg.verifyVcJwt(overCap), { code: "InputTooLarge", message: "verifyVcJwt: jwt: string longer than 16777216 bytes" });
+assert.throws(() => tg.signAtom(plainAtom, alice.secretKeyMultibase, overCap), {
+  code: "InputTooLarge",
+  message: "signAtom: created: string longer than 16777216 bytes",
+});
+assert.throws(() => tg.lens(items, alice.did, { topic: overCap }), { code: "InputTooLarge", message: "options: string longer than 16777216 bytes at /topic" });
+// Bytes, not characters: 2^23 + 1 two-byte characters are over the cap.
+assert.throws(() => tg.verifyVcJwt("é".repeat(8_388_609)), { code: "InputTooLarge" });
+assert.equal(tg.verifyVcJwt(stringAtCap).valid, false);
+assert.equal(tg.credentialId({ ...items[0], x: stringAtCap }).startsWith("bafkrei"), true);
 // A safe integer reads as an integer in both builds, whatever its size; a
 // larger one as a float (#123). The canonical bytes and IDs are the same as
 // for the BigInt.

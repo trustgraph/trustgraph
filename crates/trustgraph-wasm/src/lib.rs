@@ -48,10 +48,46 @@ extern "C" {
 
     #[wasm_bindgen(thread_local_v2, js_namespace = Set, js_name = prototype)]
     static SET_PROTOTYPE: Prototype;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = Object, js_name = prototype)]
+    static OBJECT_PROTOTYPE: Prototype;
+
+    // Brand checks for a `Date`, `Map` or `Set` from another realm (#174):
+    // each throws unless its `this` has the internal slot, and reads no
+    // property and calls no proxy trap.
+    #[wasm_bindgen(thread_local_v2, js_namespace = ["Date", "prototype"], js_name = getTime)]
+    static DATE_GET_TIME: js_sys::Function;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = ["Map", "prototype"], js_name = has)]
+    static MAP_HAS: js_sys::Function;
+
+    #[wasm_bindgen(thread_local_v2, js_namespace = ["Set", "prototype"], js_name = has)]
+    static SET_HAS: js_sys::Function;
 }
 
-fn error(message: &str) -> JsValue {
-    JsError::new(message).into()
+/// An `Error` with a stable `code` (`trustgraph_core::Error::code`, or one
+/// of the `api::*_CODE` constants): the same code and message the native
+/// addon throws for the same input.
+fn error(message: &str, code: &str) -> JsValue {
+    let error: JsValue = JsError::new(message).into();
+    // Setting a property on a fresh error object cannot fail.
+    let _ = js_sys::Reflect::set(&error, &"code".into(), &code.into());
+    error
+}
+
+/// An input error from [`to_json`]: its code and message.
+type InputError = (&'static str, String);
+
+fn invalid(message: String) -> InputError {
+    (api::INVALID_INPUT_CODE, message)
+}
+
+/// A string longer than [`api::MAX_STRING_BYTES`], at `path` in a JSON
+/// argument.
+fn string_too_long(path: &str) -> InputError {
+    let message =
+        if path.is_empty() { api::STRING_TOO_LONG.to_owned() } else { format!("{} at {path}", api::STRING_TOO_LONG) };
+    (api::INPUT_TOO_LARGE_CODE, message)
 }
 
 /// A `TypeError` carrying the `code` the native addon gives the same mistake.
@@ -68,14 +104,22 @@ fn type_name(value: &JsValue) -> String {
 
 /// A string argument. wasm-bindgen's own `&str` conversion reads out of
 /// bounds on a non-string, so every string argument comes in as a `JsValue`.
+/// Over [`api::MAX_STRING_BYTES`], it throws the native addon's error.
 fn string(value: &JsValue, function: &str, arg: &str) -> JsResult<String> {
-    value.as_string().ok_or_else(|| {
+    let string = value.as_string().ok_or_else(|| {
         type_error(&format!("{function}: {arg} must be a string, got {}", type_name(value)), "StringExpected")
-    })
+    })?;
+    if string.len() > api::MAX_STRING_BYTES {
+        return Err(error(&format!("{function}: {arg}: {}", api::STRING_TOO_LONG), api::INPUT_TOO_LARGE_CODE));
+    }
+    Ok(string)
 }
 
 fn to_js<T: Serialize>(value: &T) -> JsResult<JsValue> {
-    value.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).map_err(|e| error(&e.to_string()))
+    value.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).map_err(|e| {
+        let e = trustgraph_core::Error::Json(<serde_json::Error as serde::ser::Error>::custom(e));
+        error(&e.to_string(), e.code())
+    })
 }
 
 /// Reads a JavaScript argument as JSON, then as `T`.
@@ -86,10 +130,14 @@ fn to_js<T: Serialize>(value: &T) -> JsResult<JsValue> {
 /// array element), `NaN`, `Infinity`, functions and symbols throw.
 fn from_js<T: DeserializeOwned>(value: JsValue, what: &str) -> JsResult<T> {
     if value.is_undefined() {
-        return Err(error(&format!("{what} is required")));
+        return Err(error(&format!("{what} is required"), api::INVALID_INPUT_CODE));
     }
-    let json = to_json(&value, &mut String::new(), &mut Vec::new()).map_err(|e| error(&format!("{what}: {e}")))?;
-    serde_json::from_value(json).map_err(|e| error(&format!("{what}: {e}")))
+    let json = to_json(&value, &mut String::new(), &mut Vec::new())
+        .map_err(|(code, message)| error(&format!("{what}: {message}"), code))?;
+    serde_json::from_value(json).map_err(|e| {
+        let message = format!("{what}: {e}");
+        error(&message, trustgraph_core::Error::from(e).code())
+    })
 }
 
 /// [`from_js`] for an optional argument: `undefined` or `null` is `None`.
@@ -99,12 +147,12 @@ fn optional<T: DeserializeOwned>(value: JsValue, what: &str) -> JsResult<Option<
 
 /// Enters an array or object: fails if it contains itself or nests deeper
 /// than [`api::MAX_INPUT_DEPTH`], before the recursion can overflow the stack.
-fn enter(value: &JsValue, parents: &mut Vec<JsValue>) -> Result<(), String> {
+fn enter(value: &JsValue, parents: &mut Vec<JsValue>) -> Result<(), InputError> {
     if parents.iter().any(|parent| js_sys::Object::is(parent, value)) {
-        return Err(api::CYCLIC_INPUT.to_owned());
+        return Err(invalid(api::CYCLIC_INPUT.to_owned()));
     }
     if parents.len() == api::MAX_INPUT_DEPTH {
-        return Err(api::INPUT_TOO_DEEP.to_owned());
+        return Err(invalid(api::INPUT_TOO_DEEP.to_owned()));
     }
     parents.push(value.clone());
     Ok(())
@@ -113,7 +161,7 @@ fn enter(value: &JsValue, parents: &mut Vec<JsValue>) -> Result<(), String> {
 /// Converts a JavaScript value to JSON. `path` is the JSON Pointer of
 /// `value`, for error messages; `parents` are the arrays and objects that
 /// contain it.
-fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Result<Json, String> {
+fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Result<Json, InputError> {
     if value.is_null() {
         Ok(Json::Null)
     } else if let Some(b) = value.as_bool() {
@@ -121,6 +169,9 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
     } else if let Some(n) = value.as_f64() {
         number(n).ok_or_else(|| not_json(&non_finite(n), path))
     } else if let Some(s) = value.as_string() {
+        if s.len() > api::MAX_STRING_BYTES {
+            return Err(string_too_long(path));
+        }
         Ok(Json::String(s))
     } else if value.is_bigint() {
         bigint(value.clone()).ok_or_else(|| not_json("a BigInt outside i64::MIN..u64::MAX", path))
@@ -135,7 +186,7 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
         let length = js_sys::Reflect::get(value, &JsValue::from_str("length")).map_err(|_| unreadable(path))?;
         let length = array_length(&length);
         if length > api::MAX_INPUT_LENGTH {
-            return Err(api::INPUT_TOO_LONG.to_owned());
+            return Err((api::INPUT_TOO_LARGE_CODE, api::INPUT_TOO_LONG.to_owned()));
         }
         let mut items = Vec::new();
         for i in 0..length {
@@ -173,10 +224,23 @@ fn to_json(value: &JsValue, path: &mut String, parents: &mut Vec<JsValue>) -> Re
 }
 
 /// A `Date`, `Map` or `Set`, which would otherwise read as `{}` (#125): the
-/// same check as the native addon's.
+/// same check as the native addon's. `<constructor>.prototype.isPrototypeOf`
+/// finds one from this realm (a subclass, a proxy of one); a value that does
+/// not inherit this realm's `Object.prototype` (one from another realm, as
+/// `vm.runInNewContext` makes, #174) gets a brand check too. Plain objects
+/// from this realm, the common case, never reach the brand checks, which
+/// throw on every non-match.
 fn not_json_object(value: &JsValue) -> Result<Option<&'static str>, JsValue> {
     for (prototype, what) in [(&DATE_PROTOTYPE, "a Date"), (&MAP_PROTOTYPE, "a Map"), (&SET_PROTOTYPE, "a Set")] {
         if prototype.with(|prototype| prototype.try_is_prototype_of(value))? {
+            return Ok(Some(what));
+        }
+    }
+    if OBJECT_PROTOTYPE.with(|prototype| prototype.try_is_prototype_of(value))? {
+        return Ok(None);
+    }
+    for (brand, what) in [(&DATE_GET_TIME, "a Date"), (&MAP_HAS, "a Map"), (&SET_HAS, "a Set")] {
+        if brand.with(|brand| brand.call0(value)).is_ok() {
             return Ok(Some(what));
         }
     }
@@ -221,12 +285,16 @@ fn array_length(length: &JsValue) -> u32 {
 
 /// A JavaScript call threw while reading the value at `path` (a JSON
 /// Pointer; empty for the argument itself).
-fn unreadable(path: &str) -> String {
-    if path.is_empty() { "cannot read the input".to_owned() } else { format!("cannot read {path}") }
+fn unreadable(path: &str) -> InputError {
+    invalid(if path.is_empty() { "cannot read the input".to_owned() } else { format!("cannot read {path}") })
 }
 
-fn not_json(what: &str, path: &str) -> String {
-    if path.is_empty() { format!("{what} is not valid JSON") } else { format!("{what} at {path} is not valid JSON") }
+fn not_json(what: &str, path: &str) -> InputError {
+    invalid(if path.is_empty() {
+        format!("{what} is not valid JSON")
+    } else {
+        format!("{what} at {path} is not valid JSON")
+    })
 }
 
 fn request(value: JsValue) -> JsResult<LensRequest> {
@@ -234,7 +302,7 @@ fn request(value: JsValue) -> JsResult<LensRequest> {
 }
 
 fn core<T>(result: trustgraph_core::Result<T>) -> JsResult<T> {
-    result.map_err(|e| error(&e.to_string()))
+    result.map_err(|e| error(&e.to_string(), e.code()))
 }
 
 /// The library version.

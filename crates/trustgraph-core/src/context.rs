@@ -103,9 +103,9 @@ mod tests {
         };
         let mut out = String::new();
         for chunk in bytes.chunks(3) {
-            let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+            let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
             for i in 0..=chunk.len() {
-                out.push(char::from(alphabet[(n >> (18 - 6 * i) & 63) as usize]));
+                out.push(char::from(alphabet[((n >> (18 - 6 * i)) & 63) as usize]));
             }
             if !url_safe_unpadded {
                 out.push_str(&"=".repeat(3 - chunk.len()));
