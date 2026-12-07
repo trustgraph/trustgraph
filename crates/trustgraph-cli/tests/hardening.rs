@@ -363,3 +363,102 @@ fn a_password_with_a_raw_at_then_a_raw_slash_is_hidden_in_errors() {
         assert!(err.contains("***@127.0.0.1:9/feed"), "{args:?}: {err}");
     }
 }
+
+#[test]
+fn every_message_hides_a_password_with_a_raw_at_then_a_raw_slash() {
+    // See #188: once input has a user name or password, each error and
+    // stderr line hides all of it up to its last `@`.
+    let env = Env::new();
+    let hidden = |text: &str| !text.contains("b/c") && !text.contains("u:a") && !text.contains("a@b");
+    // Refused as a URL with a password, and as no URL at all.
+    for (args, shown) in [
+        (&["follow", "--no-pull", "https://u:a@b/c@127.0.0.1:9/feed"][..], "https://***@127.0.0.1:9/feed"),
+        (&["pull", "http://u:a@b/c@127.0.0.1:9/feed"], "http://***@127.0.0.1:9/feed"),
+        (&["follow", "--no-pull", "u:a@b/c@127.0.0.1"], "***@127.0.0.1"),
+        (&["unfollow", "https://u:a@b/c@127.0.0.1:9/feed"], "not following https://***@127.0.0.1:9/feed"),
+    ] {
+        let err = env.stderr(args);
+        assert!(hidden(&err) && err.contains(shown), "{args:?}: {err}");
+    }
+
+    // Two stored feeds that differ only in a password.
+    write_following(&env, &["https://x:1@b/c@127.0.0.1:9/a/index.json", "https://y:2@b/c@127.0.0.1:9/a/index.json"]);
+    let err = env.stderr(&["unfollow", "https://u:a@b/c@127.0.0.1:9/a/index.json"]);
+    assert!(hidden(&err) && err.contains("https://***@127.0.0.1:9/a/index.json matches 2"), "{err}");
+
+    // A stored feed that fails to pull: its stderr line and its JSON.
+    write_following(&env, &["https://u:a@b/c@127.0.0.1:9/a/index.json"]);
+    let pulled = env.cmd().arg("pull").write_stdin("").assert().code(1).get_output().clone();
+    let (out, err) = (stdout(&pulled), String::from_utf8(pulled.stderr).unwrap());
+    assert!(hidden(&err) && err.contains("error: https://***@127.0.0.1:9/a/index.json: "), "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(hidden(report["error"].as_str().unwrap()), "{out}");
+}
+
+#[test]
+fn a_feed_with_an_empty_port_is_followed_without_it() {
+    // See #189: `host:` has the default port, so `/@alice` is a path.
+    let env = Env::new();
+    let out =
+        stdout(env.cmd().args(["follow", "--no-pull", "https://example.com:/@alice"]).assert().success().get_output());
+    let followed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(followed["feed"], "https://example.com/@alice/index.json", "{out}");
+    let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&listed).unwrap()["feed"], followed["feed"], "{listed}");
+    let out = stdout(env.cmd().args(["unfollow", "https://example.com:/@alice"]).assert().success().get_output());
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["following"], false, "{out}");
+}
+
+#[test]
+fn an_old_followed_feed_shows_no_password_byte_on_stdout() {
+    // See #190: an older `trust` stored these. The first could be user
+    // `user:hun/ter2` and host 127.0.0.1:9, or password `hun/ter2@127.0.0.1:9/`
+    // and host `alice`, so all of it up to the last `@` is hidden; the
+    // second has one reading, and its host shows.
+    let env = Env::new();
+    let stored =
+        ["https://user:hun/ter2@127.0.0.1:9/@alice/index.json", "https://user:p@ss/word@127.0.0.1:9/feed/index.json"];
+    let shown = ["https://***@alice/index.json", "https://***@127.0.0.1:9/feed/index.json"];
+    let hidden = |text: &str| !["hun", "ter2", "p@ss", "ss/word", "user:"].iter().any(|secret| text.contains(secret));
+    let feeds = |out: &str| {
+        out.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["feed"].clone()).collect::<Vec<_>>()
+    };
+    write_following(&env, &stored);
+
+    let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+    assert!(hidden(&listed) && feeds(&listed) == shown, "{listed}");
+    let table = stdout(env.cmd().args(["following", "--format", "table"]).assert().success().get_output());
+    assert!(hidden(&table) && table.contains(shown[0]) && table.contains(shown[1]), "{table}");
+    let pulled = env.cmd().arg("pull").write_stdin("").assert().code(1).get_output().clone();
+    let (out, err) = (stdout(&pulled), String::from_utf8(pulled.stderr).unwrap());
+    assert!(hidden(&out) && hidden(&err) && feeds(&out) == shown, "{out}{err}");
+
+    // `trust unfollow` takes each as `trust following` shows it, or in full,
+    // and shows it the same way.
+    for (feed, typed) in stored.iter().zip(shown).chain(stored.iter().zip(stored)) {
+        write_following(&env, &stored);
+        let out = stdout(env.cmd().args(["unfollow", typed]).assert().success().get_output());
+        assert!(hidden(&out) && shown.contains(&feeds(&out)[0].as_str().unwrap()), "{typed}: {out}");
+        let left = stdout(env.cmd().arg("following").assert().success().get_output());
+        assert_eq!(feeds(&left).len(), 1, "{typed}: {left}");
+        assert!(!left.contains(&feeds(&out)[0].to_string()), "{feed}: {left}");
+    }
+}
+
+#[test]
+fn unfollow_takes_a_path_with_a_scheme_like_part_as_typed() {
+    // See #191: `./w://d/me:x@example.com` is a path, not a URL, so it is
+    // not example.com; nor is a feed stored as a path (see 7734937).
+    let env = Env::new();
+    for (stored, typed) in [
+        ("https://example.com/.well-known/trust/index.json", "./w://d/me:x@example.com"),
+        ("./w://d/me:x@example.com", "example.com"),
+        ("/old/feeds/me:x@example.com", "example.com"),
+    ] {
+        write_following(&env, &[stored]);
+        let err = env.stderr(&["unfollow", typed]);
+        assert!(err.contains("not following"), "{stored} by {typed}: {err}");
+        let listed = std::fs::read_to_string(env.home.path().join("following.json")).unwrap();
+        assert!(listed.contains(&serde_json::json!(stored).to_string()), "{stored} by {typed}: {listed}");
+    }
+}

@@ -177,15 +177,21 @@ read, or block them; that includes an `https://` feed that redirects to
 (`https://user:pw@host/`) is refused: feeds are public, so `trust` sends no
 credentials. Its errors show such a URL as `https://***@host/`, even when
 the password holds a raw `/`, `?` or `#` (unless what comes before it reads
-as a port, as in `user:12/34@host`) or a raw `@` and then a raw `/`
+as a port, as in `user:12/34@host`, or as a host with a `.` and an empty
+port, as in `first.last:/pw@host`) or a raw `@` and then a raw `/`
 (`user:p@ss/word@host`), or the input is no URL at all
-(`https:/user:pw@host/`), and it is never stored. A feed an older `trust`
-stored with one shows the same way in `trust following`, `trust pull`
-and `trust unfollow`, except that a `"feed"` field on stdout shows the
-part of a password after a raw `@` and then a raw `/` (`ss/word`);
-`trust unfollow` finds it by its URL without the password, unless two
-followed feeds differ only in theirs, and takes a local path as typed,
-`:` and `@` included. Proxies are taken from the usual
+(`https:/user:pw@host/`), and it is never stored. An empty port is the
+default one, so `https://example.com:/@alice` is the feed
+`https://example.com/@alice/index.json`, and `file://C:/x/@y` is the path
+`C:/x/@y`. A feed an older `trust` stored with a password is never pulled,
+and shows the same way in `trust following`, `trust pull` and
+`trust unfollow`, `"feed"` fields on stdout included: everything up to its
+last `@` is hidden, so an `@` in its path hides its host too
+(`https://***@alice/index.json`), since that much could be the password.
+`trust unfollow` finds it by its URL without the password, or as
+`trust following` shows it, unless two followed feeds differ only in
+theirs. It takes a local path as typed, `:`, `@` and `://` included: only
+input that starts with a scheme (`https://`) is a URL. Proxies are taken from the usual
 `HTTPS_PROXY` / `NO_PROXY` environment variables.
 
 **Timeouts.** A feed fetch fails (`… URL: timed out (…)`, exit code 1) when the host takes more than 15 s to connect, or

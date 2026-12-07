@@ -47,7 +47,7 @@ impl Location {
         if input.starts_with('@') && !Path::new(input).exists() {
             bail!("`{input}`: contacts name people (DIDs), not feeds; give the feed's URL, domain or path instead");
         }
-        if input.contains("://") && has_userinfo(input) {
+        if has_scheme(input) && has_userinfo(input) {
             bail!(
                 "`{}`: feed URLs cannot carry a user name or password; feeds are public, so trust sends no \
                  credentials",
@@ -62,7 +62,7 @@ impl Location {
                 return web(&format!("{scheme}{rest}"), scheme.len());
             }
         }
-        if input.contains("://") {
+        if has_scheme(input) {
             bail!("`{}`: only https://, http:// and file:// feeds are supported", redact_userinfo_in_message(input));
         }
         let path = Path::new(input);
@@ -125,30 +125,59 @@ fn authority(input: &str) -> (usize, &str) {
 /// digits up to a raw `/` (`user:12/34@host`), or a bare user name with one
 /// (`tok/en@host`); URL parsers read those as host `user` or `tok` too.
 /// Nor is a raw `@` and then a raw `/` in a password (`user:p@ss/word@host`):
-/// it ends at that `@`. Messages use [`redact_userinfo_in_message`], which
-/// hides all of it; a printed `"feed"` of one an older `trust` stored does not.
+/// it ends at that `@`. Messages and printed `"feed"`s use
+/// [`redact_userinfo_in_message`], which hides all of it.
+/// A `file://` URL's drive (`file://C:/x/@y`) is a path, not a user name.
 fn userinfo(input: &str) -> Option<(usize, usize)> {
     let (start, authority) = authority(input);
     if let Some(at) = authority.rfind('@') {
         return Some((start, start + at));
     }
     let last = start + input[start..].rfind('@')?;
-    let shaped = if start == 0 { input[..last].contains(':') } else { !is_host_and_port(authority) };
+    let shaped = if start == 0 {
+        input[..last].contains(':')
+    } else {
+        !is_host_and_port(authority) && !is_drive(&input[..start], authority)
+    };
     shaped.then_some((start, last))
 }
 
 /// True if `authority` is a host with an optional numeric port
 /// (`example.com`, `example.com:8443`, `[::1]:80`), not `user:pw`.
+/// The port may be empty (RFC 3986 §3.2.3: `example.com:`), but only after
+/// an IP literal or a host with a `.`, so `user:` still reads as a user name.
 fn is_host_and_port(authority: &str) -> bool {
-    let after_host = match authority.strip_prefix('[') {
+    let (host, after_host) = match authority.strip_prefix('[') {
         Some(rest) => match rest.split_once(']') {
-            Some((_, after)) => after,
+            Some((_, after)) => (None, after),
             None => return false,
         },
-        None => authority.find(':').map_or("", |colon| &authority[colon..]),
+        None => authority.find(':').map_or((Some(authority), ""), |colon| {
+            let (host, after) = authority.split_at(colon);
+            (Some(host), after)
+        }),
     };
     after_host.is_empty()
-        || after_host.strip_prefix(':').is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        || after_host.strip_prefix(':').is_some_and(|port| {
+            port.bytes().all(|b| b.is_ascii_digit()) && (!port.is_empty() || host.is_none_or(|host| host.contains('.')))
+        })
+}
+
+/// True if `authority`, after `scheme` (`file://`), is a Windows drive
+/// (`C:`), as in `file://C:/x/@y`.
+fn is_drive(scheme: &str, authority: &str) -> bool {
+    scheme.eq_ignore_ascii_case("file://")
+        && matches!(authority.as_bytes(), [drive, b':'] if drive.is_ascii_alphabetic())
+}
+
+/// True if `input` starts with a URL scheme and then `://` (RFC 3986 §3.1:
+/// a letter, then letters, digits, `+`, `-` or `.`), so `./w://d` is not a
+/// URL but a path.
+pub fn has_scheme(input: &str) -> bool {
+    input.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    })
 }
 
 /// True if `input` has a user name or password (`user:pw@`).
@@ -156,8 +185,11 @@ fn has_userinfo(input: &str) -> bool {
     userinfo(input).is_some()
 }
 
-/// `input` with any user name and password replaced by `***`, so neither
-/// reaches a message: `https://user:pw@host/x` → `https://***@host/x`.
+/// `input` with any user name and password replaced by `***`:
+/// `https://user:pw@host/x` → `https://***@host/x`. Only the tests use it:
+/// what `trust` prints goes through [`redact_userinfo_in_message`], which
+/// also hides a password with a raw `@` and then a raw `/`.
+#[cfg(test)]
 pub fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
     match userinfo(input) {
         Some((start, at)) => format!("{}***{}", &input[..start], &input[at..]).into(),
@@ -166,12 +198,14 @@ pub fn redact_userinfo(input: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Like [`redact_userinfo`], for a message (an error, or a line on
-/// stderr), never a stored or printed `"feed"`: once `input` has a user
-/// name or password, everything up to its last `@` is hidden. So a password
-/// with a raw `@` and then a raw `/` (`https://user:p@ss/word@host/`) shows
-/// as `https://***@host/`, not `https://***@ss/word@host/`. An `@` in the
-/// path hides the host too (`https://u:pw@host/@alice` → `https://***@alice`),
-/// which is the safe side for a message.
+/// stderr) or a printed `"feed"`, never a stored one: once `input` has a
+/// user name or password, everything up to its last `@` is hidden. So a
+/// password with a raw `@` and then a raw `/` (`https://user:p@ss/word@host/`)
+/// shows as `https://***@host/`, not `https://***@ss/word@host/`. An `@` in
+/// the path hides the host too (`https://u:pw@host/@alice` → `https://***@alice`):
+/// that `pw@host/` could be the password, so this is the safe side.
+/// A feed an older `trust` stored with a password is never pulled (its URL
+/// is refused), so hiding all of it costs no pull.
 pub fn redact_userinfo_in_message(input: &str) -> std::borrow::Cow<'_, str> {
     match (userinfo(input), input.rfind('@')) {
         (Some((start, _)), Some(last)) => format!("{}***{}", &input[..start], &input[last..]).into(),
@@ -199,13 +233,15 @@ fn web(url: &str, scheme_len: usize) -> Result<Location> {
         Some(slash) => url.split_at(scheme_len + slash),
         None => (url, ""),
     };
+    // An empty port is the default one (RFC 3986 §6.2.3): `host:/` is `host/`.
+    let authority = authority.strip_suffix(':').unwrap_or(authority);
     if authority.len() == scheme_len {
         bail!("`{url}` has no host");
     }
     let index = if path.is_empty() || path == "/" {
         format!("{authority}/{WELL_KNOWN_DIR}/{INDEX_FILE}")
     } else if Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
-        url.to_owned()
+        format!("{authority}{path}")
     } else {
         format!("{authority}{}/{INDEX_FILE}", path.trim_end_matches('/'))
     };
@@ -547,5 +583,87 @@ mod tests {
         for input in ["https://example.com/@alice/", "https://example.com:8443/a@b", "/tmp/a@b"] {
             assert_eq!(redact_userinfo_in_message(input), input);
         }
+    }
+
+    #[test]
+    fn an_empty_port_after_a_host_is_no_password() {
+        // RFC 3986 §3.2.3 allows an empty port; it means the default one (see #189).
+        for input in ["https://example.com:/@alice", "https://127.0.0.1:/@a", "http://[::1]:/@a"] {
+            assert_eq!(redact_userinfo(input), input);
+            assert_eq!(redact_userinfo_in_message(input), input);
+            assert_eq!(strip_userinfo(input), input);
+        }
+        assert_eq!(web_url("https://example.com:/@alice"), "https://example.com/@alice/index.json");
+        assert_eq!(web_url("https://example.com:"), "https://example.com/.well-known/trust/index.json");
+        assert_eq!(web_url("https://example.com:/f/feed.json"), "https://example.com/f/feed.json");
+        assert_eq!(web_url("http://[::1]:/@a"), "http://[::1]/@a/index.json");
+        // A host with no `.` and an empty port still reads as a user name.
+        for input in ["https://user:/hunter2@example.com", "https://localhost:/@alice"] {
+            let err = Location::parse(input).expect_err(input).to_string();
+            assert!(err.contains("user name or password"), "{input}: {err}");
+        }
+        assert!(Location::parse("https://:/x").is_err());
+    }
+
+    #[test]
+    fn a_file_url_with_a_windows_drive_has_no_user_name() {
+        // `file://C:/x/@y` is the path `C:/x/@y`, not user `C` (see #189).
+        for input in ["file://C:/x/@y", "FILE://c:/x/a@b/@y"] {
+            assert_eq!(redact_userinfo(input), input);
+            assert_eq!(redact_userinfo_in_message(input), input);
+            if let Err(err) = Location::parse(input) {
+                assert!(!err.to_string().contains("user name or password"), "{input}: {err}");
+            }
+        }
+        // Not a drive: still a user name and password.
+        for input in ["file://CD:/x/@y", "https://C:/x/@y", "file://u:p@host/x"] {
+            assert!(Location::parse(input).expect_err(input).to_string().contains("user name or password"), "{input}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_a_file_url_with_a_drive_and_an_at_in_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let feed = dir.path().join("@y");
+        fs::create_dir(&feed).unwrap();
+        let url = format!("file://{}", feed.display().to_string().replace('\\', "/"));
+        let expected = Location::Local(fs::canonicalize(&feed).unwrap().join(INDEX_FILE));
+        assert_eq!(Location::parse(&url).unwrap(), expected, "{url}");
+    }
+
+    #[test]
+    fn only_a_scheme_then_colon_slash_slash_makes_a_url() {
+        for url in ["https://x", "HTTP://x", "git+ssh://x", "a.b-c1://x", "file:///x"] {
+            assert!(has_scheme(url), "{url}");
+        }
+        for path in ["./w://d/me:x@example.com", "w/://x", "1a://x", "://x", r"C:\x://y", "/a/b://c", "example.com"] {
+            assert!(!has_scheme(path), "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_with_colon_slash_slash_in_it_is_no_url() {
+        // See #191: `w://d` is a path when no scheme starts it.
+        let dir = tempfile::tempdir().unwrap();
+        let feed = dir.path().join("w:").join("d").join("me:x@example.com");
+        fs::create_dir_all(&feed).unwrap();
+        let typed = format!("{}/w://d/me:x@example.com", dir.path().display());
+        let expected = Location::Local(fs::canonicalize(&feed).unwrap().join(INDEX_FILE));
+        assert_eq!(Location::parse(&typed).unwrap(), expected, "{typed}");
+        // Missing, it is not a URL either, and its error hides what may be a password.
+        let err = Location::parse("./w://d/me:x@example.com").unwrap_err().to_string();
+        assert!(err.contains("is not a URL") && !err.contains("me:x"), "{err}");
+    }
+
+    #[test]
+    fn a_redirect_warning_hides_a_password_with_a_raw_at_then_a_raw_slash() {
+        // See #188: `u:a@b/c@host` reads as user `u`, password `a`, host `b`
+        // to a URL parser, but `a@b/c` may be the password.
+        let landed = "http://u:a@b/c@example.com/x".parse().unwrap();
+        let warning = redirect_warning("https://example.com/feed/index.json", &landed).unwrap();
+        assert!(warning.contains("(http://***@example.com/x)"), "{warning}");
+        assert!(!warning.contains("b/c") && !warning.contains("u:a"), "{warning}");
     }
 }
