@@ -127,11 +127,12 @@ fn authority(input: &str) -> (usize, &str) {
 /// Nor is a raw `@` and then a raw `/` in a password (`user:p@ss/word@host`):
 /// it ends at that `@`. Messages and printed `"feed"`s use
 /// [`redact_userinfo_in_message`], which hides all of it.
-/// An empty port (`https://example.com:/@alice`) and a `file://` URL's drive
-/// (`file://C:/x/@y`) are no user name, but only when that last `@` comes
-/// right after a `/`: `https://first.last:/pw@host/` and
-/// `file://u:/pw@host/x` are a user name and password. So a password that
-/// ends in a raw `/` after either (`first.last:/pw/@host`) is not caught.
+/// An empty port (`https://example.com:/@alice`) is no user name, but only
+/// when exactly `/` comes between it and that last `@`:
+/// `https://first.last:/pw@host/`, `https://first.last:/pw/@host/` and
+/// `https://first.last:#pw/@host/` are a user name and password. On Windows,
+/// a `file://` URL's drive (`file://C:/x/@y`) is no user name either, when
+/// that last `@` comes right after a `/`.
 fn userinfo(input: &str) -> Option<(usize, usize)> {
     let (start, authority) = authority(input);
     if let Some(at) = authority.rfind('@') {
@@ -141,8 +142,9 @@ fn userinfo(input: &str) -> Option<(usize, usize)> {
     let shaped = if start == 0 {
         input[..last].contains(':')
     } else {
+        let just_slash = &input[start + authority.len()..last] == "/";
         let after_slash = input[..last].ends_with('/');
-        !(is_host_and_port(authority, after_slash) || after_slash && is_drive(&input[..start], authority))
+        !(is_host_and_port(authority, just_slash) || after_slash && is_drive(&input[..start], authority))
     };
     shaped.then_some((start, last))
 }
@@ -171,9 +173,11 @@ fn is_host_and_port(authority: &str, empty_port: bool) -> bool {
 }
 
 /// True if `authority`, after `scheme` (`file://`), is a Windows drive
-/// (`C:`), as in `file://C:/x/@y`.
+/// (`C:`), as in `file://C:/x/@y`. Only on Windows: elsewhere there are no
+/// drives, and `file://u:/pw/@host/x` is a user name and password.
 fn is_drive(scheme: &str, authority: &str) -> bool {
-    scheme.eq_ignore_ascii_case("file://")
+    cfg!(windows)
+        && scheme.eq_ignore_ascii_case("file://")
         && matches!(authority.as_bytes(), [drive, b':'] if drive.is_ascii_alphabetic())
 }
 
@@ -612,6 +616,7 @@ mod tests {
         assert!(Location::parse("https://:/x").is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_file_url_with_a_windows_drive_has_no_user_name() {
         // `file://C:/x/@y` is the path `C:/x/@y`, not user `C` (see #189).
@@ -646,6 +651,36 @@ mod tests {
             assert!(!err.contains("pw") && !err.contains("first.last") && !err.contains("u:/"), "{input}: {err}");
             assert_eq!(redact_userinfo_in_message(input), shown);
             assert!(!strip_userinfo(input).contains("pw"), "{input}");
+        }
+    }
+
+    #[test]
+    fn an_empty_port_then_a_password_ending_in_a_slash_is_refused_and_hidden() {
+        // An empty port counts only when exactly `/` comes between the host
+        // and the last `@`: a password that ends in a raw `/`, or starts
+        // with a raw `#`, is still a password (`next` refused these).
+        for input in ["https://first.last:/pw/@host.example/", "https://first.last:#pw/@host.example/"] {
+            let err = format!("{:#}", Location::parse(input).expect_err(input));
+            assert!(
+                err.contains("user name or password") && err.contains("https://***@host.example/"),
+                "{input}: {err}"
+            );
+            assert!(!err.contains("pw") && !err.contains("first.last"), "{input}: {err}");
+            assert_eq!(redact_userinfo_in_message(input), "https://***@host.example/");
+            assert!(!strip_userinfo(input).contains("pw"), "{input}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_drive_is_no_path_off_windows() {
+        // A drive is read only on Windows: elsewhere `file://u:/pw/@host/x`
+        // is user `u` and password `/pw/`, refused and hidden.
+        for (input, shown) in [("file://u:/pw/@host/x", "file://***@host/x"), ("file://C:/x/@y", "file://***@y")] {
+            let err = format!("{:#}", Location::parse(input).expect_err(input));
+            assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
+            assert!(!err.contains("pw") && !err.contains("u:/") && !err.contains("C:/"), "{input}: {err}");
+            assert_eq!(redact_userinfo_in_message(input), shown);
         }
     }
 

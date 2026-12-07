@@ -484,3 +484,25 @@ fn unfollow_without_a_password_never_takes_a_feed_by_how_it_is_shown() {
     let listed = stdout(env.cmd().arg("following").assert().success().get_output());
     assert!(listed.is_empty(), "{listed}");
 }
+
+#[test]
+fn an_empty_port_or_a_drive_then_a_slash_ended_password_is_hidden_on_stderr() {
+    // See #189: an empty port counts only before exactly `/@`, and a drive
+    // only on Windows, so these are a user name and password: refused, and
+    // shown without them.
+    let env = Env::new();
+    let mut cases = vec![
+        ("https://first.last:/pw/@host.example/", "https://***@host.example/"),
+        ("https://first.last:#pw/@host.example/", "https://***@host.example/"),
+    ];
+    if !cfg!(windows) {
+        cases.push(("file://u:/pw/@host/x", "file://***@host/x"));
+    }
+    for (input, shown) in cases {
+        let err = env.stderr(&["follow", "--no-pull", input]);
+        assert!(err.contains(shown) && !err.contains("pw") && !err.contains("first.last"), "{input}: {err}");
+        assert!(!err.contains("u:/"), "{input}: {err}");
+    }
+    let listed = stdout(env.cmd().arg("following").assert().success().get_output());
+    assert!(listed.trim().is_empty(), "{listed}");
+}
