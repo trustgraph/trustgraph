@@ -169,7 +169,9 @@ impl Store {
         if line.trim().is_empty() {
             return Ok(());
         }
-        let record: Record = serde_json::from_str(line).map_err(|e| format!("not a valid record: {e}"))?;
+        // Strict: a duplicate key in the untyped `credential` is an error too.
+        let record: Record =
+            trustgraph_core::json::from_str_as(line).map_err(|e| format!("not a valid record: {e}"))?;
         if self.ids.insert(record.id) {
             self.records.push(record);
         }

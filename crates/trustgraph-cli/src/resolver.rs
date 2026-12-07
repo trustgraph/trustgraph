@@ -169,7 +169,7 @@ impl Resolver {
 
     fn resolve_web(&self, did: &str) -> Result<Resolved> {
         let parse = |body: &str| -> Result<DidDocument> {
-            let json: Json = serde_json::from_str(body).context("did.json is not JSON")?;
+            let json = trustgraph_core::json::from_str(body).context("did.json is not JSON")?;
             let doc = DidDocument::from_json(&json)?;
             if doc.id != did {
                 bail!("did.json is for `{}`, not `{did}`", doc.id);
