@@ -210,7 +210,7 @@ parse_error() {
 # and \t work), with only `lint` listed; expect a parse error with <text>.
 bad_last() {
   # shellcheck disable=SC2059 # the tail is a printf format on purpose
-  { printf '%s' "$GOOD"; printf "$3"; } > "$WF"
+  { printf '%s' "$GOOD"; printf -- "$3"; } > "$WF"
   set_env "lint"
   parse_error "$1 (bad job last)" "$2"
 }
@@ -287,6 +287,73 @@ set_env "lint"
 run "unquoted lint#x is not lint" 1 "\`lint#x\` is a check"
 printf 'jobs:\n  lint:\n    name: "lint"x\n  coverage:\n    name: coverage\n' > "$WF"
 parse_error "text after a quoted name, bad job first" "text after the quoted value"
+
+# #251 item 1: a flow, anchored or aliased strategy hides its matrix, so it
+# is an error, never the bare job id.
+bad_last "nameless flow-style matrix job" "write its strategy as a block" \
+  '  bad:\n    strategy: {matrix: {os: [a, b]}}\n'
+bad_last "named flow-style matrix job" "write its strategy as a block" \
+  '  bad:\n    name: bad\n    strategy: {matrix: {os: [a, b]}}\n'
+bad_last "aliased strategy" "write its strategy as a block" '  bad:\n    name: bad\n    strategy: *s\n'
+bad_last "quoted strategy key" "write its strategy and matrix keys" \
+  '  bad:\n    name: bad\n    "strategy":\n      matrix:\n        os: [a]\n'
+bad_last "quoted matrix key" "write its strategy and matrix keys" \
+  '  bad:\n    name: bad\n    strategy:\n      "matrix":\n        os: [a]\n'
+bad_last "matrix with no lists" "its matrix has no inline lists" \
+  '  bad:\n    name: bad\n    strategy:\n      matrix:\n      fail-fast: false\n'
+bad_last "empty matrix list" "matrix.os is an empty list" \
+  '  bad:\n    name: bad\n    strategy:\n      matrix:\n        os: []\n'
+bad_last "empty matrix value" "matrix.os has an empty value" \
+  '  bad:\n    name: bad\n    strategy:\n      matrix:\n        os: [a, ]\n'
+bad_last "nested matrix value" "matrix.os has a nested value" \
+  '  bad:\n    name: bad\n    strategy:\n      matrix:\n        os: [{a: 1}]\n'
+bad_last "comma in a quoted matrix value" "a comma inside a quoted value" \
+  '  bad:\n    name: bad\n    strategy:\n      matrix:\n        os: ["a, b"]\n'
+bad_last "matrix key twice" "matrix.os is listed twice" \
+  '  bad:\n    name: bad\n    strategy:\n      matrix:\n        os: [a]\n        os: [b]\n'
+
+# #251 item 2: a named matrix job with no matrix expression in its name gets
+# GitHub's suffix, the values in key order (actions/setup-python's
+# `Test setup-python (macos-15-intel)`, actions/setup-node's
+# `allow-alpha (macos-latest, 27)`).
+cat > "$WF" <<'YAML'
+jobs:
+  test:
+    name: test
+    strategy:
+      matrix:
+        os: [ubuntu-latest, "macos-latest"]
+        node: [22, '24']
+  coverage:
+    name: coverage
+YAML
+set_env "test (ubuntu-latest, 22) test (ubuntu-latest, 24) test (macos-latest, 22) test (macos-latest, 24)"
+run "named matrix job without a matrix expression" 1 "\`test (ubuntu-latest, 22)\` is a check"
+# The list splits on spaces, so the suffixed names cannot be listed; the
+# bare name is not a check either.
+set_env "test"
+run "bare name of a suffixed matrix job" 1 "\`test\` is in AOS_CI_CHECKS_DEFAULT ($ENV) but no job"
+printf 'jobs:\n  t:\n    name: t\n    strategy:\n      matrix:\n        os: [a]\n  coverage:\n    name: coverage\n' > "$WF"
+set_env "t"
+run "one-key suffix" 1 "\`t (a)\` is a check"
+# A name with a matrix expression gets no suffix, even when it names only
+# some keys (this repo's npm.yml `Native ${{ matrix.target }}`).
+# shellcheck disable=SC2016 # ${{ }} is workflow text, not shell
+printf 'jobs:\n  t:\n    name: t-${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [a]\n        node: [22]\n  coverage:\n    name: coverage\n' > "$WF"
+set_env "t-a"
+run "partial matrix expression, no suffix" 0 "matches the 1 required checks"
+
+# #251 item 3: column 0 inside the jobs block ends it only at a top-level key.
+bad_last "column-0 non-key line" "a line at column 0 inside the jobs block" 'oops\n  extra:\n    runs-on: u\n'
+bad_last "column-0 list item" "a line at column 0 inside the jobs block" '- oops\n'
+bad_last "second jobs key" "a second \`jobs:\` key" 'env:\n  X: y\njobs:\n  extra:\n    runs-on: u\n'
+bad_last "quoted second jobs key" "write the jobs key as \`jobs:\`" '"jobs":\n  extra:\n    runs-on: u\n'
+printf '%senv:\n  X: y\n"on":\n  push:\n' "$GOOD" > "$WF"; set_env "lint"
+run "top-level keys after the jobs block" 0 "matches the 1 required checks"
+
+# #251 item 4: a single-quoted name with a doubled quote says so.
+bad_last "doubled single quote in a name" "escapes in a quoted name are not supported" "  bad:\n    name: 'it''s'\n"
+bad_last "empty quoted name" "its \`name:\` is empty" "  bad:\n    name: ''\n"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

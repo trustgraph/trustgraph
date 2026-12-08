@@ -1,8 +1,11 @@
 // Pack check for the WebAssembly package. After a build, it runs
 // `npm pack --dry-run --json` in the package directory and fails when the
 // tarball lacks a file that package.json names in `types`, `main`, `module`
-// or anywhere in `exports`, so a missing "files" entry shows before
-// publishing, not after:
+// or anywhere in `exports`, or that one of those type files imports or
+// re-exports by relative path (followed to the end, so
+// `trustgraph-wasm.d.ts`'s `export * from "./trustgraph.js"` requires
+// `trustgraph.d.ts`), so a missing "files" entry shows before publishing, not
+// after:
 //
 //   scripts/build-wasm-package.sh && node tests/js/pack-wasm.mjs [DIR]
 //
@@ -36,4 +39,45 @@ const [packed] = JSON.parse(out);
 const files = new Set(packed.files.map((f) => f.path));
 const missing = [...named].filter((p) => !files.has(posix.normalize(p))).sort();
 assert.deepEqual(missing, [], `package.json names files the tarball lacks (add them to "files")`);
-console.log(`pack ok: ${packed.name}@${packed.version} ships all ${named.size} paths its package.json names (${files.size} files)`);
+
+// The type files a type file needs: each relative specifier in an
+// `import`/`export … from "…"`, a side-effect `import "…"` or an
+// `import("…")`, mapped to the declaration file TypeScript reads for it
+// (`x.js` -> `x.d.ts`, `x.cjs` -> `x.d.cts`, `x.mjs` -> `x.d.mts`).
+const specifier = /(?:\bfrom|\bimport)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g;
+const declFor = (spec) => {
+  const ext = { ".js": ".d.ts", ".cjs": ".d.cts", ".mjs": ".d.mts" };
+  for (const [js, dts] of Object.entries(ext)) if (spec.endsWith(js)) return spec.slice(0, -js.length) + dts;
+  if (/\.d\.[cm]?ts$/.test(spec)) return spec;
+  throw new Error(`type import "${spec}" has no .js, .cjs or .mjs extension; this check cannot resolve it`);
+};
+const isTypes = (p) => /\.d\.[cm]?ts$/.test(p);
+// Every type file the manifest names, then each file they need, read from the
+// package directory: [needed path, the file that needs it].
+const needed = [];
+const seen = new Set();
+const queue = [...named].map((p) => posix.normalize(p)).filter(isTypes);
+while (queue.length > 0) {
+  const file = queue.shift();
+  if (seen.has(file)) continue;
+  seen.add(file);
+  const text = readFileSync(join(pkgDir, file), "utf8");
+  for (const [, spec] of text.matchAll(specifier)) {
+    const target = posix.normalize(posix.join(posix.dirname(file), declFor(spec)));
+    needed.push([target, file]);
+    queue.push(target);
+  }
+}
+assert.ok(needed.length > 0, "no type file imports another; expected trustgraph-wasm.d.ts to re-export ./trustgraph.js");
+const unshipped = (shipped) => needed.filter(([target]) => !shipped.has(target)).map(([t, from]) => `${t} (needed by ${from})`);
+assert.deepEqual(unshipped(files), [], `type files import files the tarball lacks (add them to "files")`);
+// The check can fail: drop each needed file from the packed list and it must
+// be named, as when "trustgraph.d.ts" leaves "files".
+for (const [target] of needed) {
+  const without = new Set([...files].filter((f) => f !== target));
+  assert.ok(unshipped(without).length > 0, `self-check: dropping ${target} went unnoticed`);
+}
+const targets = new Set(needed.map(([t]) => t));
+console.log(
+  `pack ok: ${packed.name}@${packed.version} ships all ${named.size} paths its package.json names and the ${targets.size} type files they import (${files.size} files)`,
+);
