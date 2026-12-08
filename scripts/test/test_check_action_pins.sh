@@ -105,8 +105,8 @@ line "escaped key in a flow mapping" 2 "$H" "      - {\"u\\\\u0073es\": actions/
 line "anchored escaped key" 2 "$H" "      - &a \"\\\\x75ses\": actions/setup-node@v7"
 line "tagged escaped key" 2 "$H" "      - !!str \"\\\\x75ses\": actions/setup-node@v7"
 # Shell and YAML lines with a quoted or line-leading `:` pass (a key split
-# from its `:` across lines is a YAML syntax error GitHub rejects, so it is
-# not read; #266).
+# from its `:` across lines is a syntax error to libyaml-family parsers,
+# GitHub's among them, so it is not read; #266).
 line "workflow command in a run line" 0 "all 1 uses: lines" "      - run: echo \"::error::bad tag\""
 RUN="      - run: |\n          "
 line "cut with a quoted colon" 0 "all 1 uses: lines" "$RUN"'cut -d":" -f1 f'
@@ -122,6 +122,96 @@ line "env value of a quoted colon" 0 "all 1 uses: lines" "      - env:\n        
 line "alias step" 0 "all 1 uses: lines" "      - *step"
 line "glob in a run line" 0 "all 1 uses: lines" "      - run: ls *.txt"
 line "escape in a quoted value" 0 "all 1 uses: lines" "      - run: \"echo a\\\\tb: c\""
+
+# #294: block-scalar text is skipped, so text in these shapes passes.
+line "Markdown bold label in a body" 0 "all 1 uses: lines" "      - with:\n          body: |\n            - **Breaking**: x"
+line "uses line in a run block" 0 "all 1 uses: lines" "${RUN}uses: actions/setup-node@v7"
+line "ternary in a script block" 0 "all 1 uses: lines" "      - with:\n          script: |\n            const x = a\n              ? b\n              : c"
+line "folded, chomped" 0 "all 1 uses: lines" "      - run: >-\n          uses: a/b@v1"
+line "keep, indent indicator" 0 "all 1 uses: lines" "      - run: |+2\n          uses: a/b@v1"
+line "indent then chomp indicator" 0 "all 1 uses: lines" "      - run: |2-\n          uses: a/b@v1"
+line "header with a comment" 0 "all 1 uses: lines" "      - run: | # x\n          uses: a/b@v1"
+# Spaces or tabs after a header (YAML allows them; hand-edited files have
+# them) still open the block, on every header form and with a CRLF line end.
+line "space after |" 0 "all 1 uses: lines" "      - run: | \n          uses: a/b@v1"
+line "spaces after >" 0 "all 1 uses: lines" "      - run: >  \n          uses: a/b@v1"
+line "space after |-" 0 "all 1 uses: lines" "      - run: |- \n          uses: a/b@v1"
+line "space after >+" 0 "all 1 uses: lines" "      - run: >+ \n          uses: a/b@v1"
+line "space after |2" 0 "all 1 uses: lines" "      - run: |2 \n          uses: a/b@v1"
+line "space after >2-" 0 "all 1 uses: lines" "      - run: >2- \n          uses: a/b@v1"
+line "tab after |" 0 "all 1 uses: lines" "      - run: |\t\n          uses: a/b@v1"
+line "space and tab after |" 0 "all 1 uses: lines" "      - run: | \t\n          uses: a/b@v1"
+line "tab before a header comment" 0 "all 1 uses: lines" "      - run: |\t# x\n          uses: a/b@v1"
+line "space after a header comment" 0 "all 1 uses: lines" "      - run: | # x \n          uses: a/b@v1"
+line "space after |, CRLF" 0 "all 1 uses: lines" "      - run: | \r\n          uses: a/b@v1\r"
+# The block such a header opens still ends at its key's column.
+line "next step after a header with a space" 1 "\`a/b@v1\` is not pinned" "      - run: | \n          echo\n      - uses: a/b@v1"
+line "key at the column of a header with a tab" 1 "\`a/b@v1\` is not pinned" "      - run: >-\t\n          x\n        uses: a/b@v1"
+line "blank lines inside a block" 0 "all 1 uses: lines" "$RUN"'echo\n\n  \n          uses: a/b@v1'
+# The block ends at the first line at or left of its key's column, and that
+# line and the ones after it are read.
+line "key at the block's key column" 1 "\`a/b@v1\` is not pinned" "      - name: >\n          x\n        uses: a/b@v1"
+line "next step after a block" 1 "\`a/b@v1\` is not pinned" "$RUN"'echo\n      - uses: a/b@v1'
+line "nested key after a block ends" 1 "\`a/b@v1\` is not pinned" "$RUN"'echo\n      - with:\n          uses: a/b@v1'
+line "comment line ends a block" 1 "\`a/b@v1\` is not pinned" "$RUN"'echo\n      # c\n        uses: a/b@v1'
+# A block-scalar header in another shape fails closed (exit 2).
+B="a block-scalar header in a shape"
+line "header with no key" 2 "$B" "      - with:\n          args:\n            - |\n              uses: a/b@v1"
+line "anchor before the header" 2 "$B" "        run: &a |\n          uses: a/b@v1"
+line "tag before the header" 2 "$B" "        run: !!str |\n          uses: a/b@v1"
+line "quoted key before the header" 2 "$B" "        \"run\": |\n          uses: a/b@v1"
+line "tab before the header" 2 "$B" "        run:\t|\n          uses: a/b@v1"
+line "text after the header" 2 "$B" "        run: | x\n          uses: a/b@v1"
+# A quoted value left open at its line's end fails closed: libyaml-family
+# parsers read its next lines at any indent, so a `key: |` line in it would
+# hide the steps after it.
+Q="a quoted value that does not end on its line"
+line "header inside a double-quoted value" 2 "$Q" '      - run: "echo\nx: |\n  done"\n      - uses: actions/setup-node@v7'
+line "header inside a single-quoted value" 2 "$Q" "      - run: 'echo\nx: |\n  done'\n      - uses: actions/setup-node@v7"
+line "open quote in a flow mapping" 2 "$Q" '      - with: {a: b, c: "x'
+line "open quote after a colon" 2 "$Q" '      - with: {"a":"x'
+line "open quote in a flow sequence" 2 "$Q" "      - with: ['x"
+line "open quote after a comma" 2 "$Q" '      - with: [a,"x'
+line "open quote after a brace" 2 "$Q" "      - with: {'x"
+line "escaped quote does not end it" 2 "$Q" '      - name: "a\\" b'
+line "doubled single quote does not end it" 2 "$Q" "      - name: 'a ''x"
+# Closed quotes, quotes inside a word and quotes in a comment pass.
+line "apostrophe in a word" 0 "all 1 uses: lines" "      - name: it's done"
+line "doubled single quote" 0 "all 1 uses: lines" "      - name: 'it''s'"
+line "escaped backslash ends it" 0 "all 1 uses: lines" '      - name: "a\\\\"'
+line "quote in a comment" 0 "all 1 uses: lines" '      - name: x # "y'
+# A backslash in a `uses` value fails closed: in double quotes it can
+# escape the closing quote, so the scalar stays open and a `key: |` line
+# after it would hide the steps after that.
+line "escaped quote in a uses value" 2 "a shape this does not read" '      - if: false\n        uses: "./x\\"\nx: |\n  "\n      - uses: actions/setup-node@v7'
+line "backslash in a double-quoted uses value" 2 "a shape this does not read" '      - uses: "./x\\\\y"'
+line "backslash in a single-quoted uses value" 2 "a shape this does not read" "      - uses: './x\\y'"
+line "backslash in a plain uses value" 2 "a shape this does not read" '      - uses: ./x\\y'
+# A line break bash `read` does not split on fails closed anywhere: a YAML
+# parser may start a new line there, so a block-scalar line could hide a step.
+L="a line break inside a line"
+line "CR inside a run block" 2 "$L" "$RUN"'echo hi\r      - uses: actions/setup-node@v7'
+line "NEL inside a run block" 2 "$L" "$RUN"'echo hi\302\205      - uses: actions/setup-node@v7'
+line "LS inside a run block" 2 "$L" "$RUN"'echo hi\342\200\250      - uses: actions/setup-node@v7'
+line "PS inside a run block" 2 "$L" "$RUN"'echo hi\342\200\251      - uses: actions/setup-node@v7'
+line "CR inside a whole-line comment" 2 "$L" '      # c\r      - uses: actions/setup-node@v7'
+line "NEL inside a trailing comment" 2 "$L" '      - name: x # c\302\205      - uses: actions/setup-node@v7'
+line "CR before a CRLF line end" 2 "$L" '      - name: x\r\r'
+# CRLF line ends still read as LF, in a block too, and other characters
+# that share a byte with NEL, LS or PS pass.
+line "CRLF lines in a run block" 0 "all 1 uses: lines" '      - run: |\r\n          echo hi\r\n      - name: x\r'
+line "A with a ring (C3 85)" 0 "all 1 uses: lines" '      - name: \303\205ngstr\303\266m'
+line "ellipsis (E2 80 A6)" 0 "all 1 uses: lines" '      - name: wait\342\200\246'
+# Bytes in any locale: a UTF-8 space (U+3000) after a `:` is no space, so
+# no header.
+LC_ALL=C.UTF-8 line "ideographic space after a colon" 0 "all 1 uses: lines" '      - name: a:\343\200\200| b'
+# A `: |` or `: >` inside a closed quoted value or a trailing comment is no
+# header; a header with a quote in its comment still is.
+line "pipe after a colon in a quoted value" 0 "all 1 uses: lines" '      - run: "grep -c x: | wc -l"'
+line "pipe after a colon in a single-quoted value" 0 "all 1 uses: lines" "      - run: 'a: | b'"
+line "folded header shape in a trailing comment" 0 "all 1 uses: lines" '      - run: echo # note: > here'
+line "header with a quote in its comment" 0 "all 1 uses: lines" '      - run: | # "x\n          uses: a/b@v1'
+line "anchor before a header with a quote in its comment" 2 "$B" '        run: &a | # "x"\n          uses: a/b@v1'
 
 # A parse error wins over an unpinned line elsewhere: exit 2.
 printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n      - {uses: c/d@v2}\n' > "$WF"

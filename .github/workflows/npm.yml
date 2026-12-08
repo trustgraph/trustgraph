@@ -31,6 +31,13 @@ on:
       - bindings/*.d.ts
       - tests/js/smoke.mjs
       - crates/trustgraph-core/tests/vectors/didwebvh/basic-create/did.jsonl
+      # Root files the jobs read: pnpm's manifest, workspace and lockfile
+      # (`napi create-npm-dirs` and `napi artifacts` run only here, #254),
+      # and the Node version.
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .nvmrc
   workflow_dispatch:
 
 permissions:
