@@ -792,3 +792,39 @@ fn a_replaces_of_a_skipped_copy_line_names_the_rating_as_shipped() {
     bob.run(&["pull"], "");
     assert_eq!(typo_in_lens(&bob), [false, false]);
 }
+
+/// #388: `trust lens` looks up each `replaces` ID once, however many stored
+/// signed atoms name it, and every one of them still counts. Bob holds
+/// Alice's rating and refused a junk copy of it, so the copy's ID names the
+/// rating he holds. Mallory's atom naming that ID, stored first, cannot
+/// withdraw Alice's rating; Alice's atom naming the same ID, stored after
+/// it, does, with and without `--signed-only`.
+#[test]
+fn a_second_atom_naming_a_noted_copy_still_withdraws_the_held_rating() {
+    let (alice, bob, mallory) = (User::new(), User::new(), User::new());
+    let (typo, copy, copy_id) = a_rating_and_a_junk_copy(&alice);
+    // Signed while Alice's store holds neither, so the copy's ID is named as it is.
+    let fixed = alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", &copy_id, "--sign"], "");
+    let theirs = mallory.run(
+        &["atom", "-t", "https://other.example", "-c", "sushi", "-v", "0.1", "--replaces", &copy_id, "--sign"],
+        "",
+    );
+    for credential in [&fixed, &theirs] {
+        let named: Json = serde_json::from_str(credential).unwrap();
+        assert!(named["credentialSubject"]["replaces"].as_str().unwrap().ends_with(&copy_id), "{credential}");
+    }
+
+    trusts_alice(&bob, &alice);
+    bob.run(&["add"], &typo);
+    assert_eq!(bob.json_lines(&["add"], &copy)[0]["added"], false);
+    assert_eq!(copy_notes(&bob).len(), 1, "{:?}", copy_notes(&bob));
+    bob.run(&["add"], &theirs);
+    let held = |user: &User| {
+        [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]]
+            .map(|args| user.targets(args).contains(&TYPO.to_owned()))
+    };
+    assert_eq!(held(&bob), [true, true], "Mallory cannot withdraw Alice's rating");
+
+    bob.run(&["add"], &fixed);
+    assert_eq!(typo_in_lens(&bob), [false, false], "Alice's later atom naming the same copy withdraws it");
+}
