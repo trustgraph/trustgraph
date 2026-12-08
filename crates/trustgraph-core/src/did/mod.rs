@@ -62,8 +62,13 @@ impl Method {
     /// # Errors
     ///
     /// Returns [`Error::InvalidDid`] if `did` is not of the form
-    /// `did:<method>:<id>`.
+    /// `did:<method>:<id>`, or holds a control character (which no DID or
+    /// DID URL may; one from a remote host could rewrite the terminal it is
+    /// printed on, #277).
     pub fn of(did: &str) -> Result<Self> {
+        if did.chars().any(char::is_control) {
+            return Err(Error::InvalidDid(format!("{did:?} is not a DID: it holds a control character")));
+        }
         let (did, _) = split_did_url(did);
         let mut parts = did.splitn(3, ':');
         let (Some("did"), Some(name), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
@@ -410,5 +415,17 @@ mod tests {
         assert!(DidDocument::from_json(&json!({ "id": "https://example.com" })).is_err());
         assert!(DidDocument::from_json(&json!({ "id": "did:web:example.com#x" })).is_err());
         assert!(DidDocument::from_json(&json!({ "id": "did:web:example.com", "assertionMethod": 5 })).is_err());
+    }
+
+    /// A DID from a remote host (a feed's `issuer`, a `did.json` `id`) with
+    /// a control character is refused, and the error shows it escaped (#277).
+    #[test]
+    fn a_did_with_a_control_character_is_refused() {
+        for bad in ["did:web:\u{1b}]0;owned\u{7}example.com", "did:key:z6Mk\r", "did:web:a.example#\u{9b}31m"] {
+            let err = Method::of(bad).unwrap_err().to_string();
+            assert!(err.contains("control character"), "{err}");
+            assert!(!err.chars().any(char::is_control), "{err:?}");
+        }
+        assert!(DidDocument::from_json(&json!({ "id": "did:web:example.com\u{1b}[2K" })).is_err());
     }
 }

@@ -30,7 +30,7 @@ A flag always wins over its environment variable: `--home` over
 | `TRUST_HTTP_TIMEOUT` | How long a fetch may stall, in whole seconds, at least 1 (default 30). Applies to feed and DID fetches ([feeds](feeds.md)) |
 | `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store or `following.json` lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
 | `HTTPS_PROXY`, `NO_PROXY` | The usual proxy settings, for feed and DID fetches |
-| `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback `http://` origin instead of the DID's domain |
+| `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback origin instead of the DID's domain: `http://` and a host of `127.0.0.1`, `localhost` or `[::1]`, with an optional port and no user name or path (anything else is an error) |
 
 ## Command flags
 
