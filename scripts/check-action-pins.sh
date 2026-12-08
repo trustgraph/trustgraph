@@ -15,10 +15,10 @@
 # `[]`, whatever the key says.
 # The text of a block scalar (`run: |`, `script: >-`) is skipped (#294): every
 # line after a `<key>: |` or `<key>: >` header (chomping and indentation
-# indicators allowed, then only a ` # comment`) that is blank or more
-# indented than the key's own column. So a `uses:`, `? ` or `- **X**:` line
-# of shell, script or Markdown text passes. The first other line ends the
-# block and is read. Any other block-scalar header (`- |`, a key of other
+# indicators allowed, then only spaces or tabs and a `# comment` after at
+# least one of them) that is blank or more indented than the key's own
+# column. So a `uses:`, `? ` or `- **X**:` line of shell, script or Markdown
+# text passes. The first other line ends the block and is read. Any other block-scalar header (`- |`, a key of other
 # characters than letters, digits, `_`, `.` and `-`, an anchor or tag before
 # the `|`, any `: |` or `: >` outside quotes and comments that this does not
 # read as one) fails. So does a quoted scalar left open at the end of its
@@ -71,9 +71,11 @@ hidden_re=("$at_key\\?([[:space:]]|$)"
 line_re="^ *(- +)?uses: +([A-Za-z0-9./][^[:space:]\"'#\\]*|\"[^\"\\]*\"|'[^'\\]*')( +#.*)?$"
 pinned_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$'
 # A block-scalar indicator where a value can start (after any anchors and
-# tags), and the one header shape read: indent, `- `s, a plain key, `|`/`>`.
+# tags), and the one header shape read: indent, `- `s, a plain key, `|`/`>`,
+# indicators, then trailing spaces or tabs (a blank is a space or a tab in
+# the C locale) and a comment.
 scalar_re="(^[[:space:]]*(-[[:space:]]+)*|:[[:space:]]+)([!&][^[:space:]]*[[:space:]]+)*[|>]"
-header_re='^( *(- +)*)[A-Za-z0-9_][A-Za-z0-9_.-]*: +[|>]([1-9][+-]?|[+-][1-9]?)?( +#.*)?$'
+header_re='^( *(- +)*)[A-Za-z0-9_][A-Za-z0-9_.-]*: +[|>]([1-9][+-]?|[+-][1-9]?)?([[:blank:]]*|[[:blank:]]+#.*)$'
 
 # Line breaks YAML may split a line on that bash `read` does not: CR (a
 # trailing one is stripped first), and NEL, LS and PS as UTF-8 bytes.

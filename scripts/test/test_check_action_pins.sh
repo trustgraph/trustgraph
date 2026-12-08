@@ -131,6 +131,22 @@ line "folded, chomped" 0 "all 1 uses: lines" "      - run: >-\n          uses: a
 line "keep, indent indicator" 0 "all 1 uses: lines" "      - run: |+2\n          uses: a/b@v1"
 line "indent then chomp indicator" 0 "all 1 uses: lines" "      - run: |2-\n          uses: a/b@v1"
 line "header with a comment" 0 "all 1 uses: lines" "      - run: | # x\n          uses: a/b@v1"
+# Spaces or tabs after a header (YAML allows them; hand-edited files have
+# them) still open the block, on every header form and with a CRLF line end.
+line "space after |" 0 "all 1 uses: lines" "      - run: | \n          uses: a/b@v1"
+line "spaces after >" 0 "all 1 uses: lines" "      - run: >  \n          uses: a/b@v1"
+line "space after |-" 0 "all 1 uses: lines" "      - run: |- \n          uses: a/b@v1"
+line "space after >+" 0 "all 1 uses: lines" "      - run: >+ \n          uses: a/b@v1"
+line "space after |2" 0 "all 1 uses: lines" "      - run: |2 \n          uses: a/b@v1"
+line "space after >2-" 0 "all 1 uses: lines" "      - run: >2- \n          uses: a/b@v1"
+line "tab after |" 0 "all 1 uses: lines" "      - run: |\t\n          uses: a/b@v1"
+line "space and tab after |" 0 "all 1 uses: lines" "      - run: | \t\n          uses: a/b@v1"
+line "tab before a header comment" 0 "all 1 uses: lines" "      - run: |\t# x\n          uses: a/b@v1"
+line "space after a header comment" 0 "all 1 uses: lines" "      - run: | # x \n          uses: a/b@v1"
+line "space after |, CRLF" 0 "all 1 uses: lines" "      - run: | \r\n          uses: a/b@v1\r"
+# The block such a header opens still ends at its key's column.
+line "next step after a header with a space" 1 "\`a/b@v1\` is not pinned" "      - run: | \n          echo\n      - uses: a/b@v1"
+line "key at the column of a header with a tab" 1 "\`a/b@v1\` is not pinned" "      - run: >-\t\n          x\n        uses: a/b@v1"
 line "blank lines inside a block" 0 "all 1 uses: lines" "$RUN"'echo\n\n  \n          uses: a/b@v1'
 # The block ends at the first line at or left of its key's column, and that
 # line and the ones after it are read.
