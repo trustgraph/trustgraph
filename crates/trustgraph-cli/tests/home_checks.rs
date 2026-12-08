@@ -315,4 +315,7 @@ fn only_a_key_files_hard_link_refusal_names_a_leftover_temporary_file() {
     env.hard_link("keys/default.json");
     let err = stderr(&["sign"], &atom);
     assert!(err.contains("if a `.default.json.*.tmp` file is beside it"), "{err}");
+    let list = env.cmd(&["key", "list"]).assert().success().get_output().stderr.clone();
+    let list = String::from_utf8(list).unwrap();
+    assert!(list.contains("skipped key `default`") && list.contains("`.default.json.*.tmp`"), "{list}");
 }
