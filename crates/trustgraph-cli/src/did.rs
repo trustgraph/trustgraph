@@ -342,7 +342,9 @@ const KEY_FILE_CAP: u64 = 1 << 20;
 /// anything, to copy aside ([`keep_a_stray_next_key`], #374). A file it
 /// cannot read as a regular file of at most [`KEY_FILE_CAP`] bytes (a
 /// directory, a FIFO, a link the checks refuse) stops the `create` before
-/// its `-o` write: it is left for the user to move.
+/// its `-o` write: it is left for the user to move. So does one another
+/// user owns, on Unix ([`crate::io::check_owner`], #381): they may have
+/// chosen its key.
 fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
     let stem = format!("{name}.next");
     let from = home.identity_key_path(&stem);
@@ -350,6 +352,11 @@ fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", from.display())),
         Ok(_) => {}
+    }
+    // One another user owns is not copied, so not made the caller's (#381).
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(&from) {
+        crate::io::check_owner(&from, &meta)?;
     }
     let read = crate::io::read_keeping(&from, KEY_FILE_CAP).with_context(|| format!("reading {}", from.display()))?;
     match read {
@@ -611,6 +618,23 @@ mod tests {
         assert!(!home.identity_key_path("k.replaced-1.next").exists());
         keep_a_stray_next_key(&home, "k", b"key").unwrap();
         assert_eq!(fs::read(home.identity_key_path("k.replaced-1.next")).unwrap(), b"key", "the caller's own link");
+    }
+
+    /// #381: `create --force` does not copy aside a stray next key another
+    /// user owns (the copy would be the caller's): it stops, naming the
+    /// file, and copies nothing; the caller's own is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_stray_next_key_another_user_owns_is_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_identity_key("k.next", &Keypair::from_seed(&[6; 32])).unwrap();
+        let other = crate::io::AsUser::other();
+        let err = format!("{:#}", read_a_stray_next_key(&home, "k").unwrap_err());
+        drop(other);
+        let file = home.identity_key_path("k.next");
+        assert!(err.contains(&format!("refusing to use {}: another user", file.display())), "{err}");
+        assert_eq!(read_a_stray_next_key(&home, "k").unwrap(), Some(fs::read(&file).unwrap()));
     }
 
     /// #374: a number is taken by any `dids/NAME.replaced-N.*` file, of

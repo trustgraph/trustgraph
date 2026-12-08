@@ -168,7 +168,9 @@ impl Home {
         }
     }
 
-    /// Names and DIDs of all keys, sorted by name.
+    /// Names and DIDs of all keys, sorted by name. On Unix, a key file
+    /// another user owns is skipped, with a warning naming it (#381):
+    /// [`Home::load_key`] refuses it.
     pub fn list_keys(&self) -> Result<Vec<(String, Did)>> {
         let entries = match fs::read_dir(self.keys_dir()) {
             Ok(entries) => entries,
@@ -180,6 +182,12 @@ impl Home {
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "json") {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                // A missing file (a dangling link) is left to `load_key`.
+                #[cfg(unix)]
+                if let Some(Err(e)) = fs::metadata(&path).ok().map(|meta| crate::io::check_owner(&path, &meta)) {
+                    eprintln!("{}", crate::io::escape_controls(&format!("warning: skipped key `{name}`: {e}")));
+                    continue;
+                }
                 keys.push((name.clone(), self.load_key(&name)?.did()));
             }
         }
@@ -212,8 +220,24 @@ fn save_key_file(path: &Path, name: &str, keypair: &Keypair, install: Install) -
     write(path, json.as_bytes(), crate::io::FileMode::Private).with_context(|| format!("writing {}", path.display()))
 }
 
+/// Reads the key file at `path`, or `None` when there is none. On Unix, a
+/// key file another user owns is refused, with an error naming it and
+/// saying what to do ([`crate::io::check_owner`], #381): they may have
+/// chosen its secret key, or be able to read it. The owner is checked on
+/// the file opened, the one then read.
 fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
-    let Some(file) = crate::io::read_json_file::<KeyFile>(path)? else { return Ok(None) };
+    use std::io::Read;
+    let reading = || format!("reading {}", path.display());
+    let mut opened = match fs::File::open(path) {
+        Ok(opened) => opened,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(reading),
+    };
+    #[cfg(unix)]
+    crate::io::check_owner(path, &opened.metadata().with_context(reading)?)?;
+    let mut text = String::new();
+    opened.read_to_string(&mut text).with_context(reading)?;
+    let file: KeyFile = crate::io::parse_json_file(&text).with_context(|| format!("parsing {}", path.display()))?;
     let keypair = Keypair::from_secret_multibase(&file.secret_key_multibase)?;
     if keypair.did() != file.did {
         bail!("{} is corrupt: its DID does not match its secret key", path.display());
@@ -583,5 +607,37 @@ mod tests {
         assert_eq!(mode(&home.keys_dir()), 0o700);
         home.save_identity("k", &identity).unwrap();
         assert_eq!(mode(&home.dids_dir()), 0o700);
+    }
+
+    /// #381: a key file another user owns (in `keys/` or `dids/`) is
+    /// refused by `load_key` and `load_identity_key`, naming it and saying
+    /// what to do, and skipped by `list_keys`; the caller's own loads.
+    #[cfg(unix)]
+    #[test]
+    fn key_files_another_user_owns_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let key = Keypair::from_seed(&[5; 32]);
+        home.save_key("k", &key, false).unwrap();
+        home.save_identity_key("k.next", &key).unwrap();
+
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("load_key", home.key_path("k"), home.load_key("k").unwrap_err()),
+            ("load_identity_key", home.identity_key_path("k.next"), home.load_identity_key("k.next").unwrap_err()),
+        ];
+        let listed = home.list_keys().unwrap();
+        drop(other);
+        for (call, file, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains(&format!("refusing to use {}: another user", file.display())), "{call}: {err}");
+            assert!(err.contains("or have it removed"), "{call}: {err}");
+        }
+        assert_eq!(listed, [], "list_keys skips it");
+
+        // The caller's own key files load.
+        assert_eq!(home.load_key("k").unwrap().did(), key.did());
+        assert_eq!(home.load_identity_key("k.next").unwrap().unwrap().did(), key.did());
+        assert_eq!(home.list_keys().unwrap(), [("k".to_owned(), key.did())]);
     }
 }

@@ -211,9 +211,10 @@ pub fn check_path(path: &Path) -> io::Result<()> {
 
 /// Refuses `path`, whose metadata (links followed) is `meta`, unless the
 /// caller owns it (#378): a directory another user made beforehand, such
-/// as `keys/` in a shared `--home`, is theirs to read and fill. The same
-/// user as the link checks ([`check_path`]). The error names `path` and
-/// says what to do.
+/// as `keys/` in a shared `--home`, is theirs to read and fill, and a key
+/// file another user owns holds a secret they may have chosen (#381). The
+/// same user as the link checks ([`check_path`]). The error names `path`
+/// and says what to do.
 #[cfg(unix)]
 pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -221,8 +222,8 @@ pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "refusing to use {}: another user (uid {}) owns it and could read what trust writes there; \
-                 use a trust home you own (--home, TRUST_HOME), or have that directory removed",
+                "refusing to use {}: another user (uid {}) owns it, and could read or have chosen what is in it; \
+                 use a trust home you own (--home, TRUST_HOME), or have it removed",
                 path.display(),
                 meta.uid()
             ),

@@ -325,7 +325,10 @@ key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. An existing `keys/` or `dids/` that another user owns is refused on
 Unix, with an error naming it, and left as it is: in a shared `--home`,
-that user could have made it to read the keys written there. A key file
+that user could have made it to read the keys written there. So is a key
+file in `keys/` or `dids/` that another user owns: they may have chosen
+its secret key. Commands that use it stop with an error naming it, and
+`trust key list` skips it with a warning; have it removed. A key file
 is written whole: `trust` writes a temporary file (`.NAME.json.*.tmp`)
 beside it, syncs it, and renames it over the old one,
 so a crash or a full disk during `--force` leaves the old key as it was.
