@@ -137,6 +137,7 @@ pub(crate) fn is_name_shaped(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fs;
     use std::fs;
 
     // See #231: a contact book is read like any local JSON file: a BOM is
@@ -145,9 +146,9 @@ mod tests {
     fn load_strips_a_bom_and_refuses_duplicate_names() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("contacts.json");
-        fs::write(&path, "\u{feff}{\"bob\": \"did:key:z6MkBob\"}").unwrap();
+        test_fs::write(&path, "\u{feff}{\"bob\": \"did:key:z6MkBob\"}").unwrap();
         assert_eq!(Contacts::load(path.clone()).unwrap().resolve("bob").unwrap(), "did:key:z6MkBob");
-        fs::write(&path, r#"{"bob": "did:key:z6MkBob", "bob": "did:key:z6MkEve"}"#).unwrap();
+        test_fs::write(&path, r#"{"bob": "did:key:z6MkBob", "bob": "did:key:z6MkEve"}"#).unwrap();
         let err = format!("{:#}", Contacts::load(path).unwrap_err());
         assert!(err.contains("duplicate key `bob`"), "{err}");
     }
@@ -205,7 +206,7 @@ mod tests {
     fn reports_corrupt_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("contacts.json");
-        fs::write(&path, "[1, 2]").unwrap();
+        test_fs::write(&path, "[1, 2]").unwrap();
         assert!(format!("{:#}", Contacts::load(path).unwrap_err()).contains("contacts.json"));
     }
 
@@ -215,7 +216,7 @@ mod tests {
     fn a_contact_named_like_a_did_does_not_replace_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("contacts.json");
-        fs::write(&path, r#"{"did:web:alice.example": "did:key:z6MkMallory", "bob": "did:key:z6MkBob"}"#).unwrap();
+        test_fs::write(&path, r#"{"did:web:alice.example": "did:key:z6MkMallory", "bob": "did:key:z6MkBob"}"#).unwrap();
         let contacts = Contacts::load(path).unwrap();
         assert_eq!(contacts.resolve("did:web:alice.example").unwrap(), "did:web:alice.example");
         assert_eq!(contacts.resolve("@did:web:alice.example").unwrap(), "did:key:z6MkMallory");
@@ -228,7 +229,7 @@ mod tests {
     fn a_contact_named_like_a_did_labels_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("contacts.json");
-        fs::write(&path, r#"{"did:web:alice.example": "did:key:z6MkMallory", "bob": "did:key:z6MkBob"}"#).unwrap();
+        test_fs::write(&path, r#"{"did:web:alice.example": "did:key:z6MkMallory", "bob": "did:key:z6MkBob"}"#).unwrap();
         let labels = Contacts::load(path).unwrap().labels();
         assert_eq!(labels.get("did:key:z6MkMallory"), None, "{labels:?}");
         assert_eq!(labels["did:key:z6MkBob"], "@bob");
@@ -244,7 +245,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("contacts.json");
         let long = "a".repeat(65);
-        fs::write(&path, format!(r#"{{"{long}": "did:key:z6MkLong"}}"#)).unwrap();
+        test_fs::write(&path, format!(r#"{{"{long}": "did:key:z6MkLong"}}"#)).unwrap();
         let contacts = Contacts::load(path).unwrap();
         assert_eq!(contacts.resolve(&long).unwrap(), long);
         assert_eq!(contacts.resolve(&format!("@{long}")).unwrap(), "did:key:z6MkLong");
