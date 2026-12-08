@@ -284,7 +284,7 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   that alone passes the limit is kept alone. The limit never fails a
   lookup, so a large document can't make a run skip an honest issuer, or
   ignore its `replaces`; under that pressure a run reads the cache (or,
-  when the cache can't be written, the network) more often, and is
+  when it can't be cached, the network) more often, and is
   slower. An
   error that repeats part of a served `did.json` (its `id`, or a duplicate
   key) repeats at most 100 characters of it.
