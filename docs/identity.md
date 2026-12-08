@@ -397,7 +397,11 @@ write `trust` did not finish, is likely the other link: remove that), or a
 file or directory there that others
 can write (group- or world-writable: `chmod go-w` it). Commands that use
 it stop with an error naming it, and `trust key list` skips a key file with
-a warning; have it removed. A key file or identity record that is not a
+a warning; have it removed. A command that writes a key or identity there
+(`trust key new`, `trust did webvh rotate`, …) makes a `keys/` or `dids/`
+of yours that others can write private instead, and warns on stderr,
+naming it and its old mode: until then someone else could have renamed or
+replaced the files in it, so check the keys in it. A key file or identity record that is not a
 regular file (a FIFO, a device, a directory) is refused, with an error
 naming it; `trust key list`, which reads only key files, refuses such a key
 file too. `trust` never waits on a FIFO there.

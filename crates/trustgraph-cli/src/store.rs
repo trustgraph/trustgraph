@@ -165,9 +165,18 @@ pub(crate) struct StoreLock {
 }
 
 impl StoreLock {
-    /// Creates the lock file, retrying while another process holds it.
+    /// Creates the lock file, retrying while another process holds it. On
+    /// Unix it is made `0644` less the umask, as [`crate::io::FileMode::Home`]
+    /// files are: never group- or world-writable, so [`locked_message`]'s
+    /// checked read of it passes under a umask of `002` too (#443).
     fn acquire(path: PathBuf, timeout: Duration) -> Result<Self> {
-        Self::acquire_with(path, timeout, |path| OpenOptions::new().write(true).create_new(true).open(path))
+        Self::acquire_with(path, timeout, |path| {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+            options.open(path)
+        })
     }
 
     /// [`StoreLock::acquire`], creating the file with `create`, so tests can
@@ -1723,5 +1732,43 @@ mod tests {
         let refused = format!("refusing to use {}: it is a symbolic link", path.display());
         assert!(err.contains("could not undo a partial write") && err.contains(&refused), "{err}");
         assert_eq!(fs::read_to_string(&startup).unwrap(), "export A=1\n");
+    }
+
+    /// Not a test alone: [`a_lock_left_under_a_umask_of_002_names_its_holder`]
+    /// runs it in a child process, under a umask of `002`, to take the lock
+    /// at `TRUST_TEST_LOCK_AT` and leave it, as a crashed run does.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by a_lock_left_under_a_umask_of_002_names_its_holder"]
+    fn take_a_lock_and_leave_it() {
+        let Some(path) = std::env::var_os("TRUST_TEST_LOCK_AT") else { return };
+        std::mem::forget(StoreLock::acquire(PathBuf::from(path), Duration::from_secs(5)).unwrap());
+    }
+
+    /// #443: a lock file is never group-writable, so under a umask of
+    /// `002` (Ubuntu, Fedora) the error for a held lock still names the
+    /// process holding it, which the checked read of a group-writable file
+    /// would refuse.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_left_under_a_umask_of_002_names_its_holder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = lock_path(&dir.path().join("atoms.ndjson"));
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "umask 002 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["store::tests::take_a_lock_and_leave_it", "--exact", "--ignored", "--quiet"])
+            .env("TRUST_TEST_LOCK_AT", &path)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o022, 0, "the lock file is {mode:o}");
+        let err = StoreLock::acquire(path, Duration::from_millis(50)).err().unwrap();
+        let err = format!("{err:#}");
+        assert!(err.contains(&format!("held by process {pid}")), "{err}");
     }
 }
