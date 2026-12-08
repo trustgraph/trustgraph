@@ -12,8 +12,12 @@
 //!   much of the total remains;
 //! - **total**: the `timeout` the caller passes to [`agent`], from the DNS
 //!   lookup to the last byte of the body.
+//!
+//! Every body is read with [`read_body`], which caps the bytes after any
+//! `Content-Encoding` is decoded (#269).
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,6 +105,32 @@ fn parse_seconds(var: &str, value: Option<&OsStr>, default: Duration) -> Result<
         Some(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
         _ => bail!("{var} must be a whole number of seconds, at least 1"),
     }
+}
+
+/// Reads the whole body of `response` as UTF-8, failing with
+/// [`ureq::Error::BodyExceedsLimit`] once it passes `limit` bytes.
+///
+/// The cap counts the body as `trust` sees it, after ureq has decoded any
+/// `Content-Encoding: gzip`. ureq's own `.limit(n)` sits below the decoder
+/// and counts the compressed bytes, so a small gzip body could decode to
+/// about 1000 times the limit (#269). Never read a body any other way.
+///
+/// # Errors
+///
+/// If the body passes `limit`, is not UTF-8, or the read fails (see
+/// [`error`]).
+pub fn read_body(response: &mut ureq::http::Response<ureq::Body>, limit: u64) -> Result<String> {
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| error(ureq::Error::from(err)))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
+        return Err(error(ureq::Error::BodyExceedsLimit(limit)));
+    }
+    String::from_utf8(bytes).map_err(|err| anyhow!("the response body is not UTF-8: {err}"))
 }
 
 /// Turns a `ureq` error into one for people: a stall reads `timed out (the

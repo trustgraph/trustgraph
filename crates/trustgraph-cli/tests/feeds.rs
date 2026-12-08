@@ -792,3 +792,69 @@ fn follow_rejects_duplicate_keys_in_the_index_and_atoms() {
     assert_eq!(bob.run(&["query"]), "");
     assert_eq!(bob.run(&["following"]), "");
 }
+
+/// `body` gzipped, at the best compression.
+fn gzip(body: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(body).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// A static HTTP server on a random local port that sends every file under
+/// `root` with `Content-Encoding: gzip`, whatever the request asked for.
+fn serve_gzip(root: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && !line.trim().is_empty() {
+                line.clear();
+            }
+            let response = match fs::read(root.join(path.trim_start_matches('/'))) {
+                Ok(body) => {
+                    let body = gzip(&body);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    [head.into_bytes(), body].concat()
+                }
+                Err(_) => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            };
+            let _ = stream.write_all(&response);
+        }
+    });
+    url
+}
+
+/// The index cap (`INDEX_LIMIT`, 1 MiB) bounds the decoded body, not the
+/// gzip bytes on the wire (#269).
+#[test]
+fn a_gzip_index_is_capped_after_decoding() {
+    let alice = User::new();
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &["--well-known"]);
+    let url = serve_gzip(site.path().to_path_buf());
+
+    // A gzip index under the cap is accepted.
+    let bob = User::new();
+    assert_eq!(bob.json_lines(&["follow", &url])[0]["added"], 1);
+
+    // The same index with 2 MiB of JSON whitespace: a few KiB of gzip, but
+    // past the cap once decoded.
+    let index = site.path().join(".well-known/trust/index.json");
+    let mut padded = fs::read(&index).unwrap();
+    padded.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));
+    assert!(gzip(&padded).len() < 64 * 1024);
+    fs::write(&index, padded).unwrap();
+    let carol = User::new();
+    carol.cmd().args(["follow", &url]).assert().failure().stderr(predicate::str::contains("larger than"));
+    assert!(carol.targets().is_empty());
+}

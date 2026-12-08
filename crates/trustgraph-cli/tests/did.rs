@@ -363,3 +363,57 @@ fn did_json_with_a_duplicate_key_is_refused() {
     assert_eq!(result["valid"], false, "{result}");
     assert!(result["error"].as_str().unwrap().contains("duplicate key `id`"), "{result}");
 }
+
+/// A server that sends `body` gzipped, with `Content-Encoding: gzip`, for
+/// every request. Returns its origin.
+fn serve_gzip(body: &[u8]) -> String {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(body).unwrap();
+    let body = encoder.finish().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+        }
+    });
+    origin
+}
+
+/// The `did.json` cap (8 MiB) bounds the decoded body, not the gzip bytes
+/// on the wire (#269).
+#[test]
+fn a_gzip_did_json_is_capped_after_decoding() {
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    let atom = env.run(&["atom", "--key", "org", "-t", "https://sushi.example", "-v", "1", "--sign"], "");
+
+    // Under the cap, a gzip did.json resolves.
+    let origin = serve_gzip(env.read("did.json").as_bytes());
+    let output = env.cmd().env("TRUST_DID_TEST_ORIGIN", &origin).arg("verify").write_stdin(atom.as_str()).output();
+    let result: Json = serde_json::from_slice(&output.unwrap().stdout).unwrap();
+    assert_eq!(result["valid"], true, "{result}");
+
+    // The same document with 9 MiB of JSON whitespace: a few KiB of gzip,
+    // but past the cap once decoded.
+    let mut padded = env.read("did.json").into_bytes();
+    padded.extend(std::iter::repeat_n(b' ', 9 * 1024 * 1024));
+    let origin = serve_gzip(&padded);
+    let other = Env::new();
+    let output = other.cmd().env("TRUST_DID_TEST_ORIGIN", &origin).arg("verify").write_stdin(atom.as_str()).output();
+    let result: Json = serde_json::from_slice(&output.unwrap().stdout).unwrap();
+    assert_eq!(result["valid"], false, "{result}");
+    assert!(result["error"].as_str().unwrap().contains("larger than"), "{result}");
+}

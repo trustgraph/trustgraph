@@ -44,6 +44,9 @@ ureq = { version = "3.5", default-features = false, features = ["rustls-no-provi
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
 assert_cmd = "2.2"
+# Test-only: gzip bodies for the loopback HTTP size-limit tests (#269). ureq
+# already depends on it for its `gzip` feature.
+flate2 = "1.0.30"
 hex = "0.4"
 # Test-only JSON Schema (draft 2020-12) validation of schema/v1. No default
 # features: no HTTP or file $ref resolution, no TLS.
