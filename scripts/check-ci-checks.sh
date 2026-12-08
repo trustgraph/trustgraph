@@ -25,7 +25,7 @@
 # YamlObjectReader.cs, MatchNull, MatchBoolean, MatchInteger and
 # MatchFloat; that is also why a workflow's `on:` key is text. So the
 # YAML 1.1-only forms (`yes`, `No`, `off`, `y`, `1_000`, `1:20`, `0b1`,
-# `0X1F`) are text and pass.
+# `-0x1F`) are text and pass, as are near-misses such as `0X1F` and `0o8`.
 #
 # AOS_CI_CHECKS_DEFAULT is split on spaces (here and in the pr-skills
 # scripts), so a required check name with a space (`test (a, 22)`) cannot be

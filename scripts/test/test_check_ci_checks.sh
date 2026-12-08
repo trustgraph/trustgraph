@@ -385,8 +385,8 @@ printf 'jobs:\n  t:\n    name: t-${{ matrix.v }}\n    strategy:\n      matrix:\n
 set_env "t-22 t-3.10 t-true t-18.x t-1.2.3 t-v3.10"
 run "quoted, integer and text matrix values" 0 "matches the 6 required checks"
 
-# YAML 1.1-only forms are text under YAML 1.2, which GitHub follows: they
-# pass, and the name has them as written.
+# YAML 1.1-only forms (and `0X1F`, `0o8`, no form in either) are text under
+# YAML 1.2, which GitHub follows: they pass, and the name has them as written.
 # shellcheck disable=SC2016 # ${{ }} is workflow text, not shell
 printf 'jobs:\n  t:\n    name: t-${{ matrix.v }}\n    strategy:\n      matrix:\n        v: [yes, No, on, OFF, y, N, 1_000, 1:20, 0b101, 0X1F, 0o8, -0x1F]\n  coverage:\n    name: coverage\n' > "$WF"
 set_env "t-yes t-No t-on t-OFF t-y t-N t-1_000 t-1:20 t-0b101 t-0X1F t-0o8 t--0x1F"
