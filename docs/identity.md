@@ -219,6 +219,11 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
 - They cache what they fetch in `<trust home>/cache/did/`. A `did:web` is
   kept for an hour; a `did:webvh` for its `ttl` (default an hour), but
   never longer than a day. The cache is re-verified every time it is read.
+  An entry dated in the future (cached while the clock ran ahead) is stale.
+  On Unix, an entry another user owns, or any entry in a `cache/did/` that
+  another user owns, is skipped with a warning and the DID is fetched
+  again: in a shared `--home`, they could have planted a `did:web` document
+  with their own key.
 - If a signature does not verify against a cached copy (the signer may have
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not

@@ -99,14 +99,53 @@ pub fn parse_json_file<T: DeserializeOwned>(text: &str) -> serde_json::Result<T>
     trustgraph_core::json::from_str_as(strip_bom(text))
 }
 
-/// Reads and parses the local JSON file at `path` (see [`parse_json_file`]).
-/// A missing file is `None`.
+/// Reads and parses the JSON file at `path` in the trust home, such as
+/// `contacts.json` or `following.json` (see [`parse_json_file`]), opened
+/// with the checks of [`open_home_file`]. A missing file is `None`.
 pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(parse_json_file(&text).with_context(|| format!("parsing {}", path.display()))?)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    let Some(mut file) = open_home_file(path)? else { return Ok(None) };
+    let mut text = String::new();
+    file.read_to_string(&mut text).with_context(|| format!("reading {}", path.display()))?;
+    Ok(Some(parse_json_file(&text).with_context(|| format!("parsing {}", path.display()))?))
+}
+
+/// Opens the file at `path` in the trust home (contacts, the feeds
+/// followed, the store, a DID cache entry) to read it, or `None` when there
+/// is none. Every check is made on the file opened, the one then read:
+///
+/// - Only a regular file is opened (#395): anything else (a FIFO, a device,
+///   a directory) is refused with an error naming it. On Unix it is opened
+///   without blocking, so a FIFO there is never waited on for a writer.
+/// - On Unix, a file another user owns is refused, with an error naming it
+///   and saying what to do ([`check_owner`], #391): in a shared `--home`
+///   they may have chosen what is in it.
+///
+/// # Errors
+///
+/// A file refused as above, or one that cannot be opened.
+pub fn open_home_file(path: &Path) -> Result<Option<File>> {
+    let opening = || format!("opening {}", path.display());
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // A FIFO's `open` would wait for a writer. A regular file's reads
+    // ignore the flag.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(opening),
+    };
+    let meta = file.metadata().with_context(opening)?;
+    if !meta.is_file() {
+        let path = path.display();
+        bail!(
+            "opening {path}: it is not a regular file (a FIFO, a device or a directory), so it is not used; have it removed"
+        );
     }
+    #[cfg(unix)]
+    check_owner(path, &meta)?;
+    Ok(Some(file))
 }
 
 /// Who may read a file [`write_atomic`] writes.
