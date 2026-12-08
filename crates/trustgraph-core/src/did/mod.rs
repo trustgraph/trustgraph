@@ -148,8 +148,36 @@ impl VerificationMethod {
             .public_key_multibase
             .as_deref()
             .ok_or_else(|| Error::InvalidKey(format!("verification method `{}` has no publicKeyMultibase", self.id)))?;
-        PublicKey::from_multibase(multibase)
+        ed25519_multikey(multibase)
     }
+}
+
+/// The longest string [`ed25519_multikey`] decodes. An Ed25519 Multikey,
+/// `z` and the base58btc of 34 bytes, is 48 characters; the rest is margin.
+const MAX_MULTIKEY_LEN: usize = 64;
+
+/// [`PublicKey::from_multibase`] on a key read from a DID document or log,
+/// after refusing one too long to be an Ed25519 Multikey: base58 decoding
+/// is quadratic in its input (#421).
+pub(crate) fn ed25519_multikey(multibase: &str) -> Result<PublicKey> {
+    if multibase.len() > MAX_MULTIKEY_LEN {
+        return Err(Error::InvalidKey(format!(
+            "a multibase key of {} bytes is longer than an Ed25519 Multikey",
+            multibase.len()
+        )));
+    }
+    PublicKey::from_multibase(multibase)
+}
+
+/// A `did:key` read from a DID log (a did:webvh witness id), parsed after
+/// refusing one too long to hold an Ed25519 Multikey: parsing it decodes
+/// the key, and base58 decoding is quadratic in its input (#421).
+pub(crate) fn ed25519_did_key(id: &str) -> Result<Did> {
+    const DID_KEY: &str = "did:key:";
+    if id.len() > DID_KEY.len() + MAX_MULTIKEY_LEN {
+        return Err(Error::InvalidKey(format!("a did:key of {} bytes is longer than an Ed25519 did:key", id.len())));
+    }
+    id.parse()
 }
 
 /// An entry in a verification relationship such as `assertionMethod`: a
