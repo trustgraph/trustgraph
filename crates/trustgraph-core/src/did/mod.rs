@@ -334,18 +334,21 @@ impl DidDocument {
         ids.into_iter().find(|id| keys.get(id).is_ok_and(|k| k == *key))
     }
 
-    /// This document's assertion methods, indexed by absolute ID, so that
-    /// checking many signatures against it costs one lookup each rather
-    /// than a scan of `assertionMethod` and `verificationMethod` (#352).
+    /// This document's assertion methods, indexed by
+    /// [`DidDocument::index_key`] (one key per ID [`DidDocument::absolute`]
+    /// tells apart), so that checking many signatures against it costs one
+    /// lookup each rather than a scan of `assertionMethod` and
+    /// `verificationMethod` (#352, #441).
     pub(crate) fn assertion_keys(&self) -> AssertionKeys<'_> {
         AssertionKeys::new(self)
     }
 }
 
-/// The assertion methods of one [`DidDocument`], indexed by absolute ID:
-/// what [`DidDocument::assertion_key`] answers from, built once per
-/// document (or once per verification, for many signatures) instead of once
-/// per signature (#352).
+/// The assertion methods of one [`DidDocument`], indexed by
+/// [`DidDocument::index_key`] (a slice of each reference, never a copy of
+/// the document `id`, #441): what [`DidDocument::assertion_key`] answers
+/// from, built once per document (or once per verification, for many
+/// signatures) instead of once per signature (#352).
 ///
 /// It borrows the document, so the document cannot change while the index
 /// exists and the two never disagree. Its positions are borrowed too when
@@ -356,8 +359,9 @@ pub(crate) struct AssertionKeys<'a> {
     positions: Cow<'a, KeyPositions>,
 }
 
-/// Where each absolute ID first appears in a document's key lists: the
-/// entry a scan in document order would find.
+/// Where each ID first appears in a document's key lists (two references
+/// are one ID when [`DidDocument::absolute`] makes them equal): the entry a
+/// scan in document order would find.
 ///
 /// Each ID is filed under [`DidDocument::index_key`], never under its
 /// absolute form: the index then holds no more bytes than the references
