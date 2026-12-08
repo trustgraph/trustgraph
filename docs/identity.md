@@ -96,7 +96,7 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   `dids/NAME.replaced-N.next.key.json` (stderr names the file once the log
   is written), and the stray file is removed, or replaced by the new next
   key, only after the new identity is saved. A stray file `trust` cannot copy (not a regular
-  file, over 1 MiB, or reached through a link the checks refuse) stops the
+  file, over 1 MiB, a symbolic link, or one the key file checks below refuse) stops the
   `create` before it writes anything. A `NAME.replaced-N`
   number is taken while any `dids/NAME.replaced-N.*` file is there, `NAME`
   in any case (on macOS and Windows, `Alice.replaced-1.json` and
@@ -227,11 +227,12 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   A cached `did:webvh` log dated ahead of the local clock (the clock was
   set back) is fetched again (offline, it is not used), but the new log
   must still extend it, or the cached log is kept and used (see below).
-  On Unix, an entry another user owns or a symbolic link, or any entry in a
-  `cache/did/` that another user owns, is skipped with a warning and the DID is fetched
+  On Unix, an entry another user owns or a symbolic link, one others can write
+  or with another hard link, or any entry in a `cache/did/` that another user
+  owns or others can write, is skipped with a warning and the DID is fetched
   again: in a shared `--home`, they could have planted a `did:web` document
-  with their own key. So is every entry when another user owns `cache/` or
-  the trust home above it, or `cache/` is a symbolic link: they could swap
+  with their own key. So is every entry when another user owns, or others can
+  write, `cache/` or the trust home above it, or `cache/` is a symbolic link: they could swap
   in an older copy of `cache/did/`, and so an older `did:webvh` log. Such a
   cache gets one warning per DID per run, and nothing is written to it. A
   skipped entry also gets one warning per DID per run, however often it is
@@ -389,9 +390,12 @@ its secret key. So is an identity record (`dids/NAME.json`) that another
 user owns: they may have chosen the DID it names. On Unix, no symbolic
 link is followed there either: a `keys/` or `dids/` that is a link, or a
 key file or identity record that is one, is refused, as another user's
-link could pick which of your keys is used. Commands that use it stop
-with an error naming it, and `trust key list` skips a key file with a
-warning; have it removed. A key file or identity record that is not a
+link could pick which of your keys is used. Nor is a key file or
+identity record with another hard link (another user's link to a file of
+yours passes the owner check), or a file or directory there that others
+can write (group- or world-writable: `chmod go-w` it). Commands that use
+it stop with an error naming it, and `trust key list` skips a key file with
+a warning; have it removed. A key file or identity record that is not a
 regular file (a FIFO, a device, a directory) is refused, with an error
 naming it; `trust key list`, which reads only key files, refuses such a key
 file too. `trust` never waits on a FIFO there.
