@@ -21,6 +21,9 @@
 //!
 //! Every log entry is checked; any failure rejects the whole log.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
@@ -36,6 +39,10 @@ pub const METHOD_V1_0: &str = "did:webvh:1.0";
 pub const SCID_PLACEHOLDER: &str = "{SCID}";
 /// How far in the future a `versionTime` may be, relative to `now`.
 pub const CLOCK_SKEW: SignedDuration = SignedDuration::from_secs(300);
+/// The most witnesses one `witness` parameter may list. A log that lists
+/// more is rejected: witness sets in practice are a handful of DIDs, and the
+/// cap keeps the cost of verifying a log linear in its size.
+pub const MAX_WITNESSES: usize = 256;
 const DEFAULT_TTL: u64 = 3600;
 const ENTRY_KEYS: [&str; 5] = ["versionId", "versionTime", "parameters", "state", "proof"];
 const LINKED_VP_CONTEXT: &str = "https://identity.foundation/linked-vp/contexts/v1";
@@ -87,8 +94,9 @@ pub struct Parameters {
     /// Pre-rotation commitments to the next update keys. Pre-rotation is
     /// active while this is not empty.
     pub next_key_hashes: Vec<String>,
-    /// Witnesses, if any.
-    pub witness: Option<Witnesses>,
+    /// Witnesses, if any. Shared between the versions that keep the same
+    /// set, rather than copied into each.
+    pub witness: Option<Arc<Witnesses>>,
     /// Watcher URLs.
     pub watchers: Vec<String>,
     /// Whether the DID may move to another domain (keeping its SCID).
@@ -113,7 +121,7 @@ pub struct Version {
     /// The parameters in force after this entry.
     pub parameters: Parameters,
     /// The witnesses that had to approve this entry, if any.
-    pub witnessed_by: Option<Witnesses>,
+    pub witnessed_by: Option<Arc<Witnesses>>,
 }
 
 /// A fully verified `did:webvh` log.
@@ -327,7 +335,7 @@ struct Parsed {
     params: Parameters,
     explicit_update_keys: bool,
     explicit_next_key_hashes: bool,
-    witness_set: Option<Witnesses>,
+    witness_set: Option<Arc<Witnesses>>,
 }
 
 fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> Result<Parsed> {
@@ -383,9 +391,9 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
                 explicit_next_key_hashes = true;
             }
             "witness" => {
-                let witness = if value.is_null() { None } else { parse_witness(value)? };
+                let witness = if value.is_null() { None } else { parse_witness(value)?.map(Arc::new) };
                 params.witness.clone_from(&witness);
-                witness_set.clone_from(&witness);
+                witness_set = witness;
             }
             "watchers" => params.watchers = if value.is_null() { Vec::new() } else { strings(name, value)? },
             "portable" => {
@@ -433,11 +441,15 @@ fn parse_witness(value: &Json) -> Result<Option<Witnesses>> {
         object.get("threshold").and_then(Json::as_u64).filter(|t| *t >= 1).ok_or_else(|| bad("threshold"))?;
     let list =
         object.get("witnesses").and_then(Json::as_array).filter(|w| !w.is_empty()).ok_or_else(|| bad("witnesses"))?;
-    let mut witnesses = Vec::new();
+    if list.len() > MAX_WITNESSES {
+        return Err(bad(&format!("{} witnesses, more than the limit of {MAX_WITNESSES}", list.len())));
+    }
+    let mut witnesses = Vec::with_capacity(list.len());
+    let mut seen = BTreeSet::new();
     for witness in list {
         let id = witness.get("id").and_then(Json::as_str).ok_or_else(|| bad("each witness needs an `id`"))?;
         let did: Did = id.parse().map_err(|_| bad("witness ids must be Ed25519 did:key DIDs"))?;
-        if did.as_str() != id || witnesses.contains(&did.to_string()) {
+        if did.as_str() != id || !seen.insert(id) {
             return Err(bad("witness ids must be distinct did:key DIDs"));
         }
         witnesses.push(did.to_string());
@@ -640,35 +652,84 @@ fn verify_entry(
     })
 }
 
+/// Checks `did-witness.json` against every version that needs witnesses.
+///
+/// The cost is linear in the inputs: one pass over the approvals, and one
+/// sort per run of versions that share a witness set. A proof is checked
+/// only when it names a witness of the log and could raise that witness's
+/// highest approved version; any other proof cannot change the outcome.
 fn verify_witnesses(versions: &[Version], witness_file: &str) -> Result<()> {
     let records: Vec<Json> = crate::json::from_str_as(witness_file)
         .map_err(|e| invalid(format!("did-witness.json is not a JSON array: {e}")))?;
-    // (index of the approved version, witness DID) for every valid proof.
-    let mut approvals: Vec<(usize, String)> = Vec::new();
+    let index_of: BTreeMap<&str, usize> =
+        versions.iter().enumerate().map(|(index, v)| (v.version_id.as_str(), index)).collect();
+    // Every witness of any version (each shared set is read once).
+    let mut known: BTreeSet<&str> = BTreeSet::new();
+    let mut last: Option<&Arc<Witnesses>> = None;
+    for set in versions.iter().filter_map(|v| v.witnessed_by.as_ref()) {
+        if !last.is_some_and(|l| Arc::ptr_eq(l, set)) {
+            known.extend(set.witnesses.iter().map(String::as_str));
+            last = Some(set);
+        }
+    }
+    // Each witness's highest approved version index. An approval of a
+    // later entry approves the earlier ones too.
+    let mut highest: BTreeMap<&str, usize> = BTreeMap::new();
     for record in &records {
         let Some(version_id) = record.get("versionId").and_then(Json::as_str) else { continue };
         // Proofs for entries not in the log are ignored.
-        let Some(index) = versions.iter().position(|v| v.version_id == version_id) else { continue };
+        let Some(&index) = index_of.get(version_id) else { continue };
         for proof in record.get("proof").and_then(Json::as_array).into_iter().flatten() {
+            // A valid proof's verificationMethod is `<did:key>#<key>`, so
+            // its DID names the signer before any signature is checked.
+            let method = proof.get("verificationMethod").and_then(Json::as_str).unwrap_or_default();
+            let Some(&witness) = method.split_once('#').and_then(|(did, _)| known.get(did)) else { continue };
+            if highest.get(witness).is_some_and(|&best| best >= index) {
+                continue;
+            }
             let mut signed = Map::new();
             signed.insert("versionId".into(), json!(version_id));
-            if let Ok(witness) = verify_entry_proof(&signed, proof) {
-                approvals.push((index, format!("did:key:{witness}")));
+            if verify_entry_proof(&signed, proof)
+                .is_ok_and(|signer| witness.strip_prefix("did:key:") == Some(signer.as_str()))
+            {
+                highest.insert(witness, index);
             }
         }
     }
-    for (index, version) in versions.iter().enumerate() {
-        let Some(required) = &version.witnessed_by else { continue };
-        // An approval of a later entry approves this one too.
-        let approved =
-            required.witnesses.iter().filter(|w| approvals.iter().any(|(i, who)| *i >= index && who == *w)).count()
-                as u64;
-        if approved < required.threshold {
+    // Versions in a row that share one witness set: the count of approvals
+    // only falls as the index rises, so the first version short of the
+    // threshold is found from the set's sorted approvals.
+    let mut start = 0;
+    while start < versions.len() {
+        let Some(required) = &versions[start].witnessed_by else {
+            start += 1;
+            continue;
+        };
+        let end = versions[start..]
+            .iter()
+            .position(|v| !v.witnessed_by.as_ref().is_some_and(|w| Arc::ptr_eq(w, required)))
+            .map_or(versions.len(), |n| start + n);
+        let mut approved: Vec<usize> =
+            required.witnesses.iter().filter_map(|w| highest.get(w.as_str()).copied()).collect();
+        approved.sort_unstable_by(|a, b| b.cmp(a));
+        // Versions up to the threshold-th highest approval have enough.
+        let enough_until = usize::try_from(required.threshold)
+            .ok()
+            .and_then(|t| t.checked_sub(1))
+            .and_then(|t| approved.get(t).copied());
+        let first_short = match enough_until {
+            Some(until) => until + 1,
+            None => start,
+        }
+        .max(start);
+        if first_short < end {
+            let count = approved.partition_point(|&a| a >= first_short) as u64;
             return Err(invalid(format!(
-                "version {} has {approved} of the {} witness approvals it needs",
-                version.version_id, required.threshold
+                "version {} has {count} of the {} witness approvals it needs",
+                versions[first_short].version_id, required.threshold
             )));
         }
+        start = end;
     }
     Ok(())
 }
@@ -1070,5 +1131,26 @@ mod tests {
         ] {
             assert!(parse_witness(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn witness_lists_are_capped_and_distinct() {
+        let ids: Vec<String> = (0..=MAX_WITNESSES)
+            .map(|n| Keypair::from_seed(&[u8::try_from(n % 256).unwrap(); 32]).did().to_string())
+            .collect();
+        let list = |ids: &[String]| ids.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>();
+        // Seeds wrap at 256, so the last id repeats the first.
+        let distinct = &ids[..MAX_WITNESSES];
+        let at_cap = parse_witness(&json!({ "threshold": 1, "witnesses": list(distinct) })).unwrap().unwrap();
+        assert_eq!(at_cap.witnesses.len(), MAX_WITNESSES);
+
+        let err = parse_witness(&json!({ "threshold": 1, "witnesses": list(&ids) })).unwrap_err().to_string();
+        assert!(err.contains(&format!("more than the limit of {MAX_WITNESSES}")), "{err}");
+
+        // A duplicate far down a long list is still found.
+        let mut repeated = ids[..MAX_WITNESSES - 1].to_vec();
+        repeated.push(ids[1].clone());
+        let err = parse_witness(&json!({ "threshold": 1, "witnesses": list(&repeated) })).unwrap_err().to_string();
+        assert!(err.contains("must be distinct"), "{err}");
     }
 }
