@@ -1306,8 +1306,8 @@ mod tests {
             "{warnings:?}"
         );
         // Refused for the cache directory, which is checked before the entry.
-        let dir = format!("refusing to use {}: another user", resolver.cache_dir.display());
-        assert!(warnings[0].contains(&dir), "{warnings:?}");
+        let dir_refusal = format!("refusing to use {}: another user", resolver.cache_dir.display());
+        assert!(warnings[0].contains(&dir_refusal), "{warnings:?}");
         let err = format!("{:#}", Resolver::new(&home, true).unwrap().resolve(did).unwrap_err());
         assert!(err.contains("not in the cache"), "{err}");
         let mut online = Resolver::new(&home, false).unwrap();
