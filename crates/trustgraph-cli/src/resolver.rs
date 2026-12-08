@@ -2646,6 +2646,89 @@ mod tests {
         assert!(!Rc::ptr_eq(&first, &resolver.resolve(dids[0]).unwrap()), "looked up again");
     }
 
+    /// #481: a document that alone passes the budget is kept alone. It
+    /// drops every other document when it is kept, and is dropped in turn
+    /// by the next lookup, oversize or not, so oversize documents never
+    /// pile up: the memo holds at most the budget, or that one document.
+    #[test]
+    fn oversize_documents_are_each_kept_alone_and_never_pile_up() {
+        let tmp = tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+        let documents = [
+            issuer_document("did:web:small-1.example", 0),
+            issuer_document("did:web:large-1.example", 200),
+            issuer_document("did:web:large-2.example", 300),
+            issuer_document("did:web:small-2.example", 0),
+        ];
+        let mut sizes = Vec::new();
+        for document in &documents {
+            let did = document["id"].as_str().unwrap().to_owned();
+            resolver.store(&Cached { did, fetched: Timestamp::now(), body: document.to_string(), witness: None });
+            sizes.push(weight(&Resolved::Document(Box::new(DidDocument::from_json(document).unwrap()))));
+        }
+        let budget = 4 * sizes[0];
+        assert!(sizes[1] > budget && sizes[2] > budget && sizes[2] != sizes[1], "two oversize documents: {sizes:?}");
+        TEST_MEMO_BUDGET.with(|b| b.set(Some(budget)));
+        let mut kept = Vec::new();
+        for document in &documents {
+            resolver.resolve(document["id"].as_str().unwrap()).unwrap();
+            let held: Vec<String> = resolver.resolved.borrow().keys().cloned().collect();
+            kept.push((resolver.memo_bytes.get(), held));
+        }
+        TEST_MEMO_BUDGET.with(|b| b.set(None));
+        for (n, (bytes, held)) in kept.iter().enumerate() {
+            assert_eq!(*bytes, sizes[n], "lookup {n} keeps its own document alone");
+            assert_eq!(held, &[documents[n]["id"].as_str().unwrap()], "lookup {n} dropped every other");
+        }
+    }
+
+    /// #481: a refetch ([`Resolver::with_resolved`], after a signature fails
+    /// against the cached document) stops counting the document it replaces
+    /// and drops its index, and the budget then drops what was kept longest
+    /// (here `x`), not the refetched DID, which was kept again just now.
+    #[test]
+    fn a_refetch_releases_the_document_it_replaces() {
+        let tmp = tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let dids = ["did:web:d.example", "did:web:x.example", "did:web:y.example"];
+        let mut stale = issuer_document(dids[0], 3);
+        stale["verificationMethod"][3]["publicKeyMultibase"] =
+            Keypair::from_seed(&[9; 32]).public().to_multibase().into();
+        let mut resolver = Resolver::new(&home, false).unwrap();
+        resolver.origin_override = Some(serve(issuer_document(dids[0], 0).to_string()));
+        resolver.store(&Cached {
+            did: dids[0].to_owned(),
+            fetched: Timestamp::now(),
+            body: stale.to_string(),
+            witness: None,
+        });
+        for did in &dids[1..] {
+            let body = issuer_document(did, 0).to_string();
+            resolver.store(&Cached { did: (*did).to_owned(), fetched: Timestamp::now(), body, witness: None });
+        }
+        let size = weight(&Resolved::Document(Box::new(DidDocument::from_json(&issuer_document(dids[0], 0)).unwrap())));
+        let old = weight(&Resolved::Document(Box::new(DidDocument::from_json(&stale).unwrap())));
+        assert!(old > size, "the cached document weighs more: {old} > {size}");
+        TEST_MEMO_BUDGET.with(|b| b.set(Some(2 * old + size)));
+        let cached = resolver.resolve(dids[0]).unwrap();
+        resolver.resolve(dids[1]).unwrap();
+        let verified = resolver.verify(&signed_by(dids[0], 0).0).valid;
+        let refetched = resolver.resolve(dids[0]).unwrap();
+        let (bytes, indexed) = (resolver.memo_bytes.get(), resolver.indexes.seen.borrow().len());
+        TEST_MEMO_BUDGET.with(|b| b.set(Some(2 * size + size / 2)));
+        resolver.resolve(dids[2]).unwrap();
+        TEST_MEMO_BUDGET.with(|b| b.set(None));
+        assert!(verified, "the signature verifies against the refetched document");
+        assert!(!Rc::ptr_eq(&cached, &refetched), "d was refetched");
+        assert_eq!(bytes, size + size, "only d's new document and x are counted");
+        assert_eq!(indexed, 1, "only d's new document is indexed");
+        assert_eq!(Rc::strong_count(&cached), 1, "nothing but this test holds d's old document");
+        assert!(!resolver.resolved.borrow().contains_key(dids[1]), "y dropped x, kept longest");
+        assert!(Rc::ptr_eq(&refetched, &resolver.resolve(dids[0]).unwrap()), "and kept d's new document");
+        assert_eq!(resolver.memo_bytes.get(), 2 * size, "d and y are counted");
+    }
+
     /// #468, S-4: when `cache/did` itself cannot be read, a `did:webvh`
     /// lookup's read and `lstat` of its entry both fail: the lookup fails
     /// closed rather than read the entry as a miss, and names the directory
