@@ -106,27 +106,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             out.json(&json!({ "did": did, "forgotten": forgotten }))?;
         }
         DidCommand::Web(DidWebCommand::Create { location, key, output, force }) => {
-            let name = key.key;
-            let replaced = refuse_to_replace(home, &name, force)?;
-            // Before the `-o` write, so a kept key that will not load
-            // stops the `create` with nothing written (#386).
-            let kept = replaced.as_ref().map(|_| KeptKeys::load(home, &name, None)).transpose()?;
-            let keypair = home.load_key(&name)?;
-            let (host, port, path) = parse_location(&location)?;
-            let did = WebDid::new(None, &host, port, &path)?;
-            let document = webvh::identity_document(&did.to_string(), &keypair.public(), 1);
-            let to_stdout = publish(&output, &(serde_json::to_string_pretty(&document)? + "\n"), out)?;
-            let moved = replaced
-                .zip(kept)
-                .map(|(old, kept)| ReplacedIdentity::copy_kept(home, &name, &old, kept))
-                .transpose()?;
-            home.save_identity(&name, &Identity { did: did.to_string(), did_log: None, did_document: Some(document) })?;
-            moved.map(|moved| moved.finish(home)).transpose()?;
-            if !to_stdout {
-                out.json(
-                    &json!({ "name": name, "did": did.to_string(), "publish": output, "at": did.document_url() }),
-                )?;
-            }
+            web_create(home, &key.key, &location, &output, force, out)?;
         }
         DidCommand::Webvh(DidWebvhCommand::Create {
             location,
@@ -138,6 +118,9 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             force,
         }) => {
             let name = key.key;
+            // Held to the end: no other `create` or `rotate` of this key
+            // writes meanwhile (#389).
+            let _lock = home.lock_identity(&name)?;
             let replaced = refuse_to_replace(home, &name, force)?;
             refuse_a_stray_next_key(home, &name, replaced.is_some(), force)?;
             let stray = if force && replaced.is_none() { read_a_stray_next_key(home, &name)? } else { None };
@@ -153,7 +136,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             // Before anything is written (the new next key, the `-o`
             // write), so a kept key that will not load stops the `create`
             // with nothing written (#386).
-            let kept = replaced.as_ref().map(|_| KeptKeys::load(home, &name, next.as_ref())).transpose()?;
+            let kept = replaced.as_ref().map(|_| KeptKeys::load(home, &name)).transpose()?;
             let (did, log) =
                 webvh::create_identity(location, &keypair, &hashes, portable, version_time.unwrap_or_else(now))?;
             // The keys of an identity `--force` replaces stay on disk if a
@@ -164,22 +147,45 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             // (it stopped after the publish) may be the only copy of the key
             // a published log commits to, and `rotate` finishes from it.
             let created_stem = format!("{name}.next.created");
-            if let Some(next) = &next {
+            if next.is_some() {
                 if let Some(left) = home.load_identity_key(&created_stem)? {
                     bail!("{}", left_by_a_create(home, &name, &left)?);
                 }
-                home.save_identity_key(&created_stem, next)?;
             }
-            let to_stdout = match publish(&output, &log, out) {
-                Ok(to_stdout) => to_stdout,
-                Err(e) if next.is_some() => return Err(failed_write(home, &created_stem, &output, &log, e)),
-                Err(e) => return Err(e),
-            };
-            let stray = stray.map(|bytes| keep_a_stray_next_key(home, &name, &bytes)).transpose()?.is_some();
+            // Every copy aside (a stray next key, or the replaced identity
+            // and its keys) is made before the `-o` write, each as a new
+            // file, so one that fails (its name taken meanwhile) stops the
+            // `create` with the log unwritten (#394). A later failure, up to
+            // the write, removes the copies: the files they copy are still
+            // where they were.
+            let stray = stray.map(|bytes| keep_a_stray_next_key(home, &name, &bytes)).transpose()?;
+            let mut copies: Vec<_> = stray.iter().map(|aside| home.identity_key_path(aside)).collect();
             let moved = replaced
                 .zip(kept)
                 .map(|(old, kept)| ReplacedIdentity::copy_kept(home, &name, &old, kept))
-                .transpose()?;
+                .transpose()
+                .map_err(|e| remove_copies(&copies, e))?;
+            copies.extend(moved.iter().flat_map(|moved| moved.copies.iter().cloned()));
+            if let Some(next) = &next {
+                home.save_identity_key(&created_stem, next).map_err(|e| remove_copies(&copies, e))?;
+            }
+            let to_stdout = match publish(&output, &log, out) {
+                Ok(to_stdout) => to_stdout,
+                Err(e) if next.is_some() => {
+                    return Err(remove_copies(&copies, failed_write(home, &created_stem, &output, &log, e)));
+                }
+                Err(e) => return Err(remove_copies(&copies, e)),
+            };
+            if let Some(aside) = &stray {
+                eprintln!(
+                    "{}",
+                    crate::io::escape_controls(&format!(
+                        "dids/{name}.next.key.json held a next key, but key `{name}` had no identity: kept as \
+                         dids/{aside}.key.json"
+                    ))
+                );
+            }
+            let stray = stray.is_some();
             home.save_identity(&name, &Identity { did: did.clone(), did_log: Some(log), did_document: None })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
             // A stray next key copied aside goes only now; with `--prerotate`
@@ -203,7 +209,49 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
     Ok(Outcome::Success)
 }
 
+/// `trust did web create`.
+fn web_create<W: Write>(
+    home: &Home,
+    name: &str,
+    location: &LocationArgs,
+    output: &Path,
+    force: bool,
+    out: &mut Output<W>,
+) -> Result<()> {
+    // Held to the end: no other `create` or `rotate` of this key
+    // writes meanwhile (#389).
+    let _lock = home.lock_identity(name)?;
+    let replaced = refuse_to_replace(home, name, force)?;
+    // Before the `-o` write, so a kept key that will not load
+    // stops the `create` with nothing written (#386).
+    let kept = replaced.as_ref().map(|_| KeptKeys::load(home, name)).transpose()?;
+    let keypair = home.load_key(name)?;
+    let (host, port, path) = parse_location(location)?;
+    let did = WebDid::new(None, &host, port, &path)?;
+    let document = webvh::identity_document(&did.to_string(), &keypair.public(), 1);
+    // Copied aside before the `-o` write, each copy a new file, so a
+    // copy that fails stops the `create` with `did.json` as it was
+    // (#394); a failed write removes the copies.
+    let moved =
+        replaced.zip(kept).map(|(old, kept)| ReplacedIdentity::copy_kept(home, name, &old, kept)).transpose()?;
+    let copies = moved.as_ref().map_or(&[][..], |moved| &moved.copies[..]);
+    let to_stdout = publish(output, &(serde_json::to_string_pretty(&document)? + "\n"), out)
+        .map_err(|e| remove_copies(copies, e))?;
+    home.save_identity(name, &Identity { did: did.to_string(), did_log: None, did_document: Some(document) })?;
+    moved.map(|moved| moved.finish(home)).transpose()?;
+    if !to_stdout {
+        out.json(&json!({ "name": name, "did": did.to_string(), "publish": output, "at": did.document_url() }))?;
+    }
+    Ok(())
+}
+
+/// `trust did webvh rotate`. It holds the identity lock throughout
+/// ([`Home::lock_identity`], #389) and reads the identity and its keys under
+/// it: of two rotations of one key at once, the second waits, then rotates
+/// from what the first saved. Unlocked, their writes could interleave and
+/// leave a log committing to a next key no file holds.
 fn rotate<W: Write>(home: &Home, name: &str, at: Timestamp, output: &Path, out: &mut Output<W>) -> Result<()> {
+    let _lock = home.lock_identity(name)?;
     let Some(Identity { did, did_log: Some(log), .. }) = home.load_identity(name)? else {
         bail!("key `{name}` has no did:webvh identity; create one with `trust did webvh create --key {name}`");
     };
@@ -291,6 +339,44 @@ fn rotate<W: Write>(home: &Home, name: &str, at: Timestamp, output: &Path, out: 
         "publish": output,
         "at": trustgraph_core::api::did_document_url(&did)?,
     }))
+}
+
+/// Saves `keypair` as key `name`, for `trust key new` and `trust key
+/// import`. With `force`, it holds the identity lock ([`Home::lock_identity`])
+/// and refuses to replace a key that the key's did:webvh identity lists in
+/// `updateKeys` (#389): it may be the only key that can update or
+/// deactivate that DID, and nothing else keeps a copy. `trust did webvh
+/// rotate` replaces it instead, keeping the old key.
+pub fn save_key(home: &Home, name: &str, keypair: &Keypair, force: bool) -> Result<()> {
+    if !force {
+        return home.save_key(name, keypair, false);
+    }
+    let _lock = home.lock_identity(name)?;
+    refuse_to_replace_an_update_key(home, name)?;
+    home.save_key(name, keypair, true)
+}
+
+/// Refuses when `keys/NAME.json` holds an update key of the did:webvh
+/// identity of key `name` ([`save_key`], #389). An identity log that does
+/// not verify refuses too: it cannot show the key is not one. A key file
+/// that will not load (none, or one `trust` refuses) is no key `rotate` can
+/// sign with, so replacing it loses nothing `trust` could use.
+fn refuse_to_replace_an_update_key(home: &Home, name: &str) -> Result<()> {
+    let Some(Identity { did, did_log: Some(log), .. }) = home.load_identity(name)? else { return Ok(()) };
+    let current = webvh::verify_log(&did, &log, None, None).with_context(|| {
+        format!(
+            "the did:webvh identity of key `{name}` (dids/{name}.json) is invalid; move it aside to replace the key"
+        )
+    })?;
+    let Ok(old) = home.load_key(name) else { return Ok(()) };
+    if current.parameters().update_keys.contains(&old.public().to_multibase()) {
+        bail!(
+            "key `{name}` is an update key of {did}, and may be the only key that can update or deactivate it: \
+             rotate it with `trust did webvh rotate --key {name}` instead (to replace it anyway, move \
+             dids/{name}.json aside first)"
+        );
+    }
+    Ok(())
 }
 
 fn resolve<W: Write>(home: &Home, offline: bool, args: &ResolveArgs, out: &mut Output<W>) -> Result<()> {
@@ -384,27 +470,42 @@ fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
 
 /// Copies `bytes`, a stray next key of key `name` ([`read_a_stray_next_key`]),
 /// as they are, to a new `dids/NAME.replaced-N.next.key.json`
-/// ([`free_replaced_stem`]), synced, and says so on stderr (#374):
-/// `create --force` would overwrite `dids/NAME.next.key.json`
-/// (`--prerotate`) or leave it beside an identity that does not commit to
-/// it, and it may be the only copy of the key a published log commits to.
-/// The caller removes or replaces the stray file only after the new
-/// identity is saved, so a failure on the way keeps it where it was. Each
-/// symbolic link on the way to the copy is checked first
-/// ([`crate::io::check_path`], #372), as for every key file written.
-fn keep_a_stray_next_key(home: &Home, name: &str, bytes: &[u8]) -> Result<()> {
+/// ([`free_replaced_stem`]), synced, and returns its stem,
+/// `NAME.replaced-N.next` (#374): `create --force` would overwrite
+/// `dids/NAME.next.key.json` (`--prerotate`) or leave it beside an identity
+/// that does not commit to it, and it may be the only copy of the key a
+/// published log commits to. The caller copies it before its `-o` write
+/// (#394), says so on stderr once that write is made, and removes or
+/// replaces the stray file only after the new identity is saved, so a
+/// failure on the way keeps it where it was. Each symbolic link on the way
+/// to the copy is checked first ([`crate::io::check_path`], #372), as for
+/// every key file written.
+fn keep_a_stray_next_key(home: &Home, name: &str, bytes: &[u8]) -> Result<String> {
     let aside = format!("{}.next", free_replaced_stem(home, name)?);
     let to = home.identity_key_path(&aside);
     let writing = || format!("writing {}", to.display());
     crate::io::check_path(&to).with_context(writing)?;
     crate::io::write_new(&to, bytes, crate::io::FileMode::Private).with_context(writing)?;
-    eprintln!(
-        "{}",
-        crate::io::escape_controls(&format!(
-            "dids/{name}.next.key.json held a next key, but key `{name}` had no identity: kept as dids/{aside}.key.json"
-        ))
-    );
-    Ok(())
+    Ok(aside)
+}
+
+/// `e`, the error that stopped a `create` before it saved the new identity,
+/// once `copies`, the copies aside it made ([`keep_a_stray_next_key`],
+/// [`ReplacedIdentity::copy_kept`]), are removed (#394): the files they
+/// copy are still where they were. A copy that cannot be removed is left,
+/// and the error names it.
+fn remove_copies(copies: &[std::path::PathBuf], e: anyhow::Error) -> anyhow::Error {
+    let left: Vec<String> = copies
+        .iter()
+        .filter_map(|copy| match fs::remove_file(copy) {
+            Err(r) if r.kind() != std::io::ErrorKind::NotFound => Some(format!("{} ({r})", copy.display())),
+            _ => None,
+        })
+        .collect();
+    if left.is_empty() {
+        return e;
+    }
+    anyhow::anyhow!("{e:#}; these copies are left (the files they copy are where they were): {}", left.join(", "))
 }
 
 /// `file`, a name in `dids/`, without its leading key name `name`, which
@@ -538,6 +639,9 @@ fn left_by_a_create(home: &Home, name: &str, left: &Keypair) -> Result<String> {
 struct ReplacedIdentity {
     /// The stems copied aside, now to remove: `NAME.next`, and so on.
     stems: Vec<String>,
+    /// The copies made, to remove if the `create` stops before it saves
+    /// the new identity ([`remove_copies`], #394).
+    copies: Vec<std::path::PathBuf>,
 }
 
 /// The keys kept for an identity that `create --force` replaces
@@ -551,14 +655,13 @@ struct KeptKeys {
 }
 
 impl KeptKeys {
-    /// Loads the kept keys of the identity of key `name`. `fresh` is the
-    /// next key the new identity commits to: it is not the old identity's,
-    /// so it is not one of them.
-    fn load(home: &Home, name: &str, fresh: Option<&Keypair>) -> Result<Self> {
-        let is_fresh = |key: &Keypair| fresh.is_some_and(|f| f.public().to_multibase() == key.public().to_multibase());
+    /// Loads the kept keys of the identity of key `name`. It runs before the
+    /// `create` saves anything, its new next key too (#386), so every key it
+    /// finds is the old identity's.
+    fn load(home: &Home, name: &str) -> Result<Self> {
         let mut keys = Vec::new();
         for suffix in kept_key_suffixes(home, name)? {
-            if let Some(key) = home.load_identity_key(&format!("{name}.{suffix}"))?.filter(|key| !is_fresh(key)) {
+            if let Some(key) = home.load_identity_key(&format!("{name}.{suffix}"))? {
                 keys.push((suffix, key));
             }
         }
@@ -569,8 +672,8 @@ impl KeptKeys {
 impl ReplacedIdentity {
     /// [`KeptKeys::load`], then [`ReplacedIdentity::copy_kept`].
     #[cfg(test)]
-    fn copy(home: &Home, name: &str, identity: &Identity, fresh: Option<&Keypair>) -> Result<Self> {
-        Self::copy_kept(home, name, identity, KeptKeys::load(home, name, fresh)?)
+    fn copy(home: &Home, name: &str, identity: &Identity) -> Result<Self> {
+        Self::copy_kept(home, name, identity, KeptKeys::load(home, name)?)
     }
 
     /// Copies `identity`, the identity of key `name`, and its keys `kept`
@@ -579,7 +682,8 @@ impl ReplacedIdentity {
     /// next key, #374), never a whole one. Each copy is written only as a
     /// new file: one already there (a file system that names it in a way
     /// [`free_replaced_stem`] did not match) stops the copy, and is left as
-    /// it was (#382).
+    /// it was (#382); the copies made before it are removed
+    /// ([`remove_copies`], #394).
     fn copy_kept(home: &Home, name: &str, identity: &Identity, kept: KeptKeys) -> Result<Self> {
         let aside = free_replaced_stem(home, name)?;
         let taken = |file: String| {
@@ -590,14 +694,20 @@ impl ReplacedIdentity {
                 _ => e,
             }
         };
-        let mut stems = Vec::new();
+        let (mut stems, mut copies) = (Vec::new(), Vec::new());
         for (suffix, key) in kept.keys {
             let to = format!("{aside}.{suffix}");
-            home.save_new_identity_key(&to, &key).map_err(taken(format!("{to}.key.json")))?;
+            home.save_new_identity_key(&to, &key)
+                .map_err(taken(format!("{to}.key.json")))
+                .map_err(|e| remove_copies(&copies, e))?;
             stems.push(format!("{name}.{suffix}"));
+            copies.push(home.identity_key_path(&to));
         }
-        home.save_new_identity(&aside, identity).map_err(taken(format!("{aside}.json")))?;
-        Ok(Self { stems })
+        home.save_new_identity(&aside, identity)
+            .map_err(taken(format!("{aside}.json")))
+            .map_err(|e| remove_copies(&copies, e))?;
+        copies.push(home.identity_path(&aside));
+        Ok(Self { stems, copies })
     }
 
     /// Removes the old key files, once the new identity is saved.
@@ -737,7 +847,7 @@ mod tests {
         home.save_identity_key("Alice.retired-2", &retired).unwrap();
         let identity = Identity { did: "did:webvh:x:example.com".into(), did_log: None, did_document: None };
         assert_eq!(free_replaced_stem(&home, "alice").unwrap(), "alice.replaced-2");
-        let moved = ReplacedIdentity::copy(&home, "alice", &identity, None).unwrap();
+        let moved = ReplacedIdentity::copy(&home, "alice", &identity).unwrap();
         assert_eq!(fs::read(&kept).unwrap(), before, "the kept key is left as it was");
         assert_eq!(home.load_identity_key("alice.replaced-2.next").unwrap().unwrap().did(), next.did());
         assert!(home.load_identity("alice.replaced-2").unwrap().is_some());
@@ -838,6 +948,29 @@ mod tests {
         // Named like a fixed suffix: `next` is listed once too.
         home.save_identity_key("Alice.next", &Keypair::from_seed(&[14; 32])).unwrap();
         assert_eq!(kept_key_suffixes(&home, "alice").unwrap(), ["next", "next.pending", "next.created", "retired-2"]);
+    }
+
+    /// #387 follow-up: a next key saved in another case
+    /// (`dids/Alice.next.key.json`) is a fixed suffix, not a listed one, so
+    /// it is loaded by its own name, once. Where case is ignored (macOS,
+    /// Windows) it is the next key of key `alice`, kept once; where case
+    /// counts it is another key's, and not kept. Beside a `alice.next` of
+    /// its own, key `alice` keeps only that one, once, either way.
+    #[test]
+    fn a_next_key_in_another_case_is_kept_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let other_case = Keypair::from_seed(&[15; 32]);
+        home.save_identity_key("Alice.next", &other_case).unwrap();
+        let ignores_case = home.identity_key_path("alice.next").exists();
+        let dids = |kept: &KeptKeys| kept.keys.iter().map(|(s, k)| (s.clone(), k.did())).collect::<Vec<_>>();
+        let kept = KeptKeys::load(&home, "alice").unwrap();
+        assert_eq!(dids(&kept), if ignores_case { vec![("next".to_owned(), other_case.did())] } else { vec![] });
+
+        let own = Keypair::from_seed(&[16; 32]);
+        home.save_identity_key("alice.next", &own).unwrap();
+        let kept = KeptKeys::load(&home, "alice").unwrap();
+        assert_eq!(dids(&kept), [("next".to_owned(), own.did())]);
     }
 
     #[test]

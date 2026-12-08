@@ -86,7 +86,7 @@ fn key<W: Write>(home: &Home, cmd: KeyCommand, out: &mut Output<W>) -> Result<Ou
     match cmd {
         KeyCommand::New { name, force } => {
             let keypair = Keypair::generate()?;
-            home.save_key(&name, &keypair, force)?;
+            crate::did::save_key(home, &name, &keypair, force)?;
             out.json(&json!({ "name": name, "did": keypair.did() }))?;
         }
         KeyCommand::List => {
@@ -112,7 +112,7 @@ fn key<W: Write>(home: &Home, cmd: KeyCommand, out: &mut Output<W>) -> Result<Ou
             io::stdin().read_to_string(&mut secret).context("reading secret key from stdin")?;
             // A secret saved by PowerShell or Notepad starts with a BOM, which `trim` keeps.
             let keypair = Keypair::from_secret_multibase(crate::io::strip_bom(&secret).trim())?;
-            home.save_key(&name, &keypair, force)?;
+            crate::did::save_key(home, &name, &keypair, force)?;
             out.json(&json!({ "name": name, "did": keypair.did() }))?;
         }
     }
