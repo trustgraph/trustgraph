@@ -169,14 +169,25 @@ fn rotate<W: Write>(home: &Home, name: &str, at: Timestamp, output: &Path, out: 
     let hashes = next.as_ref().map(|k| vec![webvh::next_key_hash(&k.public())]);
     let new_log = webvh::rotate_identity(&did, &log, &old, &new, hashes.as_deref(), at)?;
 
+    // The order of the writes keeps every key on disk if one fails (see
+    // #276): the committed next key (`NAME.next`) is replaced only after it
+    // is saved as the active key and the new log is saved, and the fresh
+    // next key, which the new log commits to, is saved beside it first.
     let retired = current.latest().version_number;
     home.save_identity_key(&format!("{name}.retired-{retired}"), &old)?;
-    match &next {
-        Some(next) => home.save_identity_key(&next_stem, next)?,
-        None => home.remove_identity_key(&next_stem)?,
+    let pending_stem = format!("{name}.next.pending");
+    if let Some(next) = &next {
+        home.save_identity_key(&pending_stem, next)?;
     }
     home.save_key(name, &new, true)?;
     home.save_identity(name, &Identity { did: did.clone(), did_log: Some(new_log.clone()), did_document: None })?;
+    match &next {
+        Some(next) => {
+            home.save_identity_key(&next_stem, next)?;
+            home.remove_identity_key(&pending_stem)?;
+        }
+        None => home.remove_identity_key(&next_stem)?,
+    }
     if publish(output, &new_log, out)? {
         return Ok(());
     }

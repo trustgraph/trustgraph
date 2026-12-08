@@ -243,6 +243,7 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `keys/NAME.json` | The key `NAME` (current signing and update key) |
 | `dids/NAME.json` | `NAME`'s did:webvh log or did:web document |
 | `dids/NAME.next.key.json` | The committed next key (pre-rotation) |
+| `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway |
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
 | `cache/did/*.json` | Fetched DID documents and logs |
 

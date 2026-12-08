@@ -391,3 +391,43 @@ fn did_webvh_log_with_a_bom_resolves() {
     let result = &env.verify(&[], &credential)[0];
     assert_eq!(result["valid"], true, "{result}");
 }
+
+/// See #276: when `trust did webvh rotate` cannot save the new active key,
+/// the committed next key stays on disk and the log is unchanged, and a
+/// retry still rotates to that key. The fresh next key it then commits to is
+/// kept too, so a later rotation works.
+#[cfg(unix)]
+#[test]
+fn did_webvh_rotate_keeps_the_committed_next_key_when_a_write_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    let committed = env.read("dids/default.next.key.json");
+    let identity = env.read("dids/default.json");
+    let rotate = |time: &str| env.cmd().args(["did", "webvh", "rotate", "--version-time", time, "-o", log]).assert();
+
+    // `keys/` is read-only: the active-key write fails.
+    let keys = env.file("keys");
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = rotate("2026-02-01T00:00:00Z").failure();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    failed.stderr(predicate::str::contains("keys"));
+    assert_eq!(env.read("dids/default.next.key.json"), committed, "the committed next key is kept");
+    assert_eq!(env.read("dids/default.json"), identity, "the log is unchanged");
+
+    // A retry rotates to the committed key, and the next rotation works.
+    rotate("2026-02-01T00:00:00Z").success();
+    let committed_did = serde_json::from_str::<Json>(&committed).unwrap()["did"].clone();
+    let active: Json = serde_json::from_str(&env.read("keys/default.json")).unwrap();
+    assert_eq!(active["did"], committed_did);
+    assert!(!env.file("dids/default.next.pending.key.json").exists());
+    rotate("2026-03-01T00:00:00Z").success();
+    env.server.publish("/.well-known/did.jsonl", env.read("did.jsonl"));
+    let did = env.json(&["did", "show"], "")[0]["did"].as_str().unwrap().to_owned();
+    let latest = &env.json(&["did", "resolve", &did], "")[0];
+    assert_eq!(latest["didDocumentMetadata"]["versionNumber"], 3);
+}
