@@ -376,3 +376,18 @@ fn did_json_with_a_bom_resolves() {
     let result = &env.verify(&[], &atom)[0];
     assert_eq!(result["valid"], true, "{result}");
 }
+
+/// See #246: a fetched did:webvh log (`did.jsonl`) that starts with a UTF-8
+/// byte order mark resolves, as a `--log FILE` does.
+#[test]
+fn did_webvh_log_with_a_bom_resolves() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
+    env.run(&[&args[..], &[log.to_str().unwrap()]].concat(), "");
+    let credential = env.sign("https://sushi.example", "2026-01-15T00:00:00Z");
+    env.server.publish("/.well-known/did.jsonl", format!("\u{feff}{}", env.read("did.jsonl")));
+    let result = &env.verify(&[], &credential)[0];
+    assert_eq!(result["valid"], true, "{result}");
+}

@@ -209,7 +209,11 @@ impl Resolver {
         let url = web.document_url();
         self.fetched.borrow_mut().insert(did.to_owned());
         let body = self.fetch(&url)?.ok_or_else(|| anyhow!("{did}: {url} was not found"))?;
+        // A leading BOM is dropped, as from a `--log FILE` (see #246): each
+        // entry's hash covers its parsed JSON, not the file's bytes.
+        let body = crate::io::strip_bom(&body).to_owned();
         let witness = if webvh::uses_witnesses(&body) { self.fetch(&web.file_url("did-witness.json"))? } else { None };
+        let witness = witness.map(|w| crate::io::strip_bom(&w).to_owned());
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness };
         let log = verify(&entry).with_context(|| format!("resolving {did} from {url}"))?;
         self.store(&entry);
