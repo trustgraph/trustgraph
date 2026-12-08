@@ -76,7 +76,8 @@ pub enum FileMode {
 
 /// Writes a file whole or not at all. The bytes go to a new temporary file
 /// in the same directory (see [`create_temp`]), which is synced and then
-/// renamed over `path`. A crash or a full disk leaves the old file
+/// renamed over `path`; on Unix the directory is then synced too, so the
+/// rename survives a power loss. A crash or a full disk leaves the old file
 /// as it was, and a reader that already has the old file open keeps reading
 /// the old bytes. The temporary file is removed on any error, but a crash
 /// between its creation and the rename leaves it behind.
@@ -88,7 +89,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()>
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result
+    result?;
+    sync_parent(path)
+}
+
+/// Syncs the directory holding `path`, so a rename into it is durable.
+/// Windows cannot open a directory as a file; there this does nothing.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Creates a new, empty temporary file next to `path`, with `mode` on Unix.
@@ -197,6 +212,15 @@ mod tests {
         fs::create_dir_all(dir.path().join("atoms.ndjson").join("in-the-way")).unwrap();
         assert!(write_atomic(&dir.path().join("atoms.ndjson"), b"x", FileMode::Default).is_err());
         assert_eq!(names_in(dir.path()), ["atoms.ndjson", "index.json"]);
+    }
+
+    // After the rename the directory is synced on Unix (#247). The sync is
+    // not observable here; this checks a write into a bare file name (the
+    // current directory's `.`) still succeeds.
+    #[test]
+    fn sync_parent_accepts_a_bare_file_name() {
+        sync_parent(Path::new("Cargo.toml")).unwrap();
+        sync_parent(&std::env::temp_dir().join("x")).unwrap();
     }
 
     // `Private` is exactly `0600`; `Default` is what a plain new file gets,
