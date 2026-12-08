@@ -39,8 +39,8 @@
 # a quoted value whose later lines start at column 0 (YAML 1.2 wants them
 # indented), and `{uses:a/b@v1}` is a syntax error to libyaml 0.2.1 (exit 2)
 # and one plain key `uses:a/b@v1` to 0.2.5, as to YAML 1.2 (exit 0). A
-# known false fail: libyaml keeps `}` in a tag, so `{k: !a}` is a syntax
-# error (exit 2).
+# known false fail: libyaml ends a tag at `}` but then wants a blank, so
+# `{k: !a}` is a syntax error (exit 2).
 #
 # Exit 0 when every `uses` value is pinned; 1 when one is not; 2 when a file
 # cannot be read or parsed as above, there are no files, or Ruby or its Psych
