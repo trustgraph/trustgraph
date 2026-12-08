@@ -42,6 +42,13 @@ const WEB_TTL: SignedDuration = SignedDuration::from_secs(3600);
 /// For tests only: fetch from this loopback origin instead of `https://<domain>`.
 pub const ORIGIN_OVERRIDE_ENV: &str = "TRUST_DID_TEST_ORIGIN";
 
+/// What [`Resolver::cached`] found: a value to use, or a reason to fetch
+/// the DID again, with the valid cached value (if any) it must not roll back.
+enum Cache<T> {
+    Use(T),
+    Refetch(Option<T>),
+}
+
 /// What the cache keeps for a DID: the raw bytes, as fetched.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,7 +189,7 @@ impl Resolver {
             Ok(doc)
         };
         let fresh = |c: &Cached, _: &DidDocument| Timestamp::now().duration_since(c.fetched) < WEB_TTL;
-        if let Some(document) = self.cached(did, fresh, |c| parse(&c.body))? {
+        if let Cache::Use(document) = self.cached(did, fresh, |c| parse(&c.body))? {
             return Ok(Resolved::Document(Box::new(document)));
         }
         let url = did.parse::<WebDid>()?.document_url();
@@ -195,20 +202,18 @@ impl Resolver {
     }
 
     fn resolve_webvh(&self, did: &str) -> Result<DidLog> {
-        let verify = |c: &Cached| {
-            #[cfg(test)]
-            tests::VERIFIED_LOGS.with(|n| n.set(n.get() + 1));
-            webvh::verify_log(did, &c.body, c.witness.as_deref(), Some(Timestamp::now()))
-        };
+        let verify = |c: &Cached| verify_webvh(c);
         // A cached log is verified once per lookup (#274): its freshness
-        // reads the TTL from the log already verified.
+        // reads the TTL from the log already verified, and a refetch hands
+        // that log to `store_webvh` as the one a fetched log must extend.
         let fresh = |c: &Cached, log: &DidLog| {
             Timestamp::now().duration_since(c.fetched)
                 < SignedDuration::from_secs(i64::try_from(log.parameters().ttl).unwrap_or(i64::MAX))
         };
-        if let Some(log) = self.cached(did, fresh, |c| verify(c).map_err(Into::into))? {
-            return Ok(log);
-        }
+        let prior = match self.cached(did, fresh, |c| verify(c).map_err(Into::into))? {
+            Cache::Use(log) => return Ok(log),
+            Cache::Refetch(prior) => prior,
+        };
         let web: WebDid = did.parse()?;
         let url = web.document_url();
         self.fetched.borrow_mut().insert(did.to_owned());
@@ -220,7 +225,7 @@ impl Resolver {
         let witness = witness.map(|w| crate::io::strip_bom(&w).to_owned());
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness };
         let log = verify(&entry).with_context(|| format!("resolving {did} from {url}"))?;
-        Ok(self.store_webvh(&entry, log, &format!("{url} served")))
+        Ok(self.store_webvh(&entry, log, prior, &format!("{url} served")))
     }
 
     /// Verifies a `did:webvh` log given by the user (for example, from a
@@ -230,26 +235,25 @@ impl Resolver {
     /// As with a fetched log, a log that does not extend the cached one is
     /// not used: the cached log is kept, and returned ([`Self::store_webvh`]).
     pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<Rc<Resolved>> {
-        let verified = webvh::verify_log(did, &log, witness.as_deref(), Some(Timestamp::now()))?;
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness };
-        let verified = self.store_webvh(&entry, verified, "the given log is");
+        let verified = verify_webvh(&entry)?;
+        let prior = self.read_cache(did).and_then(|c| verify_webvh(&c).ok());
+        let verified = self.store_webvh(&entry, verified, prior, "the given log is");
         let resolved = Rc::new(Resolved::Log(verified));
         self.resolved.borrow_mut().insert(did.to_owned(), Ok(Rc::clone(&resolved)));
         Ok(resolved)
     }
 
     /// Caches a verified `did:webvh` log, `log` (verified from `entry`), and
-    /// returns the log to use. When the cache already holds a log for the DID
-    /// that verifies, `log` replaces it only if it extends it: it holds every
+    /// returns the log to use. `prior` is the log the cache held for the DID,
+    /// as the caller read and verified it (once). If there is one, `log`
+    /// replaces it only if it extends it: it holds every
     /// cached version, with the same version ids (and so the same entry
     /// hashes), in the same places. Otherwise the host (or the user) gave a
     /// shorter or rewritten history, which could bring back a rotated-out
     /// key: the cached log is kept and returned, and a warning names `source`.
-    fn store_webvh(&self, entry: &Cached, log: DidLog, source: &str) -> DidLog {
+    fn store_webvh(&self, entry: &Cached, log: DidLog, prior: Option<DidLog>, source: &str) -> DidLog {
         let did = &entry.did;
-        let prior = self
-            .read_cache(did)
-            .and_then(|c| webvh::verify_log(did, &c.body, c.witness.as_deref(), Some(Timestamp::now())).ok());
         if let Some(prior) = prior.filter(|prior| !extends(&log, prior)) {
             eprintln!(
                 "warning: {did}: {source} a log that does not extend the cached one (it is shorter, or its history \
@@ -272,24 +276,25 @@ impl Resolver {
             .filter(|c| c.did == did)
     }
 
-    /// What a usable cache entry holds, as `valid` read it (once): a fresh
-    /// entry, or (offline) any valid one. Online with a stale entry, returns
-    /// `None` so the DID is fetched again.
+    /// The cache entry for `did`, as `valid` read it (once per lookup).
+    /// [`Cache::Use`] a fresh entry, or (offline) any valid one. Online with
+    /// a stale entry, or one [`Self::with_resolved`] bypasses, returns
+    /// [`Cache::Refetch`] with the valid entry, if any, so the DID is
+    /// fetched again without reading the cache a second time.
     fn cached<T>(
         &self,
         did: &str,
         fresh: impl Fn(&Cached, &T) -> bool,
         valid: impl Fn(&Cached) -> Result<T>,
-    ) -> Result<Option<T>> {
+    ) -> Result<Cache<T>> {
         let entry = self.read_cache(did).and_then(|c| valid(&c).ok().map(|value| (c, value)));
-        let bypass = self.bypass_cache.borrow_mut().remove(did);
+        let bypass = self.bypass_cache.borrow_mut().remove(did) && !self.offline;
         match entry {
-            Some(_) if bypass && !self.offline => Ok(None),
-            Some((entry, value)) if self.offline || fresh(&entry, &value) => Ok(Some(value)),
+            Some((entry, value)) if !bypass && (self.offline || fresh(&entry, &value)) => Ok(Cache::Use(value)),
             None if self.offline => bail!(
                 "offline: {did} is not in the cache (resolve it once online, or use `trust did resolve {did} --log FILE`)"
             ),
-            _ => Ok(None),
+            entry => Ok(Cache::Refetch(entry.map(|(_, value)| value))),
         }
     }
 
@@ -430,6 +435,14 @@ impl Resolver {
     }
 }
 
+/// Verifies a `did:webvh` log as fetched or cached, as of now. Every
+/// verify in this module goes through here, so the tests can count them.
+fn verify_webvh(entry: &Cached) -> trustgraph_core::Result<DidLog> {
+    #[cfg(test)]
+    tests::VERIFIED_LOGS.with(|n| n.set(n.get() + 1));
+    webvh::verify_log(&entry.did, &entry.body, entry.witness.as_deref(), Some(Timestamp::now()))
+}
+
 /// True if `origin` is a loopback `http://` origin: a scheme, a host of
 /// `127.0.0.1`, `localhost` or `[::1]` and an optional port, and nothing
 /// else (no user name, which could hide another host, and no path) (#277).
@@ -540,6 +553,77 @@ mod tests {
             assert!(matches!(*resolver.resolve(&did).unwrap(), Resolved::Log(_)), "offline: {offline}");
             assert_eq!(VERIFIED_LOGS.with(std::cell::Cell::get), 1, "offline: {offline}");
         }
+    }
+
+    /// Serves `body` for every GET on a loopback port, for as long as the
+    /// test runs, and returns its origin.
+    fn serve(body: String) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body.as_bytes()));
+            }
+        });
+        origin
+    }
+
+    /// A lookup that refetches a cached `did:webvh` log verifies the cached
+    /// log once, as the log the fetched one must extend, and the fetched log
+    /// once: past the TTL, and on [`Resolver::with_resolved`]'s refetch
+    /// after a failed signature, which a remote party can trigger (#274).
+    #[test]
+    fn a_refetched_webvh_log_verifies_the_cached_log_once_per_lookup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let keypair = Keypair::from_seed(&[10; 32]);
+        let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
+        let origin = serve(log.clone());
+        let online = || {
+            let mut resolver = Resolver::new(&home, false).unwrap();
+            resolver.origin_override = Some(origin.clone());
+            resolver
+        };
+        let count = || VERIFIED_LOGS.with(std::cell::Cell::get);
+
+        // Past the TTL: one verify of the cached log (for its TTL, and as
+        // the log to extend), one of the fetched log.
+        let resolver = online();
+        resolver.add_webvh_log(&did, log, None).unwrap();
+        let mut stale = resolver.read_cache(&did).unwrap();
+        stale.fetched = stale.fetched.checked_sub(SignedDuration::from_hours(24 * 400)).unwrap();
+        resolver.store(&stale);
+        let resolver = online();
+        VERIFIED_LOGS.with(|n| n.set(0));
+        assert!(matches!(*resolver.resolve(&did).unwrap(), Resolved::Log(_)));
+        assert!(resolver.fetched.borrow().contains(&did), "a stale entry is fetched again");
+        assert_eq!(count(), 2, "past the TTL: the cached log once, the fetched log once");
+
+        // A failed signature against the (now fresh) cached log: the first
+        // lookup verifies it once; the refetch verifies it once more, as the
+        // log to extend, and the fetched log once.
+        let resolver = online();
+        VERIFIED_LOGS.with(|n| n.set(0));
+        let tries = std::cell::Cell::new(0);
+        let checked = resolver.with_resolved(&did, |_| {
+            tries.set(tries.get() + 1);
+            if tries.get() == 1 {
+                bail!("bad signature");
+            }
+            Ok(())
+        });
+        checked.unwrap();
+        assert_eq!(tries.get(), 2, "the failed check is retried after a refetch");
+        assert!(resolver.fetched.borrow().contains(&did));
+        assert_eq!(count(), 3, "lookup: the cached log once; refetch: the cached log once, the fetched log once");
     }
 
     /// Only a loopback `http://` origin, with no user name or path, may
