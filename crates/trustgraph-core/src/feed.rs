@@ -283,7 +283,7 @@ pub fn sign_index_as(index: &FeedIndex, keypair: &Keypair, owner: &Resolved) -> 
     if owner.did() != index.owner {
         return Err(Error::InvalidFeed(format!("the index belongs to `{}`, not `{}`", index.owner, owner.did())));
     }
-    did::sign_as(&index.to_credential(), keypair, &owner.document_at(Some(index.updated))?, index.updated)
+    did::sign_as(&index.to_credential(), keypair, owner.document_at(Some(index.updated))?, index.updated)
 }
 
 /// The DID a feed's index names as its owner (`issuer`), unverified: the DID
@@ -334,7 +334,7 @@ pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<Verifi
             owner.did()
         )));
     }
-    owner.document_for(index).and_then(|document| did::verify_with(index, &document)).map_err(|e| match e {
+    owner.document_for(index).and_then(|document| did::verify_with(index, document)).map_err(|e| match e {
         Error::Verification(msg) => {
             Error::Verification(format!("index owner `{}` did not sign it: {msg}", parsed.owner))
         }
@@ -389,7 +389,7 @@ fn verify_atom(json: &Json, owner: &Resolved) -> Result<TrustAtom> {
     if atom.source != owner.did() {
         return Err(Error::Verification(format!("issued by `{}`, not the feed owner `{}`", atom.source, owner.did())));
     }
-    did::verify_atom_with(json, &owner.document_for(json)?)
+    did::verify_atom_with(json, owner.document_for(json)?)
 }
 
 fn bad(msg: &str) -> Error {
@@ -711,7 +711,7 @@ mod tests {
         let v1 = Resolved::Log(webvh::verify_log(&did, &log, None, None).unwrap());
         let atom = |target: &str| TrustAtom::new(did.clone(), target).with_value("0.5".parse().unwrap());
         let sign = |target: &str, key: &Keypair, owner: &Resolved, when: &str| {
-            did::sign_atom_as(&atom(target), key, &owner.document_at(None).unwrap(), t(when)).unwrap()
+            did::sign_atom_as(&atom(target), key, owner.document_at(None).unwrap(), t(when)).unwrap()
         };
         let old = sign("https://a.example", &first, &v1, "2026-01-02T00:00:00Z");
 

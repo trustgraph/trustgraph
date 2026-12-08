@@ -48,7 +48,7 @@ impl Signer {
         };
         let document = identity
             .as_ref()
-            .map(|identity| identity.document_at(None))
+            .map(|identity| identity.document_at(None).cloned())
             .transpose()
             .with_context(|| format!("the identity of key `{name}` is invalid"))?;
         if let Some(doc) = &document {
