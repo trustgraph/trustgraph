@@ -12,6 +12,8 @@ mod prompt;
 mod resolver;
 mod store;
 mod table;
+#[cfg(test)]
+mod test_fs;
 
 use std::process::ExitCode;
 
