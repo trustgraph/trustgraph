@@ -220,9 +220,9 @@ fn checking_many_witnesses_and_approvals_is_fast() {
 /// one (rs-generate-history: 120 entries, 21 of which set it).
 #[test]
 fn versions_share_their_witness_set() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/didwebvh/rs-generate-history");
-    let log = std::fs::read_to_string(dir.join("did.jsonl")).unwrap();
-    let witness = std::fs::read_to_string(dir.join("did-witness.json")).unwrap();
+    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/didwebvh/rs-generate-history");
+    let log = std::fs::read_to_string(vectors.join("did.jsonl")).unwrap();
+    let witness = std::fs::read_to_string(vectors.join("did-witness.json")).unwrap();
     let last: Json = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     let did = last["state"]["id"].as_str().unwrap();
     let setting = log.lines().filter(|line| line.contains("\"witness\":")).count();
