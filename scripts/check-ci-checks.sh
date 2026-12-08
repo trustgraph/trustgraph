@@ -106,7 +106,8 @@ ci_names=$(awk -v q="'" '
   # the YAML 1.2 core schema, as the header says.
   function nonstring(v) {
     if (v ~ /^(0|[1-9][0-9]*)$/) return length(v) > 15
-    if (v ~ /^[-+]?[0-9]+$/ || v ~ /^0x[0-9A-Fa-f]+$/ || v ~ /^0o[0-7]+$/) return 1
+    if (v ~ /^0x[0-9A-Fa-f]+$/ || v ~ /^0o[0-7]+$/) return 1
+    # A float, which also covers every other integer (`022`, `-1`, `+1`).
     if (v ~ /^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/) return 1
     if (v ~ /^([-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$/) return 1
     return v ~ /^(~|null|Null|NULL|true|True|TRUE|false|False|FALSE)$/
