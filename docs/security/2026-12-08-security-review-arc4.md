@@ -20,16 +20,17 @@ cause, old code under a new promise: the trust home's root files are opened thro
 the link's target owner is checked. In a `--home` another local user can write, a planted link makes `trust` copy a
 secret key into a world-readable file (S-1, #409) or append records to any file the victim can write, a shell startup
 file included (S-2, #410). The low is the key loss arc #3 S-3 named, through a two-step path #396 missed (S-3, #411).
-Nothing here must block a release that does not promise shared homes; #409 and #410 should land before any doc invites one.
+Nothing here must block a release that does not promise shared homes; #409 and #410 should land before any doc
+invites one.
 
 ## Findings
 
-| Id  | Sev    | Service          | Finding                                                                                                  | Found by    | Issue      |
-| --- | ------ | ---------------- | -------------------------------------------------------------------------------------------------------- | ----------- | ---------- |
-| S-1 | medium | CLI home files   | A link planted at `contacts.json` or the copies file is followed; a secret key can land in a `0644` file | B1, A2      | #409       |
-| S-2 | medium | CLI store        | The store append follows a planted `atoms.ndjson` link into any file the victim can write                | B2, A2      | #410       |
-| S-3 | low    | CLI identity     | `did web create --force`, then `key new --force`, destroys a did:webvh DID's only update key             | A1, B3      | #411       |
-| S-4 | info   | CLI identity     | `key --force` treats any key-load failure as "not an update key"                                         | B4          | #411       |
+| Id  | Sev    | Service          | Finding                                                                                                  | Found by    | Issue          |
+| --- | ------ | ---------------- | -------------------------------------------------------------------------------------------------------- | ----------- | -------------- |
+| S-1 | medium | CLI home files   | A link planted at `contacts.json` or the copies file is followed; a secret key can land in a `0644` file | B1, A2      | #409           |
+| S-2 | medium | CLI store        | The store append follows a planted `atoms.ndjson` link into any file the victim can write                | B2, A2      | #410           |
+| S-3 | low    | CLI identity     | `did web create --force`, then `key new --force`, destroys a did:webvh DID's only update key             | A1, B3      | #411           |
+| S-4 | info   | CLI identity     | `key --force` treats any key-load failure as "not an update key"                                         | B4          | #411           |
 | S-5 | info   | CLI resolver     | A cached log dated ahead of the local clock counts as absent, so an older log replaces it                | B5          | #403 (comment) |
 
 ### S-1 (medium) CLI home files: a link planted at `contacts.json` or `atoms.ndjson.copies` is followed; a secret key can land in a `0644` file
@@ -193,9 +194,9 @@ Compared with [`2026-12-08-security-review-arc3.md`](2026-12-08-security-review-
 - **Still open:**
   - arc #3 S-4: #391 closed, but the fix was split out to #403 (open PR #408); not on next, open for 2 reviews.
   - arc #3 S-6: #390 (open PR #407), open for 2 reviews.
-  - arc #3 S-10 (report only): not re-checked.
-  - 2026-12-08 S-8 and S-9 (report only): not re-checked. 2026-12-07 S-3 and S-13: #271 (owner-action) still open, for
-    4 reviews; not re-checked.
+  - arc #3 S-10 (report only): open for 2 reviews; not re-checked.
+  - 2026-12-08 S-8 and S-9 (report only): open for 3 reviews; not re-checked.
+  - 2026-12-07 S-3 and S-13: #271 (owner-action) still open, for 4 reviews; not re-checked.
 - **New:**
   - S-1, S-2: old code (link following in the home-file reader and the store append), newly found; the promise they
     break (`README.md:170-173`) is new in #398.
