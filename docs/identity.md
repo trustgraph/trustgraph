@@ -122,6 +122,12 @@ moves if portable, with the old DID in `alsoKnownAs`), deactivation, and
 witness approvals (`did-witness.json`) when witnesses are configured. Any
 failure rejects the whole log.
 
+A `witness` parameter may list at most 256 witnesses
+(`webvh::MAX_WITNESSES`); a log that lists more is rejected, and the error
+names the limit. Approvals from keys that are not witnesses are ignored
+without checking their signatures, so verifying a log costs time linear in
+the size of `did.jsonl` and `did-witness.json`.
+
 Two vectors in the DIF test suite and in didwebvh-ts disagree with the spec
 text, and `trust` (like didwebvh-rs) rejects them:
 
