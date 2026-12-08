@@ -726,7 +726,8 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let records: Vec<&Record> = store.query(&mine).collect();
     // Followers see one credential per atom. The lens keeps an atom while any
     // of its credentials is live (protocol §6, #296), so ship a live one: the
-    // record's own, else the first other one not replaced. A follower's lens
+    // record's own, else the first other one not replaced (by its ID, or as a
+    // copy of a replaced credential's signature, #341). A follower's lens
     // then matches the owner's.
     let supersession = Supersession::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom));
     let (mut credentials, mut unsigned) = (Vec::new(), 0);
@@ -736,18 +737,17 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
             continue;
         };
         let mut credential = own;
-        for candidate in std::iter::once(own).chain(store.other_credentials(&record.id)) {
-            if !supersession.is_replaced(&record.atom, credential::credential_id(candidate)?) {
-                credential = candidate;
-                break;
-            }
-        }
+        let held = std::iter::once(own).chain(store.other_credentials(&record.id));
+        supersession.keeps(&record.atom, held, |live| {
+            credential = live;
+            true
+        })?;
         // The store is a plain file: check the credential against this key's
         // own DID document (no network) before shipping it.
         let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
         let verified = owner
             .document_for(credential)
-            .and_then(|document| did::verify_atom_with(credential, &document))
+            .and_then(|document| did::verify_atom_with(credential, document))
             .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
             .map_err(anyhow::Error::from);
         if let Some(problem) = mismatch(&stored, verified) {

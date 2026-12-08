@@ -167,11 +167,20 @@ pub struct Version {
     /// When the controller says this version took effect.
     pub version_time: Timestamp,
     /// The DID document of this version, as published (the log's `state`).
+    ///
+    /// Read once, when the entry is verified: signatures are checked
+    /// against the document parsed from it then
+    /// ([`DidLog::document_at`]), not against this field. Do not edit it
+    /// afterwards; an edit would not change what signatures verify against.
     pub state: Json,
     /// The parameters in force after this entry.
     pub parameters: Parameters,
     /// The witnesses that had to approve this entry, if any.
     pub witnessed_by: Option<Arc<Witnesses>>,
+    /// `state`, parsed once when the entry was verified: what signatures
+    /// made while this version was in force are checked against, borrowed
+    /// rather than parsed again for each one (#343).
+    document: DidDocument,
 }
 
 /// A fully verified `did:webvh` log.
@@ -319,9 +328,9 @@ impl DidLog {
     /// # Errors
     ///
     /// Returns [`Error::Verification`] if the DID did not exist or was
-    /// deactivated at `at`, or [`Error::InvalidDid`] if that version's
-    /// document is malformed.
-    pub fn document_at(&self, at: Option<Timestamp>) -> Result<DidDocument> {
+    /// deactivated at `at`. (A version whose document is malformed fails
+    /// [`verify_log`], so it is never in a `DidLog`.)
+    pub fn document_at(&self, at: Option<Timestamp>) -> Result<&DidDocument> {
         let version = match at {
             Some(at) => self
                 .version_at(at)
@@ -336,7 +345,7 @@ impl DidLog {
                 )));
             }
         }
-        DidDocument::from_json(&version.state)
+        Ok(&version.document)
     }
 }
 
@@ -728,6 +737,7 @@ fn verify_entry(
         state: state.clone(),
         parameters: parsed.params,
         witnessed_by,
+        document,
     })
 }
 

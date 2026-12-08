@@ -458,7 +458,7 @@ impl Resolver {
 
     fn verify_resolved(&self, credential: &Json, issuer: &str) -> Result<(ContentId, TrustAtom)> {
         let atom = self.with_resolved(issuer, |resolved| {
-            Ok(did::verify_atom_with(credential, &resolved.document_for(credential)?)?)
+            Ok(did::verify_atom_with(credential, resolved.document_for(credential)?)?)
         })?;
         Ok((atom.id()?, atom))
     }
@@ -473,9 +473,7 @@ impl Resolver {
             _ => return api::verify_vc_jwt(jwt),
         };
         let checked = self
-            .with_resolved(&issuer, |resolved| {
-                Ok(jose::verify_with(jwt, &resolved.document_at(jose::signed_at(jwt))?)?)
-            })
+            .with_resolved(&issuer, |resolved| Ok(jose::verify_with(jwt, resolved.document_at(jose::signed_at(jwt))?)?))
             .and_then(|verified| Ok((verified.atom.id()?, verified.atom)));
         match checked {
             Ok((id, atom)) => Verification {
