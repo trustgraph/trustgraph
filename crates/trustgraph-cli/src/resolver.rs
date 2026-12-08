@@ -437,6 +437,36 @@ mod tests {
     use super::*;
     use trustgraph_core::Keypair;
 
+    /// A fork of the cached log, the same length but with a different last
+    /// version, does not replace it, through `add_webvh_log` (the path a
+    /// refetch shares, [`Resolver::store_webvh`]) or in [`extends`] (#270).
+    #[test]
+    fn a_forked_webvh_log_of_the_same_length_never_replaces_the_cached_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[1; 32]), Keypair::from_seed(&[2; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let at = |day: i64| created.checked_add(SignedDuration::from_hours(24 * day)).unwrap();
+        let cached = webvh::rotate_identity(&did, &v1, &first, &second, None, at(1)).unwrap();
+        let fork = webvh::rotate_identity(&did, &v1, &first, &second, None, at(2)).unwrap();
+        let (cached_log, fork_log) = (
+            webvh::verify_log(&did, &cached, None, None).unwrap(),
+            webvh::verify_log(&did, &fork, None, None).unwrap(),
+        );
+        assert_eq!(cached_log.versions.len(), fork_log.versions.len());
+        assert_ne!(cached_log.latest().version_id, fork_log.latest().version_id);
+        assert!(!extends(&fork_log, &cached_log), "same length, different versionId");
+        assert!(extends(&cached_log, &cached_log));
+
+        let resolver = Resolver::new(&home, true).unwrap();
+        resolver.add_webvh_log(&did, cached.clone(), None).unwrap();
+        let kept = resolver.add_webvh_log(&did, fork, None).unwrap();
+        let Resolved::Log(kept) = &*kept else { panic!("a did:webvh resolves to a log") };
+        assert_eq!(kept.latest().version_id, cached_log.latest().version_id, "the cached log is used");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, cached, "and stays in the cache");
+    }
+
     /// A repeat lookup of a `did:webvh` shares the memo's value: no copy of
     /// the verified log per hit (#187).
     #[test]
