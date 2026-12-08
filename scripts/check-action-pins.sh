@@ -26,10 +26,15 @@
 # quote opens one only where a node starts (after the indent, a `- `, `? `
 # or `: `, an anchor or tag, or a `[`, `{` or `,` in a flow collection):
 # inside a plain key or value (`it 'x`, `a 'b: "c'`) it is text. A flow
-# collection left open at its line's end fails, as does a quote inside an
-# anchor or tag (`!a'x`), or a tag in a flow collection holding `,`, `[`,
-# `]`, `{` or `}` (`[!a,b] "x`, `[!<a,]> "x`): parsers differ on where those
-# end. An anchor ends at those in a flow collection (`[x, &a]` passes).
+# collection left open at its line's end fails.
+# Anchors, tags and explicit keys are not supported inside flow collections:
+# any `&`, `!` or `?` outside quotes in a `[...]` or `{...}` fails
+# (`[x, &a]`, `[!a,b] "x`, `{?'y}`), as parsers differ on where those end or
+# whether a quote after them starts a scalar. `"a?b"` and `'&x'` there pass.
+# Outside a flow collection, an anchor or tag (up to its blank) fails when it
+# holds a quote (`!a'x`), or a `?` or `:` before its end (`&a?x 'y`): libyaml
+# ends an anchor there and starts a plain scalar, so a quote after the blank
+# is text.
 # A key split from its `:` across lines (`- {name: x, uses` then
 # `  : actions/foo@v1}`, or a quoted key broken by an escaped line break) is
 # not read here: libyaml-family parsers, GitHub's among them, reject it as a
@@ -44,7 +49,8 @@
 # read at the file's start and fails anywhere else.
 # Known false fails (exit 2 on valid YAML): a plain scalar's next line that
 # starts with `|` or `>`, a tab before a header's `|` (`run:\t|`), a CR
-# before a header's trailing blank.
+# before a header's trailing blank, a `?` in a plain scalar in a flow
+# collection (`[a?b]`), a tag holding `?` or `:` (`!<tag:yaml.org,2002:str>`).
 #
 #   usage: scripts/check-action-pins.sh [<workflow>...]
 #   (default: .github/workflows/*.yml and *.yaml)
@@ -52,7 +58,8 @@
 # Exit 0 when every `uses:` is pinned; 1 when one is not; 2 when a file
 # cannot be read, there are no files, or a line is in a shape this does not
 # read (a `uses` line, a block-scalar header, an open quote or flow
-# collection, an anchor or tag, a line break inside a line, an encoding).
+# collection, an anchor, tag or `?` in a flow collection, an anchor or tag
+# holding a quote, `?` or `:`, a line break inside a line, an encoding).
 #
 # Tests: scripts/test/test_check_action_pins.sh.
 set -euo pipefail
@@ -94,9 +101,10 @@ breaks=($'\r' $'\xc2\x85' $'\xe2\x80\xa8' $'\xe2\x80\xa9')
 
 # scan <line>: read a line outside a block scalar as YAML does, and set
 # `left` to what it leaves open at its end: `'` or `"` (a quoted scalar),
-# `[` (a flow collection), or `!` when an anchor or tag holds a quote, or
-# a tag in a flow collection holds `,`, `[`, `]`, `{` or `}` (parsers
-# differ on where those end); else empty. A quote opens a scalar
+# `[` (a flow collection), or `!` for a `&`, `!` or `?` outside quotes in a
+# flow collection, or an anchor or tag that holds a quote, or a `?` or `:`
+# before its end (parsers differ on where those end); else empty. A quote
+# opens a scalar
 # only where a node starts: after the indent, a `- `, `? ` or `: `
 # indicator, a `--- ` marker, an anchor or tag and a blank, a `:` right
 # after a quoted scalar, or, in a flow collection, after `[`, `{` or `,`.
@@ -119,6 +127,8 @@ scan() {
       continue
     fi
     [[ $c == '#' && $p == [[:blank:]] ]] && break
+    # Anchors, tags and explicit keys are not read in a flow collection.
+    if [ "$flow" -gt 0 ] && [[ $c == [\&!?] ]]; then left='!'; return; fi
     bare+=$c
     # st: node (a node may start here), plain (in a plain scalar), prop
     # (in an anchor or tag), after (after a quoted scalar or a flow
@@ -136,15 +146,11 @@ scan() {
         \" | \') q=$c ;;
         [\[\{]) flow=$((flow + 1)) ;;
         [\&!])
+          # Outside a flow collection (the check above): a quote, or a `?`
+          # or `:` before the word's end, where libyaml ends an anchor and
+          # starts a plain scalar (`&a?x 'y`).
           w=${s:i} w=${w%%[[:blank:]]*}
-          if [[ $w == *[\"\']* ]]; then left='!'; return; fi
-          # libyaml keeps `,`, `[`, `]`, `{` and `}` in a tag, also in a
-          # flow collection (`[!a,b]`, `!<a,]>`); YAML ends a shorthand tag
-          # there. An anchor ends there in both, so it passes.
-          if [ "$c" = '!' ] && [ "$flow" -gt 0 ] && [[ $w == *[],[{}]* ]]; then
-            left='!'
-            return
-          fi
+          if [[ $w == *[\"\']* || $w == *[?:]?* ]]; then left='!'; return; fi
           st=prop ;;
         [-?]) [[ -z $n || $n == [[:blank:]] ]] || st=plain ;;
         *) st=plain ;;
@@ -212,7 +218,7 @@ for f in "$@"; do
       bare=$line left=''
       [[ $line != *[\"\'#[\{]* ]] || scan "$line"
       if [ "$left" = '!' ]; then
-        echo "error: $f:$n: an anchor or tag with a quote in it, or a tag in a flow collection with \`,\`, \`[\`, \`]\`, \`{\` or \`}\` in it, a shape this does not read: $line" >&2
+        echo "error: $f:$n: an anchor, tag or explicit key (\`&\`, \`!\` or \`?\` outside quotes) in a flow collection, or an anchor or tag with a quote in it or a \`?\` or \`:\` before its end, a shape this does not read: $line" >&2
         unparsed=1
       elif [ "$left" = '[' ]; then
         echo "error: $f:$n: a flow collection (\`[...]\` or \`{...}\`) that does not end on its line (write it on one line): $line" >&2

@@ -262,16 +262,34 @@ line "quote after a comma in a plain key" 2 "$Q" "      - a, 'b: \"c'$HID"
 line "quote after a tab in a plain key" 2 "$Q" "      - a\t'b: \"c'$HID"
 line "quote after a comma in a flow value" 2 "$Q" "      - with: {a: foo 'x, \"y'}$HID"
 line "quote after a document marker" 2 "$Q" "--- \"a$HID"
+line "quote after a sequence entry" 2 "$Q" '      - "c\n  k: |\n        "\n      - uses: actions/setup-node@v7'
 line "open quote after a tag" 2 "$Q" '      - name: !!str "x'
 # A quote inside an anchor or tag, and a flow collection over lines, fail.
 T="an anchor or tag with a quote in it"
 line "quote in a tag" 2 "$T" "      - !a:'x b: \"c'$HID"
 line "quote in a tag in a flow sequence" 2 "$T" "      - with: [!a,'x \"y']$HID"
 line "quote in an anchor" 2 "$T" "      - name: &a'x \"y'$HID"
-# A tag in a flow collection holding `,`, `[`, `]`, `{` or `}` fails:
-# libyaml (0.2.1, and 0.2.5 for a verbatim `!<...>` tag) keeps them in the
-# tag, so a quote after it opens a scalar that hides the steps after it.
-TF="a tag in a flow collection with"
+# An anchor or tag with a `?` or `:` before its end fails: libyaml ends an
+# anchor there and starts a plain scalar, so the quote after the blank is
+# text and `"z'` opens a scalar that hides the steps after it.
+AQ='\n  k: |\n        "\n      - uses: actions/setup-node@v7'
+line "anchor holding ? then a quote" 2 "$T" "      - name: x\n        with:\n          &a?x 'y: \"z'$AQ"
+line "anchor holding : then a quote" 2 "$T" "      - name: x\n        with:\n          &a:x 'y: \"z'$AQ"
+line "tag holding ? then a quote" 2 "$T" "      - name: x\n        with:\n          !a?x 'y: \"z'$AQ"
+line "tag holding : then a quote" 2 "$T" "      - name: x\n        with:\n          !a:x 'y: \"z'$AQ"
+line "anchor ending in : before a quote" 0 "all 1 uses: lines" "      - name: x\n        with:\n          &a: 'y'"
+line "anchor before a plain value" 0 "all 1 uses: lines" "      - name: &a x 'y"
+# Anchors, tags and explicit keys are not read in a flow collection: any
+# `&`, `!` or `?` outside quotes there fails. libyaml (0.2.1, and 0.2.5 for
+# a verbatim `!<...>` tag) keeps `,`, `[`, `]`, `{` and `}` in a tag, and
+# reads `?` there as a key whatever follows, so a quote after either opens
+# a scalar that hides the steps after it.
+TF="an anchor, tag or explicit key"
+line "explicit key then a quote in a flow mapping" 2 "$TF" "      - name: x\n        with: {?'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
+line "explicit key then a quote in a flow sequence" 2 "$TF" "      - name: x\n        with: [?'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "explicit key after a comma in a flow mapping" 2 "$TF" "      - name: x\n        with: {a: x,?'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
+line "explicit escaped key with no blank" 2 "$TF" '      - {?"\\x75ses": actions/setup-node@v7}'
+line "? inside a plain scalar in a flow sequence" 2 "$TF" "      - with: [a?b]"
 HS='\nx: |\n  "]\n      - uses: actions/setup-node@v7'
 HM='\nx: |\n  "}\n      - uses: actions/setup-node@v7'
 line "tag holding ] in a flow sequence" 2 "$TF" "      - with: [x, !!str] \"y$HS"
@@ -293,8 +311,11 @@ line "quote after a blank in a plain value" 0 "all 1 uses: lines" "      - name:
 line "quote after a tab in a plain value" 0 "all 1 uses: lines" '      - name: a\t"b'
 line "quoted value after a tag" 0 "all 1 uses: lines" "      - name: !!str 'x'"
 line "closed flow collections" 0 "all 1 uses: lines" "      - with: {a: \"b\", c: [d, 'e'], f: {}}"
-line "anchor at a flow sequence's end" 0 "all 1 uses: lines" '      - with: [x, &a]'
-line "anchor at a flow mapping's end" 0 "all 1 uses: lines" '      - with: {a: &x}'
+line "anchor at a flow sequence's end" 2 "$TF" '      - with: [x, &a]'
+line "anchor at a flow mapping's end" 2 "$TF" '      - with: {a: &x}'
+line "closed flow sequence" 0 "all 1 uses: lines" '      - with: [a, b]'
+line "closed flow mapping" 0 "all 1 uses: lines" '      - with: {key: value}'
+line "quoted ? and & in flow collections" 0 "all 1 uses: lines" "      - with: {a: \"a?b\", c: ['&x', \"!y\"]}"
 # shellcheck disable=SC2016 # the `$` is the fixture's text, not ours
 line "expression in a plain value" 0 "all 1 uses: lines" '      - if: ${{ a }}'
 # A header comment needs no blank before its `#` (Ruby Psych reads it).
