@@ -303,6 +303,21 @@ impl DidDocument {
         }
     }
 
+    /// [`DidDocument::absolute`] of `reference`, [`bounded`] for an error
+    /// message, built from at most [`MAX_ECHO_CHARS`] characters of the
+    /// document `id`: never a copy of the whole `id` (#464).
+    fn echo<'r>(&self, reference: &'r str) -> Cow<'r, str> {
+        if !reference.starts_with('#') {
+            return bounded(reference);
+        }
+        let mut chars = self.id.chars().chain(reference.chars());
+        let mut echo: String = chars.by_ref().take(MAX_ECHO_CHARS).collect();
+        if chars.next().is_some() {
+            echo.push('…');
+        }
+        Cow::Owned(echo)
+    }
+
     /// The verification method with this ID (absolute or relative).
     #[must_use]
     pub fn verification_method(&self, id: &str) -> Option<&VerificationMethod> {
@@ -374,6 +389,11 @@ struct KeyPositions {
     /// Each ID in `verificationMethod`, and the position of the first
     /// method with it.
     defined: BTreeMap<String, usize>,
+    /// Whether the document `id` is a DID with no path, query or fragment:
+    /// then, and only then, a fragment `#k` made absolute against it names
+    /// a key of this document. Found once per index, so a lookup of `#k`
+    /// reads none of the `id` (#464).
+    bare_id: bool,
 }
 
 impl KeyPositions {
@@ -390,7 +410,7 @@ impl KeyPositions {
         for (n, method) in document.verification_method.iter().enumerate() {
             Self::file(&mut defined, document.index_key(&method.id), n);
         }
-        Self { listed, defined }
+        Self { listed, defined, bare_id: split_did_url(&document.id).1.is_empty() }
     }
 
     /// Files `key` at position `n` unless an earlier entry has it, copying
@@ -420,13 +440,22 @@ impl<'a> AssertionKeys<'a> {
     /// As [`DidDocument::assertion_key`].
     pub(crate) fn get(&self, id: &str) -> Result<PublicKey> {
         let doc = self.document;
-        let id = doc.absolute(id);
-        if split_did_url(&id).0 != doc.id {
-            return Err(Error::Verification(format!("`{}` is not a key of `{}`", bounded(&id), bounded(&doc.id))));
+        // Decided by slice, as if `id` were made absolute but without
+        // making it so: `DidDocument::absolute` copied the whole (foreign)
+        // document `id` per signature, before the signature was checked
+        // (#464). `{doc.id}#k` splits at that `#` exactly when the document
+        // `id` has no path, query or fragment of its own, and its index key
+        // is `#k`.
+        let (member, key) = if id.starts_with('#') {
+            (self.positions.bare_id, id)
+        } else {
+            (split_did_url(id).0 == doc.id, doc.index_key(id))
+        };
+        if !member {
+            return Err(Error::Verification(format!("`{}` is not a key of `{}`", doc.echo(id), bounded(&doc.id))));
         }
         // The positions were taken from this very document, which cannot
         // have changed since: each one is in range.
-        let key = doc.index_key(&id);
         let listed = self.positions.listed.get(key).and_then(|&n| doc.assertion_method.get(n));
         match listed {
             Some(Relationship::Reference(_)) => self
@@ -435,13 +464,13 @@ impl<'a> AssertionKeys<'a> {
                 .get(key)
                 .and_then(|&n| doc.verification_method.get(n))
                 .ok_or_else(|| {
-                    Error::InvalidDid(format!("`{}` is listed but not defined in the DID document", bounded(&id)))
+                    Error::InvalidDid(format!("`{}` is listed but not defined in the DID document", doc.echo(id)))
                 })?
                 .public_key(),
             Some(Relationship::Embedded(method)) => method.public_key(),
             None => Err(Error::Verification(format!(
                 "`{}` is not an assertionMethod of `{}`",
-                bounded(&id),
+                doc.echo(id),
                 bounded(&doc.id)
             ))),
         }
@@ -951,5 +980,93 @@ mod tests {
             DidDocument::from_json(&json!({})).unwrap_err().to_string(),
             "invalid DID: not a DID document: missing field `id`"
         );
+    }
+
+    /// Decided by slice, without making `id` absolute, a lookup answers as
+    /// the scan did (which made every reference absolute), error kind and
+    /// message included: for document `id`s that are prefixes of each
+    /// other, `id`s with a path, query or fragment of their own (which no
+    /// parsed document has, but the fields are public), and an empty `id`
+    /// (#464).
+    #[test]
+    fn assertion_keys_by_slice_answer_as_the_scan_did() {
+        let mb = |seed: u8| Keypair::from_seed(&[seed; 32]).public().to_multibase();
+        let dids = [
+            "did:web:example.com",
+            "did:web:example.co",
+            "did:web:example.com:a",
+            "did:web:example.com/p",
+            "did:web:example.com?q",
+            "did:web:example.com#f",
+            "",
+            "#",
+        ];
+        let suffixes = ["#k", "#", "##k", "/p#k", "?q#k", "x#k", ":a#k", ""];
+        let mut seed = 0_u8;
+        let mut method = |id: String| {
+            seed += 1;
+            json!({ "id": id, "type": "Multikey", "publicKeyMultibase": mb(seed) })
+        };
+        let mut defined: Vec<Json> = ["#k", "#", "##k", "#j"].iter().map(|r| method((*r).to_owned())).collect();
+        for did in dids {
+            defined.extend(["#k", "#j"].iter().map(|s| method(format!("{did}{s}"))));
+        }
+        let listed = vec![
+            json!("did:web:example.co#k"),
+            json!("did:web:example.com:a#k"),
+            json!("did:web:example.com/p#k"),
+            json!("#k"),
+            json!("#"),
+            json!("##k"),
+            json!("#missing"),
+            method("#e".to_owned()),
+            method("did:web:example.co#e".to_owned()),
+            method("did:web:example.com/p#e".to_owned()),
+            json!("#j"),
+        ];
+        let parsed = DidDocument::from_json(&json!({
+            "id": "did:web:example.com",
+            "verificationMethod": defined,
+            "assertionMethod": listed,
+        }))
+        .unwrap();
+        let mut lookups: Vec<String> = suffixes.iter().map(|s| (*s).to_owned()).collect();
+        lookups.extend(["#e", "#j", "#missing", "#absent"].map(str::to_owned));
+        for did in dids {
+            lookups.extend(suffixes.iter().chain(&["#e", "#j", "#missing"]).map(|s| format!("{did}{s}")));
+        }
+        for did in dids {
+            let mut doc = parsed.clone();
+            doc.id = did.to_owned();
+            let kept = IndexedDocument::new(doc.clone());
+            for id in &lookups {
+                let scanned = format!("{:?}", scanned_assertion_key(&doc, id));
+                assert_eq!(format!("{:?}", doc.assertion_key(id)), scanned, "{did:?}: {id:?}");
+                assert_eq!(format!("{:?}", kept.assertion_key(id)), scanned, "{did:?}: {id:?}");
+            }
+        }
+    }
+
+    /// The echo of a reference in an error is the bounded absolute form,
+    /// to the character, for references and `id`s on either side of the
+    /// bound, and for characters of more than one byte (#464).
+    #[test]
+    fn the_echo_is_the_bounded_absolute_reference() {
+        let mut doc = DidDocument::for_did_key(&Keypair::from_seed(&[1; 32]).did());
+        for id_chars in [0, 1, 50, MAX_ECHO_CHARS - 1, MAX_ECHO_CHARS, MAX_ECHO_CHARS + 1, 4 * MAX_ECHO_CHARS] {
+            for fill in ["a", "é"] {
+                doc.id = format!("did:web:{}", fill.repeat(id_chars));
+                for reference_chars in [0, 1, MAX_ECHO_CHARS - 1, MAX_ECHO_CHARS, 2 * MAX_ECHO_CHARS] {
+                    let tail = fill.repeat(reference_chars);
+                    for reference in [format!("#{tail}"), format!("did:web:x#{tail}"), tail.clone()] {
+                        assert_eq!(
+                            doc.echo(&reference),
+                            bounded(&doc.absolute(&reference)),
+                            "{id_chars} {reference_chars} {fill}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
