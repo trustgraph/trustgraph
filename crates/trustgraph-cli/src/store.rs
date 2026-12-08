@@ -34,6 +34,17 @@
 //!
 //! Each atom's signatures are kept in a hash set, each worked out once, and
 //! at most [`MAX_OTHER_CREDENTIALS`] other credentials per atom (#342).
+//!
+//! A copy the store refuses or skips still names its signature: its
+//! credential ID is noted ([`Store::held_copy`]), so a `replaces` naming the
+//! copy withdraws the credential the store holds with that signature (#354).
+//! Only a copy whose proof set has more than one member is noted (a proof
+//! alone, or a proof set of one, is named through the issuer's proof
+//! already). A refused copy is not written to the store, but its note is:
+//! one line in a file next to it (`atoms.ndjson.copies`, [`copies_path`]),
+//! rewritten whole under the store's lock and read by every [`Store::open`],
+//! so the note lasts across commands. A skipped line from before #341 is
+//! noted when the store is read.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -66,6 +77,12 @@ pub struct Store {
     /// For an ID another record came in for, what is held for it, made on
     /// first need ([`Store::held`]).
     held: HashMap<ContentId, Held>,
+    /// For the credential ID of a copy refused or skipped (#354): its atom's
+    /// ID and the signature it shares with a credential held for that atom.
+    copies: HashMap<ContentId, (ContentId, Signature)>,
+    /// The credential IDs of copies refused this command and not yet in the
+    /// copies file ([`copies_path`]).
+    unsaved: Vec<ContentId>,
     /// The atoms already warned about this command for holding
     /// [`MAX_OTHER_CREDENTIALS`] other credentials.
     full: HashSet<ContentId>,
@@ -232,6 +249,8 @@ impl Store {
             ids: HashMap::new(),
             others: HashMap::new(),
             held: HashMap::new(),
+            copies: HashMap::new(),
+            unsaved: Vec::new(),
             full: HashSet::new(),
             warnings: Vec::new(),
             unterminated: false,
@@ -240,6 +259,7 @@ impl Store {
             #[cfg(test)]
             fail_write_after: None,
         };
+        store.load_copies(true)?;
         let bytes = match fs::read(&store.path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
@@ -333,6 +353,9 @@ impl Store {
     /// record's atom is kept beside it.
     fn keep(&mut self, record: Record, signature: Option<Signature>) -> Adds {
         let adds = Held::adds(self.held(&record.id), signature.as_ref());
+        if adds == Adds::No {
+            self.note_copy(&record, signature.as_ref());
+        }
         if adds != Adds::Yes {
             return adds;
         }
@@ -369,9 +392,97 @@ impl Store {
                 };
                 held.take(signature.clone());
             }
+            if verdict == Adds::No {
+                let noted = self.note_copy(record, signature.as_ref());
+                self.unsaved.extend(noted);
+            }
             adds.push(verdict);
         }
         adds
+    }
+
+    /// Notes `record`'s credential ID as naming `signature`, already held
+    /// for its atom, when its credential is a copy with more than one proof
+    /// member (see the module docs). Returns the copy's credential ID when
+    /// it was not noted before.
+    fn note_copy(&mut self, record: &Record, signature: Option<&Signature>) -> Option<ContentId> {
+        let (Some(credential), Some(signature @ Signature::Issuer(_))) = (&record.credential, signature) else {
+            return None;
+        };
+        if credential.get("proof").and_then(Json::as_array).is_none_or(|members| members.len() < 2) {
+            return None;
+        }
+        let id = trustgraph_core::credential::credential_id(credential).ok()?;
+        match self.copies.entry(id) {
+            Entry::Occupied(_) => None,
+            Entry::Vacant(entry) => {
+                entry.insert((record.id, signature.clone()));
+                Some(id)
+            }
+        }
+    }
+
+    /// Reads the copies file ([`copies_path`]) into the noted copies. A
+    /// missing file notes nothing. A line that does not parse is skipped,
+    /// with a warning on stderr when `warn` is set.
+    fn load_copies(&mut self, warn: bool) -> Result<()> {
+        let path = copies_path(&self.path);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+            match trustgraph_core::json::from_str_as::<CopyLine>(line) {
+                Ok(CopyLine { copy, atom, signature }) => {
+                    self.copies.entry(copy).or_insert((atom, Signature::Issuer(signature)));
+                }
+                Err(e) if warn => {
+                    eprintln!("warning: {}:{}: not a valid copy note: {e}; line skipped", path.display(), n + 1);
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the copies refused this command ([`Store::unsaved`]) to the
+    /// copies file ([`copies_path`]): the file as another process may have
+    /// left it, plus a line for each, written whole ([`crate::io::write_atomic`]).
+    /// Call it only while holding the [`StoreLock`].
+    fn save_copies(&mut self) -> Result<()> {
+        if self.unsaved.is_empty() {
+            return Ok(());
+        }
+        let path = copies_path(&self.path);
+        let mut text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        for copy in std::mem::take(&mut self.unsaved) {
+            let Some((atom, Signature::Issuer(signature))) = self.copies.get(&copy) else { continue };
+            let line = CopyLine { copy, atom: *atom, signature: signature.clone() };
+            text.push_str(&serde_json::to_string(&line)?);
+            text.push('\n');
+        }
+        crate::io::write_atomic(&path, text.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// The signed credential the store holds with the signature of the copy
+    /// whose credential ID is `id`: a copy the store refused or skipped for
+    /// holding that signature already (#354). `None` when no such copy was
+    /// seen, or what holds its signature is not stored (a failed batch).
+    pub fn held_copy(&self, id: &ContentId) -> Option<&Json> {
+        let (atom, signature) = self.copies.get(id)?;
+        let own = self.records.get(*self.ids.get(atom)?)?.credential.as_ref();
+        own.into_iter()
+            .chain(self.other_credentials(atom))
+            .find(|credential| credential_signature(credential) == *signature)
     }
 
     /// Warns, once per atom per command, of each record of a batch not
@@ -431,6 +542,11 @@ impl Store {
         let adds = self.adds(&records, &signatures);
         if !adds.contains(&Adds::Yes) {
             self.warn_full(&records, &adds);
+            if !self.unsaved.is_empty() {
+                // A refused copy is not stored, but its note is (#354).
+                let _lock = StoreLock::acquire(lock_path(&self.path), self.lock_timeout)?;
+                self.save_copies()?;
+            }
             return Ok(vec![false; records.len()]);
         }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -441,6 +557,9 @@ impl Store {
         let adds = self.adds(&records, &signatures);
         self.warn_full(&records, &adds);
         let added: Vec<bool> = adds.iter().map(|adds| *adds == Adds::Yes).collect();
+        // Before the batch: a note names only a signature this store or
+        // batch holds, so one left by a failed write is still true.
+        self.save_copies()?;
         if !added.contains(&true) {
             return Ok(added);
         }
@@ -526,10 +645,15 @@ fn signature(record: &Record) -> Option<Signature> {
     let credential = record.credential.as_ref()?;
     #[cfg(test)]
     tests::SIGNATURES.with(|n| n.set(n.get() + 1));
-    Some(match record::signature(credential) {
+    Some(credential_signature(credential))
+}
+
+/// The signature of a signed `credential` ([`signature`]).
+fn credential_signature(credential: &Json) -> Signature {
+    match record::signature(credential) {
         Some(signature) => Signature::Issuer(signature.to_owned()),
         None => Signature::Whole(credential.to_string()),
-    })
+    }
 }
 
 /// What the store holds for one atom ID: whether its record is signed, and
@@ -577,6 +701,25 @@ impl Held {
             self.signatures.insert(signature);
         }
     }
+}
+
+/// The file noting copies the store at `path` refused (#354): the same name
+/// plus `.copies`. One JSON object per line ([`CopyLine`]).
+pub(crate) fn copies_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".copies");
+    PathBuf::from(name)
+}
+
+/// One line of the copies file ([`copies_path`]): a refused copy's
+/// credential ID, its atom's ID and the issuer's `proofValue` it shares with
+/// a credential stored for that atom.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyLine {
+    copy: ContentId,
+    atom: ContentId,
+    signature: String,
 }
 
 /// The lock file for the store at `path`: the same name plus `.lock`.
@@ -958,5 +1101,66 @@ mod tests {
         store.fail_write_after = None;
         assert!(store.add(record("urn:a", "urn:c")).unwrap());
         assert_eq!(Store::open(&path).unwrap().len(), 2);
+    }
+
+    /// #354: a copy refused (or a line skipped) for a signature the store
+    /// already holds names the held credential, by the copy's ID, in this
+    /// process and, for a line in the file, after the store is reopened. A
+    /// held credential, a copy never seen and a proof set of one (named
+    /// through the issuer's proof already) name nothing here.
+    #[test]
+    fn a_refused_or_skipped_copy_names_the_credential_held_for_its_signature() {
+        let records = signings_and_copies(2);
+        let (signed, copy) = (&records[0], &records[1]);
+        let id = |r: &Record| r.credential_id().unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.held_copy(&id(copy)), None, "nothing seen yet");
+        assert_eq!(store.add_all(vec![signed.clone(), copy.clone()]).unwrap(), [true, false]);
+        assert_eq!(store.held_copy(&id(copy)), signed.credential.as_ref(), "refused in a batch");
+        assert!(!store.add(copy.clone()).unwrap());
+        assert_eq!(store.held_copy(&id(copy)), signed.credential.as_ref(), "refused again");
+        assert_eq!(store.held_copy(&id(signed)), None, "the held credential is not a copy");
+        assert_eq!(store.held_copy(&id(&records[3])), None, "a copy never seen");
+        let mut one = signed.credential.clone().unwrap();
+        one["proof"] = serde_json::json!([one["proof"]]);
+        let one = Record::from_json(one).unwrap();
+        assert!(!store.add(one.clone()).unwrap());
+        assert_eq!(store.held_copy(&id(&one)), None, "a proof set of one");
+
+        let lines: String = [signed, copy].iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
+        fs::write(&path, lines).unwrap();
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened.held_copy(&id(copy)), signed.credential.as_ref(), "a skipped line");
+    }
+
+    /// #354: a refused copy's note lasts: it is written to the copies file,
+    /// once, under the lock, and a later `open` (another command) reads it.
+    /// The store itself gets no line for the copy. A bad line in the copies
+    /// file is skipped.
+    #[test]
+    fn a_refused_copys_note_is_read_by_a_later_open() {
+        let records = signings_and_copies(2);
+        let (signed, copy) = (&records[0], &records[1]);
+        let id = |r: &Record| r.credential_id().unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        assert!(Store::open(&path).unwrap().add(signed.clone()).unwrap());
+        let mut store = Store::open(&path).unwrap();
+        assert!(!store.add(copy.clone()).unwrap());
+        assert!(!lock_path(&path).exists(), "the lock file is removed");
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1, "the copy is not stored");
+        let notes = || fs::read_to_string(copies_path(&path)).unwrap();
+        assert_eq!(notes().lines().count(), 1, "{}", notes());
+        assert!(!Store::open(&path).unwrap().add(copy.clone()).unwrap());
+        assert_eq!(notes().lines().count(), 1, "noted once: {}", notes());
+
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.held_copy(&id(copy)), signed.credential.as_ref(), "another command");
+        assert_eq!(reopened.held_copy(&id(signed)), None);
+        fs::write(copies_path(&path), format!("not json\n{}", notes())).unwrap();
+        assert_eq!(Store::open(&path).unwrap().held_copy(&id(copy)), signed.credential.as_ref(), "bad line skipped");
     }
 }

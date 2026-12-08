@@ -397,7 +397,7 @@ fn publish<W: Write>(path: &Path, contents: &str, out: &mut Output<W>) -> Result
         return Ok(true);
     }
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     // Whole or not at all: a half-written log would break resolution for
     // everyone until the next publish (#289). The user's file stays theirs:

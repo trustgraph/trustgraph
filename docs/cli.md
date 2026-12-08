@@ -70,7 +70,7 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 | `-v`, `--value <VALUE>` | Trust value from -1 through 0 to 1, or `RATING/BEST` |
 | `-c`, `--content <CONTENT>` | What the trust is about: a topic or comma-separated tags |
 | `-s`, `--source <SOURCE>` | Who is rating, as an absolute URI (default: the DID of `--key`) |
-| `--replaces <CREDENTIAL_ID>` | The credential this atom supersedes (from `trust id --credential`) |
+| `--replaces <CREDENTIAL_ID>` | The credential this atom supersedes (from `trust id --credential`), named as `trust publish` ships it |
 | `-e`, `--extra <KEY=VALUE>` | Extra fields (repeatable) |
 | `--timestamp <TIMESTAMP>` | Timestamp, RFC 3339 (default: now) |
 | `--no-timestamp` | Leave out the timestamp (signed atoms always have one) |
@@ -164,7 +164,24 @@ signature counts, the rest are skipped. A `replaces` withdraws the
 credential it names and a copy of its signature that the store kept
 instead: one that is the named credential once its other proof-set members
 are dropped. So a copy does not bring a withdrawn rating back into the lens
-or a published feed.
+or a published feed. `trust publish` ships a credential as its issuer
+signed it: when the store kept a copy with other proof-set members, they
+are dropped and the issuer's proof is shipped alone. A withdrawn credential
+whose issuer's proof alone no `replaces` names (its issuer signed it with a
+larger proof set, and that set was replaced) is not shipped at all.
+
+`trust atom --replaces` names a credential as `trust publish` ships it:
+given the ID of a stored copy with other proof-set members, or of a copy the
+store skipped or did not add, it names the credential the store holds with
+that signature, with its issuer's proof alone, and says so on stderr. A
+follower holds that form, so they see the credential withdrawn too. A
+`replaces` that names a copy the store skipped or did not add (another tool
+may write one) still withdraws the credential the store holds with the
+copy's signature, in any later command. A copy that was not added is not
+written to `atoms.ndjson`: its ID, its atom's ID and its issuer's signature
+go on one line of `atoms.ndjson.copies` next to it, which every command
+that opens the store reads. A skipped line in `atoms.ndjson` is read the
+same way.
 
 ### Reading the store
 
@@ -244,7 +261,12 @@ same holds for the files `trust publish -o DIR` writes: `index.json` and
 one is left as it is). On Unix, a link
 another user owns in a sticky world-writable directory such as `/tmp` is
 refused, with an error naming it, as Linux's `fs.protected_symlinks` would
-refuse it (unless that user also owns the directory).
+refuse it (unless that user also owns the directory). This holds for every
+link on the way to the file, not only the file's own: one standing for a
+directory in the path (`/tmp/x` in `-o /tmp/x/did.jsonl`, or `DIR` itself
+for `trust publish -o DIR`), or met inside another link's target. It is
+checked before any missing directory is made, also past one
+(`-o /tmp/new/../x/did.jsonl` checks `/tmp/x` before making `/tmp/new`).
 
 See [identity](identity.md) for how these fit together.
 

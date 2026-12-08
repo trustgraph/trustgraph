@@ -403,7 +403,7 @@ pub struct AtomArgs {
     pub source: Option<String>,
 
     /// The credential this atom supersedes (its credential ID, from
-    /// `trust id --credential`)
+    /// `trust id --credential`), named as `trust publish` ships it
     #[arg(long, value_parser = parse_id, value_name = "CREDENTIAL_ID")]
     pub replaces: Option<ContentId>,
 
