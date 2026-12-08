@@ -18,6 +18,7 @@ cargo clippy --workspace --all-targets --locked
 cargo clippy -p trustgraph-core --all-targets --locked   # core alone: no `random` feature
 cargo nextest run --workspace --locked && cargo test --workspace --doc --locked
 cargo doc --workspace --no-deps --locked                 # RUSTDOCFLAGS=-D warnings
+cargo doc -p trustgraph-core --no-deps --locked          # core alone: no `random` feature
 scripts/check-core-purity.sh                             # core does no I/O
 cargo deny check                                         # if deny.toml exists
 cargo machete                                            # unused deps

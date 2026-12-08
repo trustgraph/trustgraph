@@ -16,6 +16,7 @@
 //! lookup even when the cache can't be written.
 
 use std::cell::{OnceCell, RefCell};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
@@ -29,7 +30,8 @@ use serde_json::Value as Json;
 use trustgraph_core::api::Verification;
 use trustgraph_core::did::web::WebDid;
 use trustgraph_core::did::webvh::{self, DidLog};
-use trustgraph_core::did::{self, DidDocument, Method, Resolved};
+use trustgraph_core::did::{self, DidDocument, IndexedDocument, Method, Resolved};
+use trustgraph_core::jose::Verified;
 use trustgraph_core::{ContentId, Did, TrustAtom, api, credential, jose};
 
 use crate::did::Signer;
@@ -81,6 +83,9 @@ pub struct Resolver {
     /// it did not resolve. Shared, so a hit costs a reference count, not a
     /// copy of a whole `did:webvh` log.
     resolved: RefCell<HashMap<String, Result<Rc<Resolved>, String>>>,
+    /// The issuers' documents that signatures in this run were checked
+    /// against, indexed from the second signature on (#361).
+    indexes: DocumentIndexes,
 }
 
 impl Resolver {
@@ -101,6 +106,7 @@ impl Resolver {
             fetched: RefCell::default(),
             bypass_cache: RefCell::default(),
             resolved: RefCell::default(),
+            indexes: DocumentIndexes::default(),
         })
     }
 
@@ -114,13 +120,13 @@ impl Resolver {
     /// DID is fetched again and checked once more: its keys may have been
     /// rotated since it was cached. At most one such refetch per DID per
     /// run, and never offline.
-    pub fn with_resolved<T>(&self, did: &str, check: impl Fn(&Resolved) -> Result<T>) -> Result<T> {
+    pub fn with_resolved<T>(&self, did: &str, check: impl Fn(&Rc<Resolved>) -> Result<T>) -> Result<T> {
         let first = self.resolve(did).and_then(|resolved| check(&resolved));
         let remote = Method::of(did).is_ok_and(|m| m == Method::Web || m == Method::WebVh);
         match first {
             Err(_) if remote && !self.offline && !self.fetched.borrow().contains(did) => {
                 self.bypass_cache.borrow_mut().insert(did.to_owned());
-                check(&*self.resolve(did)?)
+                check(&self.resolve(did)?)
             }
             result => result,
         }
@@ -457,9 +463,7 @@ impl Resolver {
     }
 
     fn verify_resolved(&self, credential: &Json, issuer: &str) -> Result<(ContentId, TrustAtom)> {
-        let atom = self.with_resolved(issuer, |resolved| {
-            Ok(did::verify_atom_with(credential, resolved.document_for(credential)?)?)
-        })?;
+        let atom = self.with_resolved(issuer, |resolved| Ok(self.indexes.verify_atom(resolved, credential)?))?;
         Ok((atom.id()?, atom))
     }
 
@@ -473,7 +477,7 @@ impl Resolver {
             _ => return api::verify_vc_jwt(jwt),
         };
         let checked = self
-            .with_resolved(&issuer, |resolved| Ok(jose::verify_with(jwt, resolved.document_at(jose::signed_at(jwt))?)?))
+            .with_resolved(&issuer, |resolved| Ok(self.indexes.verify_jwt(resolved, jwt)?))
             .and_then(|verified| Ok((verified.atom.id()?, verified.atom)));
         match checked {
             Ok((id, atom)) => Verification {
@@ -493,6 +497,90 @@ impl Resolver {
                 // The error may quote a DID host's text (#344, S-11).
                 error: Some(crate::io::escape_controls(&format!("{err:#}")).into_owned()),
             },
+        }
+    }
+}
+
+/// The DID documents that signatures were checked against, each indexed
+/// once it is used a second time, so that a stream of signatures by one
+/// issuer costs one lookup each, however many keys its document lists
+/// (#361). A lone signature is checked against the document as it is
+/// (one pass over its key lists), as before: indexing it would cost more.
+///
+/// Each document is told apart by its address. Its entry holds the
+/// [`Resolved`] it belongs to, so while the entry exists the document stays
+/// where it is and no other document can take its address. A refetched DID
+/// is a new [`Resolved`], with new documents and new entries.
+#[derive(Debug, Default)]
+pub struct DocumentIndexes {
+    seen: RefCell<HashMap<*const DidDocument, Seen>>,
+}
+
+/// A document [`DocumentIndexes`] has seen.
+#[derive(Debug)]
+struct Seen {
+    /// What the document belongs to: held, so its address stays its own.
+    _owner: Rc<Resolved>,
+    /// The index, built on the document's second use.
+    index: Option<Rc<IndexedDocument>>,
+}
+
+impl DocumentIndexes {
+    /// Verifies a signed Trust Atom credential by `owner`, against the
+    /// document in force when it was signed ([`Resolved::document_for`]):
+    /// as [`did::verify_atom_with`], with the same results and errors.
+    pub fn verify_atom(&self, owner: &Rc<Resolved>, credential: &Json) -> trustgraph_core::Result<TrustAtom> {
+        self.check(
+            owner,
+            |owner| owner.document_for(credential),
+            |document| did::verify_atom_with(credential, document),
+            |indexed| indexed.verify_atom(credential),
+        )
+    }
+
+    /// Verifies a `vc+jwt` by `owner`, against the document in force at
+    /// [`jose::signed_at`]: as [`jose::verify_with`], with the same results
+    /// and errors.
+    pub fn verify_jwt(&self, owner: &Rc<Resolved>, jwt: &str) -> trustgraph_core::Result<Verified> {
+        self.check(
+            owner,
+            |owner| owner.document_at(jose::signed_at(jwt)),
+            |document| jose::verify_with(jwt, document),
+            |indexed| jose::verify_indexed(jwt, indexed),
+        )
+    }
+
+    /// Checks a signature against the document `select` picks from
+    /// `owner`: with `plain` the first time, then with `indexed`, against an
+    /// index of the document built once. The document must be `owner`'s
+    /// own (what `select` borrows from it), so that its entry pins it.
+    fn check<T>(
+        &self,
+        owner: &Rc<Resolved>,
+        select: impl for<'r> FnOnce(&'r Resolved) -> trustgraph_core::Result<&'r DidDocument>,
+        plain: impl FnOnce(&DidDocument) -> trustgraph_core::Result<T>,
+        indexed: impl FnOnce(&IndexedDocument) -> trustgraph_core::Result<T>,
+    ) -> trustgraph_core::Result<T> {
+        let document = select(owner)?;
+        // A `did:key` document lists one key: nothing to index, and a fresh
+        // `Resolved` each time, which an entry would keep alive for nothing.
+        if Method::of(&document.id).is_ok_and(|m| m == Method::Key) {
+            return plain(document);
+        }
+        let index = match self.seen.borrow_mut().entry(std::ptr::from_ref(document)) {
+            Entry::Vacant(entry) => {
+                entry.insert(Seen { _owner: Rc::clone(owner), index: None });
+                None
+            }
+            Entry::Occupied(mut entry) => Some(Rc::clone(entry.get_mut().index.get_or_insert_with(|| {
+                #[cfg(test)]
+                tests::INDEXED_DOCUMENTS.with(|n| n.set(n.get() + 1));
+                Rc::new(IndexedDocument::new(document.clone()))
+            }))),
+        };
+        match index {
+            None => plain(document),
+            Some(index) => indexed(&index),
         }
     }
 }
@@ -544,6 +632,9 @@ mod tests {
         /// [`Resolver::store_webvh`], whether the DID's lock file existed
         /// at the write.
         pub(super) static LOCKED_AT_WRITE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// How many documents this thread indexed in
+        /// [`DocumentIndexes::check`].
+        pub(super) static INDEXED_DOCUMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// A fork of the cached log, the same length but with a different last
@@ -834,6 +925,125 @@ mod tests {
         resolver.store(&entry);
         assert_eq!(resolver.read_cache(&entry.did).unwrap().body, "{}");
         assert_eq!(fs::read_to_string(&old).unwrap(), "old", "replaced, not truncated and rewritten");
+    }
+
+    /// A `did:web` issuer's document listing `extra` other keys ahead of its
+    /// signing key `#key-1` (seed 11), as JSON.
+    fn issuer_document(did: &str, extra: usize) -> Json {
+        let other = Keypair::from_seed(&[8; 32]).public().to_multibase();
+        let mut methods: Vec<Json> = (0..extra)
+            .map(
+                |n| serde_json::json!({ "id": format!("#other-{n}"), "type": "Multikey", "publicKeyMultibase": other }),
+            )
+            .collect();
+        let key = Keypair::from_seed(&[11; 32]).public().to_multibase();
+        methods.push(serde_json::json!({ "id": "#key-1", "type": "Multikey", "publicKeyMultibase": key }));
+        let mut listed: Vec<Json> = (0..extra).map(|n| Json::from(format!("#other-{n}"))).collect();
+        listed.push(Json::from("#key-1"));
+        serde_json::json!({ "id": did, "verificationMethod": methods, "assertionMethod": listed })
+    }
+
+    /// An offline resolver whose cache holds `document` (fetched just now).
+    fn resolver_with(home: &Home, document: &Json) -> Resolver {
+        let resolver = Resolver::new(home, true).unwrap();
+        let did = document["id"].as_str().unwrap().to_owned();
+        resolver.store(&Cached { did, fetched: Timestamp::now(), body: document.to_string(), witness: None });
+        resolver
+    }
+
+    /// A credential and a `vc+jwt` of atom `n`, signed by `did`'s `#key-1`.
+    fn signed_by(did: &str, n: usize) -> (Json, String) {
+        let signer = DidDocument::from_json(&issuer_document(did, 0)).unwrap();
+        let atom = TrustAtom::new(did, format!("https://example.com/{n}")).with_value("0.5".parse().unwrap());
+        let key = Keypair::from_seed(&[11; 32]);
+        (
+            did::sign_atom_as(&atom, &key, &signer, Timestamp::UNIX_EPOCH).unwrap(),
+            jose::sign_atom_as(&atom, &key, &signer, Timestamp::UNIX_EPOCH).unwrap(),
+        )
+    }
+
+    /// A `trust verify` stream indexes each issuer document once, on its
+    /// second signature, and answers every signature as the per-call check
+    /// does (#361): a lone signature indexes nothing; credentials and JWTs
+    /// by one issuer share one index; each issuer has its own; a forgery
+    /// fails with the same error before and after its issuer is indexed.
+    #[test]
+    fn a_verify_stream_indexes_each_issuer_document_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (alice, bob) = ("did:web:alice.example", "did:web:bob.example");
+        let (alice_doc, bob_doc) = (issuer_document(alice, 3), issuer_document(bob, 3));
+        resolver_with(&home, &alice_doc);
+        let resolver = resolver_with(&home, &bob_doc);
+        let count = || INDEXED_DOCUMENTS.with(std::cell::Cell::get);
+        INDEXED_DOCUMENTS.with(|n| n.set(0));
+
+        let (credential, jwt) = signed_by(alice, 0);
+        let mut forged = credential.clone();
+        forged["credentialSubject"]["value"] = Json::from("-1");
+        let per_call = did::verify_atom_with(&forged, &DidDocument::from_json(&alice_doc).unwrap()).unwrap_err();
+        let lone = resolver.verify(&forged);
+        assert_eq!((lone.valid, lone.error.as_deref()), (false, Some(per_call.to_string().as_str())));
+        assert_eq!(count(), 0, "a lone signature is checked against the document as it is");
+
+        assert!(resolver.verify(&credential).valid);
+        assert_eq!(count(), 1, "the second signature indexes the document");
+        for n in 1..20 {
+            let (credential, jwt) = signed_by(alice, n);
+            assert!(resolver.verify(&credential).valid, "{n}");
+            assert!(resolver.verify_vc_jwt(&jwt).valid, "{n}");
+        }
+        assert!(resolver.verify_vc_jwt(&jwt).valid);
+        assert_eq!(count(), 1, "credentials and JWTs by one issuer share its index");
+        let indexed = resolver.verify(&forged);
+        assert_eq!(format!("{indexed:?}"), format!("{lone:?}"), "the indexed check fails as the lone one did");
+
+        for n in 0..3 {
+            let (credential, _) = signed_by(bob, n);
+            assert!(resolver.verify(&credential).valid, "{n}");
+        }
+        assert_eq!(count(), 2, "each issuer has its own index");
+        // Alice's signature against Bob's document is refused, as before.
+        let mut stolen = credential.clone();
+        stolen["issuer"] = Json::from(bob);
+        let per_call = did::verify_atom_with(&stolen, &DidDocument::from_json(&bob_doc).unwrap()).unwrap_err();
+        assert_eq!(resolver.verify(&stolen).error, Some(per_call.to_string()));
+    }
+
+    /// Verifies `SIGNATURES` credentials and as many JWTs by `did` through
+    /// `resolver` (its document already resolved), and returns how long
+    /// that took.
+    fn timed_stream(resolver: &Resolver, did: &str) -> Duration {
+        const SIGNATURES: usize = 200;
+        resolver.resolve(did).unwrap();
+        let (credential, jwt) = signed_by(did, 0);
+        let started = std::time::Instant::now();
+        for _ in 0..SIGNATURES {
+            assert!(resolver.verify(&credential).valid);
+            assert!(resolver.verify_vc_jwt(&jwt).valid);
+        }
+        started.elapsed()
+    }
+
+    /// A `trust verify` stream by an issuer whose document lists many keys
+    /// ahead of its signing key costs about what it does with a one-key
+    /// document: the document is indexed once, not once per signature,
+    /// which cost signatures × entries (#361). The bound is against a
+    /// same-run baseline, so a slow runner does not trip it.
+    #[test]
+    fn a_verify_stream_does_not_index_a_long_key_list_per_signature() {
+        const ENTRIES: usize = 20_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (small, large) = ("did:web:small.example", "did:web:large.example");
+        resolver_with(&home, &issuer_document(small, 0));
+        let resolver = resolver_with(&home, &issuer_document(large, ENTRIES));
+        let baseline = timed_stream(&resolver, small);
+        let lengthened = timed_stream(&resolver, large);
+        assert!(
+            lengthened < baseline * 2 + Duration::from_millis(200),
+            "verifying took {lengthened:?}, against {baseline:?} with a one-key document"
+        );
     }
 
     /// A log given by hand (`trust did resolve --log`) proves the DID's

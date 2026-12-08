@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::CommandFactory;
@@ -24,7 +25,7 @@ use crate::did::Signer;
 use crate::feeds::{self, Fetch, Followed, Following, Location};
 use crate::home::Home;
 use crate::io::{Output, read_json};
-use crate::resolver::Resolver;
+use crate::resolver::{DocumentIndexes, Resolver};
 use crate::store::Store;
 use crate::{prompt, table};
 
@@ -786,7 +787,9 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let did = signer.did();
     let store = home.open_store()?;
     let mine = Query { source: Some(did.clone()), ..Query::default() };
-    let owner = signer.owner();
+    let owner = Rc::new(signer.owner());
+    // Each of the owner's documents is indexed once, not once per atom (#361).
+    let indexes = DocumentIndexes::default();
     let records: Vec<&Record> = store.query(&mine).collect();
     // Followers see one credential per atom. The lens keeps an atom while any
     // of its credentials is live (protocol §6, #296), so ship a live one: the
@@ -819,9 +822,8 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
         // The store is a plain file: check the credential against this key's
         // own DID document (no network) before shipping it.
         let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
-        let verified = owner
-            .document_for(credential)
-            .and_then(|document| did::verify_atom_with(credential, document))
+        let verified = indexes
+            .verify_atom(&owner, credential)
             .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
             .map_err(anyhow::Error::from);
         if let Some(problem) = mismatch(&stored, verified) {

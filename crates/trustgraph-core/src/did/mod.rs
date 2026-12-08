@@ -25,6 +25,7 @@ mod proof;
 pub mod web;
 pub mod webvh;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -294,32 +295,47 @@ impl DidDocument {
 /// per signature (#352).
 ///
 /// It borrows the document, so the document cannot change while the index
-/// exists and the two never disagree.
+/// exists and the two never disagree. Its positions are borrowed too when
+/// it comes from an [`IndexedDocument`], which keeps them (#361).
 #[derive(Debug)]
 pub(crate) struct AssertionKeys<'a> {
     document: &'a DidDocument,
-    /// Each absolute ID in `assertionMethod`, and the first entry with it
-    /// (the one a scan in document order would find).
-    listed: BTreeMap<String, &'a Relationship>,
-    /// Each absolute ID in `verificationMethod`, and the first method with it.
-    defined: BTreeMap<String, &'a VerificationMethod>,
+    positions: Cow<'a, KeyPositions>,
 }
 
-impl<'a> AssertionKeys<'a> {
-    fn new(document: &'a DidDocument) -> Self {
+/// Where each absolute ID first appears in a document's key lists: the
+/// entry a scan in document order would find.
+#[derive(Debug, Clone)]
+struct KeyPositions {
+    /// Each absolute ID in `assertionMethod`, and the position of the first
+    /// entry with it.
+    listed: BTreeMap<String, usize>,
+    /// Each absolute ID in `verificationMethod`, and the position of the
+    /// first method with it.
+    defined: BTreeMap<String, usize>,
+}
+
+impl KeyPositions {
+    fn new(document: &DidDocument) -> Self {
         let mut listed = BTreeMap::new();
-        for relationship in &document.assertion_method {
+        for (n, relationship) in document.assertion_method.iter().enumerate() {
             let id = match relationship {
                 Relationship::Reference(r) => document.absolute(r),
                 Relationship::Embedded(method) => document.absolute(&method.id),
             };
-            listed.entry(id).or_insert(relationship);
+            listed.entry(id).or_insert(n);
         }
         let mut defined = BTreeMap::new();
-        for method in &document.verification_method {
-            defined.entry(document.absolute(&method.id)).or_insert(method);
+        for (n, method) in document.verification_method.iter().enumerate() {
+            defined.entry(document.absolute(&method.id)).or_insert(n);
         }
-        Self { document, listed, defined }
+        Self { listed, defined }
+    }
+}
+
+impl<'a> AssertionKeys<'a> {
+    fn new(document: &'a DidDocument) -> Self {
+        Self { document, positions: Cow::Owned(KeyPositions::new(document)) }
     }
 
     /// The document indexed.
@@ -339,15 +355,79 @@ impl<'a> AssertionKeys<'a> {
         if split_did_url(&id).0 != doc.id {
             return Err(Error::Verification(format!("`{id}` is not a key of `{}`", doc.id)));
         }
-        match self.listed.get(&id) {
+        // The positions were taken from this very document, which cannot
+        // have changed since: each one is in range.
+        let listed = self.positions.listed.get(&id).and_then(|&n| doc.assertion_method.get(n));
+        match listed {
             Some(Relationship::Reference(_)) => self
+                .positions
                 .defined
                 .get(&id)
+                .and_then(|&n| doc.verification_method.get(n))
                 .ok_or_else(|| Error::InvalidDid(format!("`{id}` is listed but not defined in the DID document")))?
                 .public_key(),
             Some(Relationship::Embedded(method)) => method.public_key(),
             None => Err(Error::Verification(format!("`{id}` is not an assertionMethod of `{}`", doc.id))),
         }
+    }
+}
+
+/// A DID document with its assertion methods indexed by ID, kept for
+/// checking many signatures against it: each costs one lookup, however
+/// many keys the document lists (#361).
+///
+/// [`DidDocument::assertion_key`], [`verify_atom_with`] and
+/// [`jose::verify_with`](crate::jose::verify_with) index the document anew
+/// on every call. A caller that checks a stream of signatures by one issuer
+/// keeps one of these per document instead (the `trust` CLI keeps one per
+/// resolved issuer), and checks with [`IndexedDocument::verify_atom`] or
+/// [`jose::verify_indexed`](crate::jose::verify_indexed): the same checks,
+/// with the same results and errors.
+///
+/// It owns its copy of the document, which cannot be changed, so the index
+/// and the document never disagree.
+#[derive(Debug, Clone)]
+pub struct IndexedDocument {
+    document: DidDocument,
+    positions: KeyPositions,
+}
+
+impl IndexedDocument {
+    /// Indexes `document`. Costs time in proportion to its key lists, once.
+    #[must_use]
+    pub fn new(document: DidDocument) -> Self {
+        let positions = KeyPositions::new(&document);
+        Self { document, positions }
+    }
+
+    /// The document indexed.
+    #[must_use]
+    pub fn document(&self) -> &DidDocument {
+        &self.document
+    }
+
+    /// As [`DidDocument::assertion_key`], from the index.
+    ///
+    /// # Errors
+    ///
+    /// As [`DidDocument::assertion_key`].
+    pub fn assertion_key(&self, id: &str) -> Result<PublicKey> {
+        self.keys().get(id)
+    }
+
+    /// As [`verify_atom_with`] against this document: verifies a signed
+    /// Trust Atom credential, and returns the atom.
+    ///
+    /// # Errors
+    ///
+    /// As [`verify_atom_with`].
+    pub fn verify_atom(&self, secured: &Json) -> Result<crate::TrustAtom> {
+        verify_atom_with_keys(secured, &self.keys())
+    }
+
+    /// The index, as the verification code reads it.
+    pub(crate) fn keys(&self) -> AssertionKeys<'_> {
+        AssertionKeys { document: &self.document, positions: Cow::Borrowed(&self.positions) }
     }
 }
 
@@ -574,7 +654,14 @@ mod tests {
             "#",
         ];
         let keys = doc.assertion_keys();
+        let kept = IndexedDocument::new(doc.clone());
         for id in ids {
+            // An index kept between calls answers as the scan did too (#361).
+            assert_eq!(
+                format!("{:?}", kept.assertion_key(id)),
+                format!("{:?}", scanned_assertion_key(&doc, id)),
+                "{id}"
+            );
             let (indexed, scanned) = (keys.get(id), scanned_assertion_key(&doc, id));
             match (&indexed, &scanned) {
                 (Ok(a), Ok(b)) => assert_eq!(a, b, "{id}"),
