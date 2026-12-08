@@ -104,3 +104,25 @@ fn a_large_entry_signed_many_times_is_cheap_to_reject() {
         "rejecting took {rejected:?}, against {baseline:?} to verify the entry with one proof"
     );
 }
+
+/// Every proof is checked, not only the first: an entry whose first proof
+/// is valid is rejected when a later one is forged, or made by a key that
+/// is not an update key.
+#[test]
+fn every_proof_of_an_entry_is_checked() {
+    let (did, signed) = entry(&[key(0)], 0);
+    let valid = signed["proof"][0].clone();
+    let mut unsigned = signed.clone();
+    unsigned.remove("proof");
+
+    let mut forged = valid.clone();
+    forged["created"] = json!("2026-01-01T00:00:01Z");
+    let unauthorized = credential::sign(&Json::Object(unsigned), &key(1), time()).unwrap()["proof"].take();
+    for (case, second, expected) in
+        [("forged", forged, "entry proof"), ("unauthorized", unauthorized, "not an authorized update key")]
+    {
+        let log = with_proofs(&signed, vec![valid.clone(), second]);
+        let err = webvh::verify_log(&did, &log, None, None).unwrap_err().to_string();
+        assert!(err.contains(expected), "{case}: {err}");
+    }
+}
