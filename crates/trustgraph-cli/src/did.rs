@@ -134,6 +134,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             let name = key.key;
             let replaced = refuse_to_replace(home, &name, force)?;
             refuse_a_stray_next_key(home, &name, replaced.is_some(), force)?;
+            let stray = if force && replaced.is_none() { read_a_stray_next_key(home, &name)? } else { None };
             let keypair = home.load_key(&name)?;
             let (host, port, path) = parse_location(&location)?;
             let web = WebDid::new(None, &host, port, &path)?.to_string();
@@ -164,9 +165,15 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
                 Err(e) if next.is_some() => return Err(failed_write(home, &created_stem, &output, &log, e)),
                 Err(e) => return Err(e),
             };
+            let stray = stray.map(|bytes| keep_a_stray_next_key(home, &name, &bytes)).transpose()?.is_some();
             let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, next.as_ref())).transpose()?;
             home.save_identity(&name, &Identity { did: did.clone(), did_log: Some(log), did_document: None })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
+            // A stray next key copied aside goes only now; with `--prerotate`
+            // the new next key replaces it below.
+            if stray && next.is_none() {
+                home.remove_identity_key(&format!("{name}.next"))?;
+            }
             if let Some(next) = &next {
                 home.save_identity_key(&format!("{name}.next"), next)?;
                 home.remove_identity_key(&created_stem)?;
@@ -312,17 +319,97 @@ fn refuse_to_replace(home: &Home, name: &str, force: bool) -> Result<Option<Iden
 /// identity to replace (`replacing` is false) but `dids/NAME.next.key.json`
 /// holds a key (#364): a next key is key material, and the `create` would
 /// overwrite it (`--prerotate`), or leave it beside an identity that does
-/// not commit to it. An identity `--force` replaces has its keys moved
-/// aside instead ([`ReplacedIdentity`]).
+/// not commit to it. With `force` it is moved aside
+/// ([`read_a_stray_next_key`], #374), as the keys of an identity `--force`
+/// replaces are ([`ReplacedIdentity`]).
 fn refuse_a_stray_next_key(home: &Home, name: &str, replacing: bool, force: bool) -> Result<()> {
     let stray = home.identity_key_path(&format!("{name}.next"));
     if !replacing && !force && fs::symlink_metadata(&stray).is_ok() {
         bail!(
             "dids/{name}.next.key.json holds a next key, but key `{name}` has no identity; move it aside to keep it \
-             (use --force to replace it)"
+             (--force moves it to dids/{name}.replaced-N.next.key.json)"
         );
     }
     Ok(())
+}
+
+/// The most bytes a stray next key file may hold to be copied aside
+/// ([`read_a_stray_next_key`]): a key file is a few hundred.
+const KEY_FILE_CAP: u64 = 1 << 20;
+
+/// The bytes of a stray next key of key `name` (`dids/NAME.next.key.json`,
+/// where the key has no identity), read before `create --force` writes
+/// anything, to copy aside ([`keep_a_stray_next_key`], #374). A file it
+/// cannot read as a regular file of at most [`KEY_FILE_CAP`] bytes (a
+/// directory, a FIFO, a link the checks refuse) stops the `create` before
+/// its `-o` write: it is left for the user to move.
+fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
+    let stem = format!("{name}.next");
+    let from = home.identity_key_path(&stem);
+    match fs::symlink_metadata(&from) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", from.display())),
+        Ok(_) => {}
+    }
+    let read = crate::io::read_keeping(&from, KEY_FILE_CAP).with_context(|| format!("reading {}", from.display()))?;
+    match read {
+        Some(bytes) => Ok(Some(bytes)),
+        None => {
+            bail!("dids/{stem}.key.json is not a key file `trust` can copy aside; move it aside, then create again")
+        }
+    }
+}
+
+/// Copies `bytes`, a stray next key of key `name` ([`read_a_stray_next_key`]),
+/// as they are, to a new `dids/NAME.replaced-N.next.key.json`
+/// ([`free_replaced_stem`]), synced, and says so on stderr (#374):
+/// `create --force` would overwrite `dids/NAME.next.key.json`
+/// (`--prerotate`) or leave it beside an identity that does not commit to
+/// it, and it may be the only copy of the key a published log commits to.
+/// The caller removes or replaces the stray file only after the new
+/// identity is saved, so a failure on the way keeps it where it was. Each
+/// symbolic link on the way to the copy is checked first
+/// ([`crate::io::check_path`], #372), as for every key file written.
+fn keep_a_stray_next_key(home: &Home, name: &str, bytes: &[u8]) -> Result<()> {
+    let aside = format!("{}.next", free_replaced_stem(home, name)?);
+    let to = home.identity_key_path(&aside);
+    let writing = || format!("writing {}", to.display());
+    crate::io::check_path(&to).with_context(writing)?;
+    crate::io::write_new(&to, bytes, crate::io::FileMode::Private).with_context(writing)?;
+    eprintln!(
+        "{}",
+        crate::io::escape_controls(&format!(
+            "dids/{name}.next.key.json held a next key, but key `{name}` had no identity: kept as dids/{aside}.key.json"
+        ))
+    );
+    Ok(())
+}
+
+/// `NAME.replaced-N` for the first `N`, from 1, with no
+/// `dids/NAME.replaced-N.*` file of any kind (#344, #374): where
+/// `create --force` moves aside what it replaces. An `N` holding only part
+/// of an earlier copy (that run failed before it removed anything) is not
+/// reused, so no copy is ever written beside files that are not its own.
+fn free_replaced_stem(home: &Home, name: &str) -> Result<String> {
+    let mut taken = std::collections::BTreeSet::new();
+    match fs::read_dir(home.dids_dir()) {
+        Ok(entries) => {
+            for entry in entries {
+                let file = entry.with_context(|| format!("listing {}", home.dids_dir().display()))?.file_name();
+                let n = file.to_str().and_then(|f| f.strip_prefix(name)?.strip_prefix(".replaced-")?.split_once('.'));
+                if let Some(n) = n.and_then(|(n, _)| n.parse::<u64>().ok()) {
+                    taken.insert(n);
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("listing {}", home.dids_dir().display())),
+    }
+    let mut n = 1;
+    while taken.contains(&n) {
+        n += 1;
+    }
+    Ok(format!("{name}.replaced-{n}"))
 }
 
 /// The error of a `create --prerotate` whose `-o` write of `log` to
@@ -409,7 +496,7 @@ fn left_by_a_create(home: &Home, name: &str, left: &Keypair) -> Result<String> {
 /// keys (#344): its next key may be the only copy of the key its published
 /// log commits to, and its retired keys the only copies of theirs. Its
 /// files `dids/NAME.*` become `dids/NAME.replaced-N.*`, for the first free
-/// `N`.
+/// `N` ([`free_replaced_stem`]).
 struct ReplacedIdentity {
     /// The stems copied aside, now to remove: `NAME.next`, and so on.
     stems: Vec<String>,
@@ -417,16 +504,13 @@ struct ReplacedIdentity {
 
 impl ReplacedIdentity {
     /// Copies `identity`, the identity of key `name`, and its keys aside.
-    /// The identity is copied last, so a free `N` never holds a partial copy
-    /// that a later run could take for a whole one. `fresh` is the next key
-    /// the new identity commits to, already saved: it is not the old
-    /// identity's, so it is neither copied nor removed.
+    /// The identity is copied last, so an `N` with key copies and no
+    /// identity holds a partial copy (or a stray next key, #374), never a
+    /// whole one. `fresh` is the next key the new identity commits to,
+    /// already saved: it is not the old identity's, so it is neither copied
+    /// nor removed.
     fn copy(home: &Home, name: &str, identity: &Identity, fresh: Option<&Keypair>) -> Result<Self> {
-        let mut n = 1;
-        while home.load_identity(&format!("{name}.replaced-{n}"))?.is_some() {
-            n += 1;
-        }
-        let aside = format!("{name}.replaced-{n}");
+        let aside = free_replaced_stem(home, name)?;
         let mut stems = Vec::new();
         for suffix in kept_key_suffixes(home, name)? {
             let stem = format!("{name}.{suffix}");
@@ -508,6 +592,44 @@ fn publish<W: Write>(path: &Path, contents: &str, out: &mut Output<W>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #374: the copy of a stray next key is written only after the links
+    /// on its path pass the `-o` check (#372): through another user's link
+    /// in `/tmp` in a `--home` path nothing is written, and the error names
+    /// the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_stray_next_key_is_not_copied_through_another_users_link() {
+        let Some(tmp) = crate::io::TmpLink::new("stray-link-test") else { return };
+        let home = Home::new(Some(tmp.link.join("home"))).unwrap();
+        fs::create_dir_all(home.dids_dir()).unwrap();
+        let other = crate::io::AsUser::other();
+        let err = format!("{:#}", keep_a_stray_next_key(&home, "k", b"key").unwrap_err());
+        drop(other);
+        assert!(err.contains("refusing to follow the symbolic link"), "{err}");
+        assert!(err.contains(&tmp.link.display().to_string()), "{err}");
+        assert!(!home.identity_key_path("k.replaced-1.next").exists());
+        keep_a_stray_next_key(&home, "k", b"key").unwrap();
+        assert_eq!(fs::read(home.identity_key_path("k.replaced-1.next")).unwrap(), b"key", "the caller's own link");
+    }
+
+    /// #374: a number is taken by any `dids/NAME.replaced-N.*` file, of
+    /// that key only: `N` is read whole (`10` does not take `1`), and
+    /// another key whose name starts with `NAME` takes nothing.
+    #[test]
+    fn a_replaced_number_is_taken_by_any_file_of_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        assert_eq!(free_replaced_stem(&home, "a").unwrap(), "a.replaced-1", "no dids directory yet");
+        fs::create_dir_all(home.dids_dir()).unwrap();
+        for file in ["a.replaced-10.next.key.json", "ab.replaced-1.json", "a.replaced-x.json", "a.replaced-1"] {
+            fs::write(home.dids_dir().join(file), "").unwrap();
+        }
+        assert_eq!(free_replaced_stem(&home, "a").unwrap(), "a.replaced-1");
+        fs::write(home.dids_dir().join("a.replaced-1.notes"), "").unwrap();
+        assert_eq!(free_replaced_stem(&home, "a").unwrap(), "a.replaced-2");
+        assert_eq!(free_replaced_stem(&home, "ab").unwrap(), "ab.replaced-2");
+    }
 
     /// #363: after a failed `-o` write, `create` keeps its next-key marker
     /// when the file holds the log (the write failed after replacing it) or
