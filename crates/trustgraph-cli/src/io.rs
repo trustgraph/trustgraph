@@ -492,8 +492,9 @@ pub fn read_keeping_checked(
 /// Reads `reader` to its end, but at most one byte past `limit`: that one
 /// byte tells a reader of exactly `limit` bytes from a longer one, which
 /// gives `Ok(None)`. The one capped read behind a web feed's or a DID's
-/// body ([`crate::http::read_body`], #269), a local feed's file (#420) and
-/// [`read_keeping`] (#363), so the three stay in step (#428).
+/// body ([`crate::http::read_body`], #269), a local feed's file (#420),
+/// [`read_keeping`] (#363) and a stray next key copied aside (#374), so
+/// they stay in step (#428).
 ///
 /// # Errors
 ///

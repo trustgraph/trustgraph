@@ -173,7 +173,8 @@ owns them, or when others can write them (group- or world-writable: `chmod
 go-w` them); in a shared `--home`, they could have chosen what is in them. So
 is any of them that is not a regular file, or that has another hard link
 (another user's link to a file of yours passes the owner check: move it
-aside): `trust` never waits on a FIFO there, and follows no symbolic link
+aside; a `.NAME.*.tmp` file beside it, left by a write `trust` did not
+finish, is the other link: remove that): `trust` never waits on a FIFO there, and follows no symbolic link
 there, for a read or for the store's append. Every command that uses the home
 first refuses one that others could rename or replace: a home others can
 write, or one under a directory that another user (not root) owns, or that is
