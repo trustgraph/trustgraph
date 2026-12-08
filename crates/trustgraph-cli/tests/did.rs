@@ -1137,3 +1137,154 @@ fn did_webvh_create_keeps_its_marker_when_the_read_back_fails() {
     assert!(env.file("dids/default.next.created.key.json").exists(), "the marker is kept");
     assert!(!env.file("dids/default.json").exists());
 }
+
+/// Writes a stray next key for the default key (`dids/default.next.key.json`
+/// with no identity, #364): a copy of another key's file. Returns its bytes.
+fn stray_next_key(env: &Env) -> Vec<u8> {
+    env.run(&["key", "new"], "");
+    env.run(&["key", "new", "other"], "");
+    let stray = env.file("dids/default.next.key.json");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::copy(env.file("keys/other.json"), &stray).unwrap();
+    std::fs::read(&stray).unwrap()
+}
+
+/// #374: `did webvh create --force --prerotate`, for a key with no identity,
+/// moves a stray `NAME.next.key.json` aside to
+/// `dids/NAME.replaced-N.next.key.json` (its bytes as they were), says so on
+/// stderr, and only then installs the new next key. A file of any kind at
+/// `NAME.replaced-1.*` takes that number.
+#[test]
+fn did_webvh_create_force_moves_a_stray_next_key_aside() {
+    let env = Env::new();
+    let stray = stray_next_key(&env);
+    std::fs::write(env.file("dids/default.replaced-1.notes"), "taken").unwrap();
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--force", "--prerotate"];
+    let args = [&args[..], &["--version-time", "2026-01-01T00:00:00Z", "-o", log.to_str().unwrap()]].concat();
+    env.cmd()
+        .args(&args)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("dids/default.next.key.json held a next key"))
+        .stderr(predicate::str::contains("kept as dids/default.replaced-2.next.key.json"));
+    assert_eq!(std::fs::read(env.file("dids/default.replaced-2.next.key.json")).unwrap(), stray, "its bytes are kept");
+    assert!(!env.file("dids/default.replaced-1.next.key.json").exists());
+    assert!(!env.file("dids/default.replaced-2.json").exists(), "no identity is made up for it");
+    let next = env.read("dids/default.next.key.json");
+    assert_ne!(next.as_bytes(), &stray[..], "the new next key is installed");
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(env.file("dids/default.replaced-2.next.key.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the copy is private");
+    }
+    let rotate = ["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log.to_str().unwrap()];
+    env.run(&rotate, "");
+    assert_eq!(key_did(&env.read("keys/default.json")), key_did(&next), "the new identity rotates to its own key");
+    assert_eq!(
+        std::fs::read(env.file("dids/default.replaced-2.next.key.json")).unwrap(),
+        stray,
+        "the rotation keeps it"
+    );
+
+    // A replace of that identity takes the next free number, past the
+    // moved stray key (its `N` holds no identity).
+    env.run(&args, "");
+    assert!(env.file("dids/default.replaced-3.json").exists());
+    assert_eq!(std::fs::read(env.file("dids/default.replaced-2.next.key.json")).unwrap(), stray);
+}
+
+/// #374: without `--prerotate`, `create --force` for a key with no identity
+/// also moves a stray next key aside (it would sit beside an identity that
+/// does not commit to it). A failed `-o` write leaves it where it was, with
+/// no copy. Without `--force`, the #364 refusal stands.
+#[test]
+fn did_webvh_create_force_without_prerotate_moves_a_stray_next_key_aside() {
+    let env = Env::new();
+    let stray = stray_next_key(&env);
+    let create = ["did", "webvh", "create", "--domain", "example.com", "-o"];
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    env.cmd()
+        .args([&create[..], &[log]].concat())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("dids/default.next.key.json holds a next key"))
+        .stderr(predicate::str::contains("--force moves it to dids/default.replaced-N.next.key.json"));
+    assert_eq!(std::fs::read(env.file("dids/default.next.key.json")).unwrap(), stray);
+
+    let dir = env.file("adir");
+    std::fs::create_dir(&dir).unwrap();
+    env.cmd().args([&create[..], &[dir.to_str().unwrap(), "--force"]].concat()).assert().failure();
+    assert_eq!(std::fs::read(env.file("dids/default.next.key.json")).unwrap(), stray, "a failed write keeps it");
+    assert!(!env.file("dids/default.replaced-1.next.key.json").exists());
+    assert!(!env.file("dids/default.json").exists());
+
+    env.cmd()
+        .args([&create[..], &[log, "--force"]].concat())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("kept as dids/default.replaced-1.next.key.json"));
+    assert_eq!(std::fs::read(env.file("dids/default.replaced-1.next.key.json")).unwrap(), stray);
+    assert!(!env.file("dids/default.next.key.json").exists(), "moved, not left beside the new identity");
+    assert!(env.file("dids/default.json").exists());
+}
+
+/// #374: a stray `NAME.next.key.json` that is not a regular file stops a
+/// `create --force` before its `-o` write: nothing is written, and the file
+/// is left for the user.
+#[cfg(unix)]
+#[test]
+fn did_webvh_create_force_stops_at_a_stray_next_key_it_cannot_copy() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let stray = env.file("dids/default.next.key.json");
+    std::fs::create_dir_all(&stray).unwrap();
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--force", "--prerotate", "-o"];
+    env.cmd()
+        .args([&args[..], &[log.to_str().unwrap()]].concat())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("dids/default.next.key.json is not a key file"));
+    assert!(stray.is_dir());
+    assert!(!log.exists(), "the log is not written");
+    assert!(!env.file("dids/default.json").exists());
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+    assert!(!env.file("dids/default.replaced-1.next.key.json").exists());
+}
+
+/// #374: a `create --force` (no `--prerotate`) whose copy of a stray next
+/// key fails keeps the stray where it was: it is never removed before its
+/// copy exists. `dids/` is made mode 0300 (write and search, no read), so
+/// the copy fails when it lists `dids/` for a free `NAME.replaced-N`, while
+/// a removal there would still succeed. Skipped, saying so, where the
+/// caller lists it anyway (root).
+#[cfg(unix)]
+#[test]
+fn did_webvh_create_force_keeps_a_stray_next_key_its_copy_failed_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let stray = stray_next_key(&env);
+    let log = env.file("did.jsonl");
+    let dids = env.file("dids");
+    std::fs::set_permissions(&dids, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let unlock = || std::fs::set_permissions(&dids, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if std::fs::read_dir(&dids).is_ok() {
+        unlock();
+        eprintln!("skipped: this caller lists a mode-0300 directory");
+        return;
+    }
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--force", "-o", log.to_str().unwrap()];
+    let assert = env.cmd().args(create).assert();
+    unlock();
+    assert.failure().stderr(predicate::str::contains(format!("listing {}", dids.display())));
+    assert_eq!(std::fs::read(env.file("dids/default.next.key.json")).unwrap(), stray, "the stray key is kept");
+    let replaced = std::fs::read_dir(&dids)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("default.replaced-"));
+    assert_eq!(replaced.count(), 0, "no copy is written");
+    assert!(!env.file("dids/default.json").exists());
+}

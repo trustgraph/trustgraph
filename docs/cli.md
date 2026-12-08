@@ -246,7 +246,7 @@ was cached first and the honest one is refused as not extending it
 | `--path <PATH>` | yes | yes | A path on the domain, e.g. `dids/alice` (default `/.well-known/`) |
 | `--key <KEY>` | yes | yes | The key that becomes the DID |
 | `-o`, `--output <OUTPUT>` | yes | yes | Where to write `did.json` / `did.jsonl` (`-` for stdout) |
-| `--force` | yes | yes | Replace the key's existing `did:web` or `did:webvh` identity (`webvh`: or a `dids/NAME.next.key.json` with no identity) |
+| `--force` | yes | yes | Replace the key's existing `did:web` or `did:webvh` identity (`webvh`: or move aside a `dids/NAME.next.key.json` with no identity, to `dids/NAME.replaced-N.next.key.json`) |
 | `--prerotate` | | yes | Commit now to the next key, so a stolen current key can't take the DID over |
 | `--portable` | | yes | Allow moving the DID to another domain later |
 | `--version-time <VERSION_TIME>` | | yes | Time of this version, RFC 3339 (default: now) |
