@@ -380,7 +380,7 @@ pub enum FileMode {
 
 /// Sets the mode a new file is opened with for `mode` (narrowed by the
 /// umask): [`FileMode::Default`] leaves the open's own `0666`.
-fn open_mode(options: &mut fs::OpenOptions, mode: FileMode) {
+pub(crate) fn open_mode(options: &mut fs::OpenOptions, mode: FileMode) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -657,8 +657,10 @@ fn one_link(path: &Path, meta: &fs::Metadata, written_new: bool) -> io::Result<(
 /// directory must be the caller's or that directory's owner's
 /// ([`check_link`]'s rule), as its owner can make it again. On macOS, a
 /// home on a volume mounted with ownership ignored (`noowners`) is refused
-/// too: every file there reads as owned by whoever looks, so the owner
-/// checks cannot tell the caller's files from anyone else's. The error
+/// too, and so is one with any directory on either path or the walk on
+/// such a volume (#456): every file there reads as owned by whoever looks,
+/// so the owner checks cannot tell the caller's files from anyone else's.
+/// The error
 /// names the directory, link or volume and says what to do; a directory
 /// that cannot be read is named too (#434).
 ///
@@ -681,24 +683,28 @@ fn check_home_as(home: &Path, uid: u32) -> io::Result<()> {
     };
     let home = std::path::absolute(home).map_err(|e| unreadable(home, e))?;
     match fs::metadata(&home) {
-        Ok(meta) => check_owner_as(&home, &meta, uid)?,
+        Ok(meta) => {
+            check_owner_as(&home, &meta, uid)?;
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            check_ownership_on(&home, &home)?;
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(unreadable(&home, e)),
     }
-    let refuse = |why: String| {
+    // Each refusal says what can fix it (#456): `chmod go-w` can for a
+    // world-writable directory, never for another user's directory or link.
+    let elsewhere = "use a trust home in a directory only you (or root) can change (--home, TRUST_HOME)";
+    let refuse = |why: String, remedy: &str| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "refusing to use the trust home {}: {why}, so others could rename or replace the home; use a trust \
-                 home in a directory only you (or root) can change (--home, TRUST_HOME), or `chmod go-w` it",
+                "refusing to use the trust home {}: {why}, so others could rename or replace the home; {remedy}",
                 home.display()
             ),
         )
     };
     let mut dirs: Vec<PathBuf> = home.ancestors().skip(1).map(Path::to_path_buf).collect();
     if let Some(there) = home.ancestors().find(|dir| dir.exists()) {
-        #[cfg(target_os = "macos")]
-        check_ownership_on(&home, there)?;
         let real = fs::canonicalize(there).map_err(|e| unreadable(there, e))?;
         dirs.extend(real.ancestors().skip(usize::from(there == home)).map(Path::to_path_buf));
     }
@@ -722,22 +728,35 @@ fn check_home_as(home: &Path, uid: u32) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(unreadable(&dir, e)),
         };
+        // Every directory on the way, not only the one the home is made
+        // in: on a volume that ignores ownership, the owner rule below
+        // passes whoever owns it (#456). These are the directories the
+        // walk really reaches, so a `..` after a missing one (lexically
+        // back above a link) checks the volume past the link.
+        #[cfg(any(target_os = "macos", all(test, unix)))]
+        check_ownership_on(&home, &dir)?;
         if meta.uid() != uid && meta.uid() != 0 {
-            return Err(refuse(format!("another user (uid {}) owns {}", meta.uid(), dir.display())));
+            return Err(refuse(format!("another user (uid {}) owns {}", meta.uid(), dir.display()), elsewhere));
         }
         if meta.mode() & 0o002 != 0 && meta.mode() & 0o1000 == 0 {
-            return Err(refuse(format!("{} is world-writable, and not sticky", dir.display())));
+            return Err(refuse(
+                format!("{} is world-writable, and not sticky", dir.display()),
+                &format!("{elsewhere}, or `chmod go-w` that directory"),
+            ));
         }
     }
     for (link, link_uid) in links {
         let dir = link.parent().unwrap_or(Path::new("/"));
         let meta = fs::metadata(dir).map_err(|e| unreadable(dir, e))?;
         if !followable(meta.mode(), meta.uid(), link_uid, uid) {
-            return Err(refuse(format!(
-                "another user (uid {link_uid}) owns the symbolic link {} on its path, in a sticky world-writable \
-                 directory, and could make it again to name another directory",
-                link.display()
-            )));
+            return Err(refuse(
+                format!(
+                    "another user (uid {link_uid}) owns the symbolic link {} on its path, in a sticky \
+                     world-writable directory, and could make it again to name another directory",
+                    link.display()
+                ),
+                "use a trust home whose path has no such link (--home, TRUST_HOME), or have the link removed",
+            ));
         }
     }
     Ok(())
@@ -756,33 +775,80 @@ fn ignores_ownership(flags: u32) -> bool {
     flags & MNT_IGNORE_OWNERSHIP != 0
 }
 
-/// Refuses the trust home `home`, whose first existing directory (itself or
-/// above it) is `there`, when `there` is on a volume mounted with
-/// ownership ignored (#440): no owner check means anything there. The
-/// error names the volume and says what to do.
-#[cfg(target_os = "macos")]
-fn check_ownership_on(home: &Path, there: &Path) -> io::Result<()> {
-    let stat = rustix::fs::statfs(there).map_err(|e| {
-        io::Error::new(
-            io::Error::from(e).kind(),
-            format!("checking the trust home: cannot read the volume of {}: {e}", there.display()),
-        )
-    })?;
-    if !ignores_ownership(stat.f_flags) {
-        return Ok(());
-    }
-    let name: Vec<u8> = stat.f_mntonname.iter().take_while(|&&c| c != 0).map(|&c| c.to_ne_bytes()[0]).collect();
+/// Refuses the trust home `home` when `dir`, the home itself or an
+/// existing directory on its path, is on a volume mounted with ownership
+/// ignored (#440, #456): no owner check means anything there. The error
+/// names the volume (and `dir`, when it is not the home) and says what to
+/// do.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn check_ownership_on(home: &Path, dir: &Path) -> io::Result<()> {
+    let Some(volume) = noowners_volume(dir)? else { return Ok(()) };
+    let which = if dir == home { "it is".to_owned() } else { format!("{}, on its path, is", dir.display()) };
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!(
-            "refusing to use the trust home {}: it is on the volume {}, which ignores ownership, so every user \
-             there reads every file as their own and could read or change the home; turn ownership on for that \
-             volume (uncheck \"Ignore ownership on this volume\" in its Get Info window), or use a trust home on \
-             another volume (--home, TRUST_HOME)",
+            "refusing to use the trust home {}: {which} on the volume {volume}, which ignores ownership, so every \
+             user there reads every file as their own and could read or change the home; turn ownership on for \
+             that volume (uncheck \"Ignore ownership on this volume\" in its Get Info window), or use a trust home \
+             on another volume (--home, TRUST_HOME)",
             home.display(),
-            String::from_utf8_lossy(&name)
         ),
     ))
+}
+
+/// Where the volume the existing directory `dir` is on is mounted, when it
+/// ignores ownership ([`ignores_ownership`]); `None` when it does not. In
+/// Unix tests, a `Noowners` guard stands in for a real volume, which CI
+/// does not have.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn noowners_volume(dir: &Path) -> io::Result<Option<String>> {
+    #[cfg(all(test, unix))]
+    if let Some(mount) = TEST_NOOWNERS.with(|mount| mount.borrow().clone()) {
+        let on = fs::canonicalize(dir).is_ok_and(|real| real.starts_with(&mount));
+        return Ok(on.then(|| mount.display().to_string()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let stat = rustix::fs::statfs(dir).map_err(|e| {
+            io::Error::new(
+                io::Error::from(e).kind(),
+                format!("checking the trust home: cannot read the volume of {}: {e}", dir.display()),
+            )
+        })?;
+        let name: Vec<u8> = stat.f_mntonname.iter().take_while(|&&c| c != 0).map(|&c| c.to_ne_bytes()[0]).collect();
+        Ok(ignores_ownership(stat.f_flags).then(|| String::from_utf8_lossy(&name).into_owned()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(None)
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// The volume [`noowners_volume`] gives in tests on this thread, when
+    /// set: the directory a [`Noowners`] guard names.
+    static TEST_NOOWNERS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// In Unix tests: while it lives, [`noowners_volume`] on this thread takes
+/// the directory it names, and everything under it (links followed), as a
+/// volume that ignores ownership mounted there, and every other directory
+/// as on a volume that does not.
+#[cfg(all(test, unix))]
+struct Noowners(Option<PathBuf>);
+
+#[cfg(all(test, unix))]
+impl Noowners {
+    /// Takes `mount` (a real path, no link on it) as such a volume.
+    fn at(mount: &Path) -> Self {
+        Self(TEST_NOOWNERS.with(|was| was.replace(Some(mount.to_path_buf()))))
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for Noowners {
+    fn drop(&mut self) {
+        TEST_NOOWNERS.with(|was| *was.borrow_mut() = self.0.take());
+    }
 }
 
 /// [`check_home`] off Unix: nothing is checked.
@@ -1981,5 +2047,115 @@ mod tests {
         assert!(ignores_ownership(MNT_IGNORE_OWNERSHIP | 0x0000_1001));
         assert!(!ignores_ownership(0));
         assert!(!ignores_ownership(!MNT_IGNORE_OWNERSHIP));
+    }
+
+    /// #456: the refusal of another user's link in a sticky world-writable
+    /// directory on the home path says to use another home or have the
+    /// link removed, not to `chmod go-w`, which cannot change another
+    /// user's link; and neither does the refusal of a directory another
+    /// user owns. A world-writable directory's refusal still says it.
+    #[cfg(unix)]
+    #[test]
+    fn home_refusals_give_a_remedy_that_can_work() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        struct Cleanup<'a>(&'a Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+        let me = caller_uid();
+        if me == 0 {
+            eprintln!("skipped: as root, the directories here are root's, which the check allows");
+            return;
+        }
+        let other = me.wrapping_add(1);
+        // The link names `/`, which root owns, so only the link itself is
+        // another user's (as in the test above).
+        let tmp = Path::new("/tmp");
+        if fs::metadata(tmp).is_ok_and(|meta| meta.mode() & 0o1002 == 0o1002 && meta.uid() != me) {
+            let link = tmp.join(format!("trust-io-remedy-test-{}-{me}", std::process::id()));
+            let _ = fs::remove_file(&link);
+            symlink("/", &link).unwrap();
+            let _cleanup = Cleanup(&link);
+            let home = link.join(format!("trust-io-remedy-test-missing-{}", std::process::id()));
+            check_home_as(&home, me).unwrap();
+            let err = check_home_as(&home, other).unwrap_err().to_string();
+            assert!(err.contains("owns the symbolic link"), "{err}");
+            assert!(err.contains("or have the link removed"), "{err}");
+            assert!(!err.contains("chmod"), "{err}");
+        } else {
+            eprintln!("skipped the link: /tmp is not sticky and world-writable, or this test runs as its owner");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let err = check_home_as(&home, other).unwrap_err().to_string();
+        assert!(err.contains(&format!("another user (uid {me}) owns")), "{err}");
+        assert!(!err.contains("chmod"), "{err}");
+
+        let open = dir.path().join("open");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let err = check_home(&open.join("home")).unwrap_err().to_string();
+        assert!(err.contains("is world-writable, and not sticky"), "{err}");
+        assert!(err.contains("`chmod go-w` that directory"), "{err}");
+    }
+
+    /// #456: the volume check follows the path as the walk does. With `..`
+    /// after a missing directory, back above a link, the directory checked
+    /// is the one past the link (on a volume that ignores ownership here),
+    /// not the first existing one the path names lexically: the first run
+    /// was let through, and made the home there.
+    #[cfg(unix)]
+    #[test]
+    fn check_home_reads_the_volume_past_a_link_after_dotdot() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let volume = root.join("volume");
+        fs::create_dir(&volume).unwrap();
+        fs::create_dir(root.join("a")).unwrap();
+        symlink(&volume, root.join("a").join("l")).unwrap();
+        let home = root.join("a").join("missing").join("..").join("l").join("home");
+        check_home(&home).unwrap();
+        let _noowners = Noowners::at(&volume);
+        let err = check_home(&home).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        assert!(err.starts_with(&format!("refusing to use the trust home {}", home.display())), "{err}");
+        assert!(err.contains(&format!("on the volume {}, which ignores ownership", volume.display())), "{err}");
+    }
+
+    /// #456: a directory on the home's path on a volume that ignores
+    /// ownership is refused, naming it, though the home itself (through a
+    /// link there) is on another volume: whoever can write that directory
+    /// can repoint the link, and its owner reads as the caller. A home on
+    /// such a volume is refused too; a path off it passes.
+    #[cfg(unix)]
+    #[test]
+    fn check_home_refuses_a_directory_on_its_path_on_a_noowners_volume() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let (volume, safe) = (root.join("volume"), root.join("safe"));
+        fs::create_dir(&volume).unwrap();
+        fs::create_dir(&safe).unwrap();
+        symlink(&safe, volume.join("l")).unwrap();
+        let home = volume.join("l").join("home");
+        let _noowners = Noowners::at(&volume);
+        check_home(&safe.join("home")).unwrap();
+        let err = check_home(&home).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        let named = format!("{}, on its path, is on the volume {}", volume.display(), volume.display());
+        assert!(err.contains(&named), "{err}");
+        fs::create_dir(safe.join("home")).unwrap();
+        assert!(check_home(&home).is_err());
+
+        let inside = volume.join("home");
+        fs::create_dir(&inside).unwrap();
+        let err = check_home(&inside).unwrap_err().to_string();
+        assert!(err.contains(&format!("{}: it is on the volume {}", inside.display(), volume.display())), "{err}");
     }
 }
