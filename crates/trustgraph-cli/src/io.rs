@@ -69,15 +69,26 @@ pub(crate) fn strip_bom(text: &str) -> &str {
 /// Escapes the control characters in `text` (`\u{1b}` for ESC, and so on),
 /// so that a message holding a string from a feed or DID host, or from a
 /// local file, cannot move the cursor, retitle the terminal or rewrite the
-/// line it is printed on (see #277). Everything else is kept as it is.
+/// line it is printed on (see #277). The Unicode bidirectional controls are
+/// escaped too (`\u{202e}` and so on), so such a string cannot reorder the
+/// text shown around it (see #315). Everything else is kept as it is.
 pub(crate) fn escape_controls(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.chars().any(char::is_control) {
+    if !text.chars().any(needs_escape) {
         return text.into();
     }
     text.chars()
-        .map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() })
+        .map(|c| if needs_escape(c) { c.escape_default().to_string() } else { c.to_string() })
         .collect::<String>()
         .into()
+}
+
+/// True for the characters [`escape_controls`] escapes: the control
+/// characters, and the Unicode bidirectional formatting characters (the
+/// marks U+061C, U+200E and U+200F, the embeddings and overrides U+202A to
+/// U+202E, and the isolates U+2066 to U+2069).
+fn needs_escape(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Parses a local JSON file's text (a key, identity, contacts or cache
@@ -383,6 +394,21 @@ mod tests {
         let escaped = escape_controls("a\u{1b}]0;owned\u{7}b\r\n\u{9b}c");
         assert_eq!(escaped, r"a\u{1b}]0;owned\u{7}b\r\n\u{9b}c");
         assert!(!escaped.chars().any(char::is_control), "{escaped:?}");
+    }
+
+    // #315: the bidirectional controls are escaped too, so remote text
+    // cannot reorder what is printed around it; other format characters
+    // (a zero-width joiner) are kept.
+    #[test]
+    fn escape_controls_escapes_bidi_controls() {
+        let escaped = escape_controls("a\u{202e}b\u{2066}c\u{2069}d\u{200f}e\u{61c}f\u{202a}g\u{200d}h");
+        assert_eq!(escaped, "a\\u{202e}b\\u{2066}c\\u{2069}d\\u{200f}e\\u{61c}f\\u{202a}g\u{200d}h");
+        for c in ['\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}'] {
+            assert!(!escape_controls(&c.to_string()).contains(c), "{c:?}");
+        }
+        for c in ['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'] {
+            assert!(!escape_controls(&c.to_string()).contains(c), "{c:?}");
+        }
     }
 
     // `write_new` never replaces a file (#275): an existing one is kept and

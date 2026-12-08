@@ -6,8 +6,14 @@ use std::collections::BTreeMap;
 use trustgraph_core::render::short_id;
 
 /// Lays out `rows` under `headers`, columns separated by two spaces. Returns
-/// one string per line, header first, without trailing spaces.
+/// one string per line, header first, without trailing spaces. Each cell is
+/// shown with its control and bidirectional characters escaped (see
+/// [`crate::io::escape_controls`]): cells hold text from feeds and DID
+/// hosts, which must not reach the terminal raw (see #316).
 pub fn layout(headers: &[&str], rows: &[Vec<String>]) -> Vec<String> {
+    let rows: Vec<Vec<String>> =
+        rows.iter().map(|row| row.iter().map(|cell| crate::io::escape_controls(cell).into_owned()).collect()).collect();
+    let rows = rows.as_slice();
     let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
@@ -31,9 +37,12 @@ pub fn layout(headers: &[&str], rows: &[Vec<String>]) -> Vec<String> {
         .collect()
 }
 
-/// How to show an identifier: its contact name, or a shortened DID.
+/// How to show an identifier: its contact name, or a shortened DID, with
+/// control and bidirectional characters escaped (see #316): the name can
+/// be printed outside a table, as in `lens --explain` lines and prompts.
 pub fn name(id: &str, labels: &BTreeMap<String, String>) -> String {
-    labels.get(id).cloned().unwrap_or_else(|| short_id(id))
+    let name = labels.get(id).cloned().unwrap_or_else(|| short_id(id));
+    crate::io::escape_controls(&name).into_owned()
 }
 
 #[cfg(test)]
