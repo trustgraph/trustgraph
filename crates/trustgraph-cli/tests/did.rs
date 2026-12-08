@@ -1288,3 +1288,50 @@ fn did_webvh_create_force_keeps_a_stray_next_key_its_copy_failed_for() {
     assert_eq!(replaced.count(), 0, "no copy is written");
     assert!(!env.file("dids/default.json").exists());
 }
+
+/// #386: `did webvh create --force` and `did web create --force` load every
+/// key kept for the identity they replace before they write anything. A
+/// kept key that will not load (here not a key file) stops the `create`,
+/// naming it, with the `-o` file, the identity and its keys as they were,
+/// and nothing copied aside.
+#[test]
+fn create_force_with_a_kept_key_that_will_not_load_writes_nothing() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+    std::fs::write(env.file("dids/default.retired-1.key.json"), "not a key file\n").unwrap();
+    let dids = || {
+        let mut names: Vec<_> = std::fs::read_dir(env.file("dids"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let (before, published, identity) = (dids(), env.read("did.jsonl"), env.read("dids/default.json"));
+    for prerotate in [false, true] {
+        let mut args = vec!["did", "webvh", "create", "--domain", "example.org", "--force", "-o", log];
+        if prerotate {
+            args.push("--prerotate");
+        }
+        env.cmd().args(&args).assert().failure().stderr(predicate::str::contains("default.retired-1.key.json"));
+        assert_eq!(env.read("did.jsonl"), published, "the log is not written (prerotate {prerotate})");
+        assert_eq!(env.read("dids/default.json"), identity, "the identity is kept (prerotate {prerotate})");
+        assert_eq!(dids(), before, "nothing is written in dids/ (prerotate {prerotate})");
+    }
+
+    // `did web create --force` over the same identity.
+    let doc = env.file("did.json");
+    env.cmd()
+        .args(["did", "web", "create", "--domain", "example.org", "--force", "-o", doc.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("default.retired-1.key.json"));
+    assert!(!doc.exists(), "did.json is not written");
+    assert_eq!(env.read("dids/default.json"), identity);
+    assert_eq!(dids(), before);
+}
