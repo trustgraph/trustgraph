@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
 use std::fs;
@@ -29,7 +31,7 @@ struct User {
 
 impl User {
     fn new() -> Self {
-        let mut user = Self { home: tempfile::tempdir().unwrap(), did: String::new() };
+        let mut user = Self { home: common::tempdir().unwrap(), did: String::new() };
         user.json_lines(&["key", "new"])[0]["did"].as_str().unwrap().clone_into(&mut user.did);
         user
     }
@@ -87,7 +89,7 @@ fn publish_writes_a_verifiable_feed_of_your_own_signed_atoms() {
     let bobs = bob.run(&["atom", "-t", "https://bob.example", "-v", "1", "--sign"]);
     alice.cmd().arg("add").write_stdin(bobs).assert().success();
 
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     let out = site.path().join("feed");
     let mut cmd = alice.cmd();
     cmd.args(["publish", "--out", out.to_str().unwrap()])
@@ -118,7 +120,7 @@ fn publish_writes_a_verifiable_feed_of_your_own_signed_atoms() {
     assert!(site.path().join(".well-known/trust/atoms.ndjson").is_file());
     assert!(site.path().join(".nojekyll").is_file(), "GitHub Pages serves .well-known only without Jekyll");
 
-    let nobody = tempfile::tempdir().unwrap();
+    let nobody = common::tempdir().unwrap();
     Command::cargo_bin("trust")
         .unwrap()
         .env("TRUST_HOME", nobody.path())
@@ -138,7 +140,7 @@ fn publish_writes_through_symlinks_and_keeps_the_mode() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let alice = User::new();
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     let (out, real) = (site.path().join("feed"), site.path().join("real"));
     fs::create_dir_all(&out).unwrap();
     fs::create_dir_all(&real).unwrap();
@@ -169,7 +171,7 @@ fn follow_pull_and_unfollow_a_local_feed() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate(&bob.did, "1");
     alice.rate("https://sushi.example", "0.9");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.publish(dir.path(), &[]);
 
     let followed = &bob.json_lines(&["follow", dir.path().to_str().unwrap()])[0];
@@ -225,7 +227,7 @@ fn follow_pull_and_unfollow_a_local_feed() {
 fn follow_finds_well_known_feeds_and_supports_no_pull() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &["--well-known"]);
 
     let followed = &bob.json_lines(&["follow", "--no-pull", site.path().to_str().unwrap()])[0];
@@ -245,7 +247,7 @@ fn follow_finds_well_known_feeds_and_supports_no_pull() {
 fn following_table_names_owners_and_contacts_are_not_feeds() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.publish(dir.path(), &[]);
     bob.run(&["follow", dir.path().to_str().unwrap()]);
 
@@ -270,7 +272,7 @@ fn pulled_feed_atoms_export_as_reputons() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
     alice.rate("https://ramen.example", "-0.5");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.publish(dir.path(), &[]);
     bob.rate("https://bob.example", "1");
     bob.run(&["follow", dir.path().to_str().unwrap()]);
@@ -320,7 +322,7 @@ fn rejects_tampered_feeds_and_stores_nothing() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
     alice.rate("https://ramen.example", "0.5");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.publish(dir.path(), &[]);
     let path = dir.path().to_str().unwrap();
     let original = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
@@ -357,7 +359,7 @@ fn pull_of_a_feed_with_one_bad_atom_stores_nothing() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
     alice.rate("https://ramen.example", "0.5");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.publish(dir.path(), &[]);
     let path = dir.path().to_str().unwrap();
     let original = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
@@ -389,7 +391,7 @@ fn pull_of_a_feed_with_one_bad_atom_stores_nothing() {
 fn pins_the_owner_and_refuses_rollbacks() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let path = dir.path().to_str().unwrap();
     alice.publish(dir.path(), &[]);
     let old = (fs::read(dir.path().join("index.json")).unwrap(), fs::read(dir.path().join("atoms.ndjson")).unwrap());
@@ -519,7 +521,7 @@ impl Server {
 fn follows_feeds_over_http_with_etags() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &["--well-known"]);
     let server = Server::serve(site.path().to_path_buf());
 
@@ -576,7 +578,7 @@ fn follows_feeds_over_http_with_etags() {
 fn an_unverified_index_never_sets_the_etag() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &["--well-known"]);
     let server = Server::serve(site.path().to_path_buf());
     bob.json_lines(&["follow", &server.url]);
@@ -619,7 +621,7 @@ fn an_unverified_index_never_sets_the_etag() {
 fn a_stored_star_etag_is_never_sent() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &["--well-known"]);
     let server = Server::serve(site.path().to_path_buf());
     bob.json_lines(&["follow", &server.url]);
@@ -655,7 +657,7 @@ fn rate_via(user: &User, origin: &str, target: &str, value: &str) {
 #[test]
 fn follows_a_did_webvh_feed_across_key_rotations() {
     let (alice, bob) = (User::new(), User::new());
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     // The site serves both the feed and the did:webvh log, as on GitHub Pages.
     let server = Server::serve(site.path().to_path_buf());
     let log = site.path().join(".well-known/did.jsonl");
@@ -790,7 +792,7 @@ fn wait_for_hang(arrivals: &std::sync::mpsc::Receiver<String>) {
 fn stalled_feeds_time_out_and_pull_goes_on() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &[]);
     let good = Server::serve(site.path().to_path_buf());
     let bad = serve_badly(site.path().to_path_buf());
@@ -834,7 +836,7 @@ fn stalled_feeds_time_out_and_pull_goes_on() {
 fn a_slow_but_steady_feed_is_not_a_stall() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &[]);
     let bad = serve_badly(site.path().to_path_buf());
 
@@ -851,7 +853,7 @@ fn a_bad_http_timeout_only_matters_when_fetching() {
     let (alice, bob) = (User::new(), User::new());
     let signed = alice.run(&["atom", "-t", "https://sushi.example", "-c", "sushi", "-v", "0.9", "--sign"]);
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &[]);
     let local = site.path().to_str().unwrap();
 
@@ -875,7 +877,7 @@ fn a_bad_http_timeout_only_matters_when_fetching() {
 #[test]
 fn stalled_did_hosts_time_out() {
     let bob = User::new();
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     let bad = serve_badly(site.path().to_path_buf());
 
     // DID resolution shares the HTTP client: a did:web host that never
@@ -901,7 +903,7 @@ fn stalled_did_hosts_time_out() {
 fn follow_rejects_duplicate_keys_in_the_index_and_atoms() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.5");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.publish(dir.path(), &[]);
     let path = dir.path().to_str().unwrap();
     let index_path = dir.path().join("index.json");
@@ -973,7 +975,7 @@ fn serve_gzip(root: PathBuf) -> String {
 fn a_gzip_index_is_capped_after_decoding() {
     let alice = User::new();
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &["--well-known"]);
     let url = serve_gzip(site.path().to_path_buf());
 
@@ -1005,7 +1007,7 @@ fn redate(dir: &Path, key: &Keypair, updated: jiff::Timestamp) {
 fn refuses_a_feed_index_dated_in_the_future_and_stores_nothing() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let path = dir.path().to_str().unwrap();
     alice.publish(dir.path(), &[]);
     bob.run(&["follow", path]);
@@ -1043,7 +1045,7 @@ fn refuses_a_feed_index_dated_in_the_future_and_stores_nothing() {
 fn accepts_a_feed_index_dated_within_the_clock_skew() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.publish(dir.path(), &[]);
     let ahead = jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_secs(60)).unwrap();
     redate(dir.path(), &alice.keypair(), ahead);
@@ -1057,7 +1059,7 @@ fn accepts_a_feed_index_dated_within_the_clock_skew() {
 fn a_future_date_already_stored_does_not_lock_out_the_next_honest_index() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let path = dir.path().to_str().unwrap();
     alice.publish(dir.path(), &[]);
     bob.run(&["follow", path]);
@@ -1085,7 +1087,7 @@ fn a_future_date_already_stored_does_not_lock_out_the_next_honest_index() {
 fn a_slow_pull_keeps_an_unfollow_and_a_follow_made_meanwhile() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &[]);
     let good = Server::serve(site.path().to_path_buf());
     let (bad, arrivals) = serve_badly_reporting(site.path().to_path_buf());
@@ -1128,7 +1130,7 @@ fn a_slow_pull_keeps_an_unfollow_and_a_follow_made_meanwhile() {
 fn a_slow_pull_keeps_a_refollow_made_meanwhile() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.publish(site.path(), &[]);
     let good = Server::serve(site.path().to_path_buf());
     let (bad, arrivals) = serve_badly_reporting(site.path().to_path_buf());
@@ -1170,7 +1172,7 @@ fn a_slow_pull_keeps_a_refollow_made_meanwhile() {
 fn follow_unfollow_and_pull_wait_for_the_following_lock() {
     let (alice, bob) = (User::new(), User::new());
     alice.rate("https://sushi.example", "0.9");
-    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (one, two) = (common::tempdir().unwrap(), common::tempdir().unwrap());
     alice.publish(one.path(), &[]);
     alice.publish(two.path(), &[]);
     let (one, two) = (one.path().to_str().unwrap(), two.path().to_str().unwrap());
