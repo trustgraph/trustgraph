@@ -130,9 +130,16 @@ impl Home {
         self.dids_dir().join(format!("{name}.json"))
     }
 
-    /// The did:web / did:webvh identity of key `name`, if it has one.
+    /// The did:web / did:webvh identity of key `name`, if it has one. Read
+    /// as a key file is ([`read_keystore_file`]): on Unix, a record another
+    /// user owns is refused (#384), they may have chosen the DID it names;
+    /// and only a regular file is read, so a FIFO there is never waited on
+    /// (#385).
     pub fn load_identity(&self, name: &str) -> Result<Option<Identity>> {
-        crate::io::read_json_file(&self.identity_path(name))
+        let path = self.identity_path(name);
+        read_keystore_file(&path)?
+            .map(|text| crate::io::parse_json_file(&text).with_context(|| format!("parsing {}", path.display())))
+            .transpose()
     }
 
     pub fn save_identity(&self, name: &str, identity: &Identity) -> Result<()> {
@@ -244,29 +251,53 @@ fn save_key_file(path: &Path, name: &str, keypair: &Keypair, install: Install) -
     write(path, json.as_bytes(), crate::io::FileMode::Private).with_context(|| format!("writing {}", path.display()))
 }
 
-/// Reads the key file at `path`, or `None` when there is none. On Unix, a
-/// key file another user owns is refused, with an error naming it and
-/// saying what to do ([`crate::io::check_owner`], #381): they may have
-/// chosen its secret key, or be able to read it. The owner is checked on
-/// the file opened, the one then read.
+/// Reads the key file at `path`, or `None` when there is none
+/// ([`read_keystore_file`]). On Unix, a key file another user owns is
+/// refused, with an error naming it and saying what to do (#381): they may
+/// have chosen its secret key, or be able to read it.
 fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
-    use std::io::Read;
-    let reading = || format!("reading {}", path.display());
-    let mut opened = match fs::File::open(path) {
-        Ok(opened) => opened,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(reading),
-    };
-    #[cfg(unix)]
-    crate::io::check_owner(path, &opened.metadata().with_context(reading)?)?;
-    let mut text = String::new();
-    opened.read_to_string(&mut text).with_context(reading)?;
+    let Some(text) = read_keystore_file(path)? else { return Ok(None) };
     let file: KeyFile = crate::io::parse_json_file(&text).with_context(|| format!("parsing {}", path.display()))?;
     let keypair = Keypair::from_secret_multibase(&file.secret_key_multibase)?;
     if keypair.did() != file.did {
         bail!("{} is corrupt: its DID does not match its secret key", path.display());
     }
     Ok(Some(keypair))
+}
+
+/// The text of the file at `path` in `keys/` or `dids/` (a key file or an
+/// identity record), or `None` when there is none. Every check is made on
+/// the file opened, the one then read:
+///
+/// - Only a regular file is read (#385): anything else (a FIFO, a device, a
+///   directory) is refused with an error naming it. On Unix it is opened
+///   without blocking, so a FIFO there is never waited on for a writer.
+/// - On Unix, a file another user owns is refused, with an error naming it
+///   and saying what to do ([`crate::io::check_owner`], #381, #384).
+fn read_keystore_file(path: &Path) -> Result<Option<String>> {
+    use std::io::Read;
+    let reading = || format!("reading {}", path.display());
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // A FIFO's `open` would wait for a writer. A regular file's reads
+    // ignore the flag.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let mut opened = match options.open(path) {
+        Ok(opened) => opened,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(reading),
+    };
+    let meta = opened.metadata().with_context(reading)?;
+    if !meta.is_file() {
+        let path = path.display();
+        bail!("refusing to use {path}: it is not a regular file (a FIFO, a device or a directory); have it removed");
+    }
+    #[cfg(unix)]
+    crate::io::check_owner(path, &meta)?;
+    let mut text = String::new();
+    opened.read_to_string(&mut text).with_context(reading)?;
+    Ok(Some(text))
 }
 
 /// Creates `dir` (and its parents) if it is missing. On Unix, `dir` itself
@@ -663,5 +694,70 @@ mod tests {
         assert_eq!(home.load_key("k").unwrap().did(), key.did());
         assert_eq!(home.load_identity_key("k.next").unwrap().unwrap().did(), key.did());
         assert_eq!(home.list_keys().unwrap(), [("k".to_owned(), key.did())]);
+    }
+
+    /// #384: an identity record (`dids/NAME.json`) another user owns is
+    /// refused by `load_identity`, naming it and saying what to do: they
+    /// may have chosen the DID it names. The caller's own loads.
+    #[cfg(unix)]
+    #[test]
+    fn identity_records_another_user_owns_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
+        home.save_identity("k", &identity).unwrap();
+
+        let other = crate::io::AsUser::other();
+        let err = format!("{:#}", home.load_identity("k").unwrap_err());
+        drop(other);
+        let file = home.identity_path("k");
+        assert!(err.contains(&format!("refusing to use {}: another user", file.display())), "{err}");
+        assert!(err.contains("or have it removed"), "{err}");
+
+        assert_eq!(home.load_identity("k").unwrap().unwrap().did, "did:web:example.com");
+        assert!(home.load_identity("none").unwrap().is_none(), "a missing record is none");
+    }
+
+    /// #385: a FIFO at a key file's or an identity record's path (in
+    /// `keys/` or `dids/`) is refused at once, naming it: never waited on
+    /// for a writer. So is a directory. Each read runs on its own thread,
+    /// so a read that blocks fails the test instead of hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_the_keystore_is_refused_not_waited_on() {
+        type Load = fn(&Home) -> Result<()>;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_key("k", &Keypair::from_seed(&[6; 32]), false).unwrap();
+        home.save_identity_key("k.next", &Keypair::from_seed(&[7; 32])).unwrap();
+        let files = [home.key_path("f"), home.identity_path("f"), home.identity_key_path("f.next")];
+        for fifo in &files {
+            assert!(std::process::Command::new("mkfifo").arg(fifo).status().unwrap().success(), "mkfifo");
+        }
+        let loads: [(&str, Load); 3] = [
+            ("load_key", |home| home.load_key("f").map(drop)),
+            ("load_identity", |home| home.load_identity("f").map(drop)),
+            ("load_identity_key", |home| home.load_identity_key("f.next").map(drop)),
+        ];
+        for ((call, load), file) in loads.into_iter().zip(&files) {
+            let (sent, received) = std::sync::mpsc::channel();
+            let reader = home.clone();
+            std::thread::spawn(move || sent.send(load(&reader).map_err(|e| format!("{e:#}"))));
+            let result = received.recv_timeout(std::time::Duration::from_secs(10));
+            let err = result.unwrap_or_else(|_| panic!("{call}: waited on the FIFO")).unwrap_err();
+            assert!(
+                err.contains(&format!("refusing to use {}: it is not a regular file", file.display())),
+                "{call}: {err}"
+            );
+        }
+
+        // A directory, too.
+        fs::create_dir(home.identity_path("d")).unwrap();
+        let err = format!("{:#}", home.load_identity("d").unwrap_err());
+        assert!(err.contains("it is not a regular file"), "{err}");
+
+        // The regular files beside them load.
+        assert_eq!(home.load_key("k").unwrap().did(), Keypair::from_seed(&[6; 32]).did());
+        assert!(home.load_identity_key("k.next").unwrap().is_some());
     }
 }
