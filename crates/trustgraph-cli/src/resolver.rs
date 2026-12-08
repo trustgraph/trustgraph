@@ -584,11 +584,13 @@ impl Resolver {
         valid: impl Fn(&Cached) -> Result<T>,
         floor: impl Fn(&Cached) -> Option<T>,
     ) -> Result<Cache<T>> {
+        // Taken first, so a refused entry (an error below) never leaves the
+        // DID bypassed for the rest of the run.
+        let bypass = self.bypass_cache.borrow_mut().remove(did) && !self.offline;
         let entry = self.cache_file(did)?.map(|file| {
             let value = valid(&file.entry).map_err(|e| (floor(&file.entry), e));
             (file.entry, value)
         });
-        let bypass = self.bypass_cache.borrow_mut().remove(did) && !self.offline;
         match entry {
             Some((entry, Ok(value))) if !bypass && (self.offline || fresh(&entry, &value)) => Ok(Cache::Use(value)),
             Some((entry, Ok(value) | Err((Some(value), _)))) if !self.offline => {
@@ -2169,5 +2171,45 @@ mod tests {
             "{warnings:?}"
         );
         assert!(online.fetched.borrow().contains(did), "fetched again");
+    }
+
+    /// #438: a `did:webvh` entry that does not parse, as JSON or as UTF-8,
+    /// is only stale, not refused ([`unparsable`]): offline the DID is not
+    /// in the cache, and online it is fetched again, with no error and no
+    /// warning.
+    #[test]
+    fn an_unparsable_webvh_entry_is_a_cache_miss_not_a_refusal() {
+        for garbage in [&b"not json"[..], &[0xff, 0xfe, b'{', b'}'][..]] {
+            let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+            let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+            let resolver = Resolver::new(&home, true).unwrap();
+            fs::create_dir_all(&resolver.cache_dir).unwrap();
+            fs::write(resolver.cache_path(&h.did), garbage).unwrap();
+            take_warnings();
+            assert!(resolver.cache_file(&h.did).unwrap().is_none(), "{garbage:?} is a miss");
+            let err = format!("{:#}", resolver.resolve(&h.did).unwrap_err());
+            assert!(err.contains("not in the cache"), "{garbage:?}: {err}");
+            assert_eq!(h.served(&home, &h.v2), h.id(&h.v2), "{garbage:?}: fetched again");
+            assert_eq!(take_warnings(), Vec::<String>::new(), "{garbage:?}");
+        }
+    }
+
+    /// #438: a lookup that fails on a refused `did:webvh` entry, here in
+    /// [`Resolver::with_resolved`]'s refetch, does not leave the DID in
+    /// `bypass_cache`, which would make every later lookup in the run skip
+    /// the memo and read the refused entry again.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_webvh_entry_leaves_no_bypass() {
+        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
+        let path = Resolver::new(&home, true).unwrap().cache_path(&h.did);
+        fs::hard_link(&path, tmp.path().join("second-link.json")).unwrap();
+        let mut online = Resolver::new(&home, false).unwrap();
+        online.origin_override = Some(serve(h.v2.clone()));
+        let err = format!("{:#}", online.with_resolved(&h.did, |_| Ok(())).unwrap_err());
+        assert!(err.contains("its cached log was refused"), "{err}");
+        assert!(!online.bypass_cache.borrow().contains(&h.did), "the refetch's bypass is spent");
     }
 }
