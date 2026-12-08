@@ -102,6 +102,36 @@ impl Supersession {
         !self.0.is_empty() && self.0.contains(&(atom.source.clone(), credential_id))
     }
 
+    /// True if `atom` stays current while held by these signed
+    /// `credentials`: a `replaces` withdraws only the credential it names
+    /// (protocol §6), so an atom stays while any of its credentials is live.
+    ///
+    /// The credentials are tried in order. One that has not been replaced
+    /// keeps the atom if `counts` accepts it; `counts` runs only on those,
+    /// and only until one is accepted (a caller that must re-check a stored
+    /// credential does so there). When nothing is replaced, no credential
+    /// ID is computed.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if a credential cannot be serialized.
+    pub fn keeps<'c>(
+        &self,
+        atom: &TrustAtom,
+        credentials: impl IntoIterator<Item = &'c Json>,
+        mut counts: impl FnMut(&'c Json) -> bool,
+    ) -> Result<bool> {
+        for credential in credentials {
+            if !self.is_empty() && self.is_replaced(atom, credential::credential_id(credential)?) {
+                continue;
+            }
+            if counts(credential) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The records that have not been replaced, in their original order.
     ///
     /// # Errors
@@ -285,5 +315,32 @@ mod tests {
         // A misspelt filter must not quietly match everything.
         let err = serde_json::from_str::<Query>(r#"{"signedonly":true}"#).unwrap_err().to_string();
         assert!(err.contains("unknown field `signedonly`"), "{err}");
+    }
+    #[test]
+    fn an_atom_stays_while_any_of_its_credentials_is_live() {
+        let alice = Keypair::from_seed(&[1; 32]);
+        let sushi = atom(alice.did().as_str(), "https://sushi.example", "sushi");
+        let first = credential::sign_atom(&sushi, &alice, Timestamp::UNIX_EPOCH).unwrap();
+        let second = credential::sign_atom(&sushi, &alice, Timestamp::from_second(1).unwrap()).unwrap();
+        let replacing = sushi.clone().with_replaces(credential::credential_id(&first).unwrap());
+        let supersession = Supersession::new([&replacing]);
+
+        // Nothing replaced: the first credential keeps the atom.
+        assert!(Supersession::default().keeps(&sushi, [&first], |_| true).unwrap());
+        // Only the named credential is withdrawn: the second keeps the atom.
+        assert!(!supersession.keeps(&sushi, [&first], |_| true).unwrap());
+        assert!(supersession.keeps(&sushi, [&first, &second], |_| true).unwrap());
+        // No credential, or none `counts` accepts: the atom goes.
+        assert!(!supersession.keeps(&sushi, [], |_| true).unwrap());
+        assert!(!supersession.keeps(&sushi, [&first, &second], |_| false).unwrap());
+        // `counts` sees only credentials that were not replaced.
+        let mut seen = Vec::new();
+        supersession
+            .keeps(&sushi, [&first, &second], |c| {
+                seen.push(c.clone());
+                false
+            })
+            .unwrap();
+        assert_eq!(seen, [second]);
     }
 }
