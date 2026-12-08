@@ -743,4 +743,26 @@ mod tests {
         let err = sign_atom(&long_atom, &alice(), Timestamp::UNIX_EPOCH).unwrap_err().to_string();
         assert_bounded(&err, &long_id);
     }
+
+    /// Two more echoes, each cut to the bound (#473): `verify` checks the
+    /// payload's issuer against the `kid` only after the signature, so any
+    /// did:key holder can sign a token naming a long issuer; and signing
+    /// an atom with a long source as a document that is not its DID.
+    #[test]
+    fn source_mismatch_errors_bound_a_long_source() {
+        let long_issuer = format!("did:web:{}", "i".repeat(10_000));
+        let (header, mut payload) = segments(&jwt());
+        payload["issuer"] = Json::String(long_issuer.clone());
+        let err = verify(&forge(&header, &payload, &alice())).unwrap_err().to_string();
+        assert!(err.contains("did not sign this credential"), "{err}");
+        assert!(err.contains(&format!("(signed by `{}`)", alice().did().as_str())), "{err}");
+        assert_bounded(&err, &long_issuer);
+
+        let doc = web_doc(&alice());
+        let mut long_atom = atom();
+        long_atom.source.clone_from(&long_issuer);
+        let err = sign_atom_as(&long_atom, &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap_err().to_string();
+        assert!(err.ends_with(&format!("is not `{}`", doc.id)), "{err}");
+        assert_bounded(&err, &long_issuer);
+    }
 }
