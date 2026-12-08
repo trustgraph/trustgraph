@@ -95,7 +95,11 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   new identity is saved. A stray file `trust` cannot copy (not a regular
   file, over 1 MiB, or reached through a link the checks refuse) stops the
   `create` before it writes anything. A `NAME.replaced-N`
-  number is taken while any `dids/NAME.replaced-N.*` file is there.
+  number is taken while any `dids/NAME.replaced-N.*` file is there, `NAME`
+  in any case (on macOS and Windows, `Alice.replaced-1.json` and
+  `alice.replaced-1.json` are one file). A copy is only ever written as a
+  new file: one already at its name stops the `create` with an error
+  naming it, and is left as it was.
 
 `trust did show` prints the DID and where to publish the log:
 
@@ -325,7 +329,10 @@ key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. An existing `keys/` or `dids/` that another user owns is refused on
 Unix, with an error naming it, and left as it is: in a shared `--home`,
-that user could have made it to read the keys written there. A key file
+that user could have made it to read the keys written there. So is a key
+file in `keys/` or `dids/` that another user owns: they may have chosen
+its secret key. Commands that use it stop with an error naming it, and
+`trust key list` skips it with a warning; have it removed. A key file
 is written whole: `trust` writes a temporary file (`.NAME.json.*.tmp`)
 beside it, syncs it, and renames it over the old one,
 so a crash or a full disk during `--force` leaves the old key as it was.

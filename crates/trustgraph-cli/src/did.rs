@@ -342,7 +342,9 @@ const KEY_FILE_CAP: u64 = 1 << 20;
 /// anything, to copy aside ([`keep_a_stray_next_key`], #374). A file it
 /// cannot read as a regular file of at most [`KEY_FILE_CAP`] bytes (a
 /// directory, a FIFO, a link the checks refuse) stops the `create` before
-/// its `-o` write: it is left for the user to move.
+/// its `-o` write: it is left for the user to move. So does one another
+/// user owns, on Unix ([`crate::io::check_owner`], #381): they may have
+/// chosen its key.
 fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
     let stem = format!("{name}.next");
     let from = home.identity_key_path(&stem);
@@ -351,7 +353,14 @@ fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
         Err(e) => return Err(e).with_context(|| format!("reading {}", from.display())),
         Ok(_) => {}
     }
-    let read = crate::io::read_keeping(&from, KEY_FILE_CAP).with_context(|| format!("reading {}", from.display()))?;
+    // One another user owns is not copied, so not made the caller's (#381):
+    // checked on the file opened, the one read.
+    #[cfg(unix)]
+    let check = |meta: &fs::Metadata| crate::io::check_owner(&from, meta);
+    #[cfg(not(unix))]
+    let check = |_: &fs::Metadata| -> std::io::Result<()> { Ok(()) };
+    let read = crate::io::read_keeping_checked(&from, KEY_FILE_CAP, check)
+        .with_context(|| format!("reading {}", from.display()))?;
     match read {
         Some(bytes) => Ok(Some(bytes)),
         None => {
@@ -385,18 +394,34 @@ fn keep_a_stray_next_key(home: &Home, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// `file`, a name in `dids/`, without its leading key name `name`, which
+/// is matched ignoring ASCII case (key names are ASCII): on a file system
+/// that ignores case (macOS, Windows), `dids/Alice.replaced-1.json` is the
+/// file `dids/alice.replaced-1.json` of key `alice` too (#382). Where case
+/// counts, a file of key `Alice` matches as well; that only takes a number
+/// in [`free_replaced_stem`], or names a key file [`kept_key_suffixes`]
+/// then finds missing.
+fn strip_key_name<'a>(file: &'a str, name: &str) -> Option<&'a str> {
+    let head = file.get(..name.len())?;
+    head.eq_ignore_ascii_case(name).then(|| &file[name.len()..])
+}
+
 /// `NAME.replaced-N` for the first `N`, from 1, with no
-/// `dids/NAME.replaced-N.*` file of any kind (#344, #374): where
-/// `create --force` moves aside what it replaces. An `N` holding only part
-/// of an earlier copy (that run failed before it removed anything) is not
-/// reused, so no copy is ever written beside files that are not its own.
+/// `dids/NAME.replaced-N.*` file of any kind (#344, #374), `NAME` in any
+/// case ([`strip_key_name`], #382): where `create --force` moves aside what
+/// it replaces. An `N` holding only part of an earlier copy (that run
+/// failed before it removed anything) is not reused, so no copy is ever
+/// written beside files that are not its own. Each copy is still written
+/// only as a new file, never over one ([`ReplacedIdentity::copy`],
+/// [`keep_a_stray_next_key`]).
 fn free_replaced_stem(home: &Home, name: &str) -> Result<String> {
     let mut taken = std::collections::BTreeSet::new();
     match fs::read_dir(home.dids_dir()) {
         Ok(entries) => {
             for entry in entries {
                 let file = entry.with_context(|| format!("listing {}", home.dids_dir().display()))?.file_name();
-                let n = file.to_str().and_then(|f| f.strip_prefix(name)?.strip_prefix(".replaced-")?.split_once('.'));
+                let n =
+                    file.to_str().and_then(|f| strip_key_name(f, name)?.strip_prefix(".replaced-")?.split_once('.'));
                 if let Some(n) = n.and_then(|(n, _)| n.parse::<u64>().ok()) {
                     taken.insert(n);
                 }
@@ -508,9 +533,19 @@ impl ReplacedIdentity {
     /// identity holds a partial copy (or a stray next key, #374), never a
     /// whole one. `fresh` is the next key the new identity commits to,
     /// already saved: it is not the old identity's, so it is neither copied
-    /// nor removed.
+    /// nor removed. Each copy is written only as a new file: one already
+    /// there (a file system that names it in a way [`free_replaced_stem`]
+    /// did not match) stops the copy, and is left as it was (#382).
     fn copy(home: &Home, name: &str, identity: &Identity, fresh: Option<&Keypair>) -> Result<Self> {
         let aside = free_replaced_stem(home, name)?;
+        let taken = |file: String| {
+            move |e: anyhow::Error| match e.downcast_ref::<std::io::Error>() {
+                Some(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+                    anyhow::anyhow!("dids/{file} already exists; move it aside to replace {}", identity.did)
+                }
+                _ => e,
+            }
+        };
         let mut stems = Vec::new();
         for suffix in kept_key_suffixes(home, name)? {
             let stem = format!("{name}.{suffix}");
@@ -519,17 +554,11 @@ impl ReplacedIdentity {
                 |key: &Keypair| fresh.is_some_and(|f| f.public().to_multibase() == key.public().to_multibase());
             if let Some(key) = key.filter(|key| !is_fresh(key)) {
                 let to = format!("{aside}.{suffix}");
-                match home.load_identity_key(&to)? {
-                    Some(kept) if kept.public().to_multibase() != key.public().to_multibase() => {
-                        bail!("dids/{to}.key.json holds a different key; move it aside to replace {}", identity.did)
-                    }
-                    Some(_) => {}
-                    None => home.save_identity_key(&to, &key)?,
-                }
+                home.save_new_identity_key(&to, &key).map_err(taken(format!("{to}.key.json")))?;
                 stems.push(stem);
             }
         }
-        home.save_identity(&aside, identity)?;
+        home.save_new_identity(&aside, identity).map_err(taken(format!("{aside}.json")))?;
         Ok(Self { stems })
     }
 
@@ -541,7 +570,8 @@ impl ReplacedIdentity {
 
 /// The suffixes of the keys kept for the identity of key `name`: `next`,
 /// `next.pending`, `next.created` and each `retired-N`
-/// (`dids/NAME.<suffix>.key.json`).
+/// (`dids/NAME.<suffix>.key.json`, `NAME` in any case: [`strip_key_name`],
+/// #382), each once.
 fn kept_key_suffixes(home: &Home, name: &str) -> Result<Vec<String>> {
     let mut suffixes = vec!["next".to_owned(), "next.pending".to_owned(), "next.created".to_owned()];
     let entries = match fs::read_dir(home.dids_dir()) {
@@ -549,12 +579,15 @@ fn kept_key_suffixes(home: &Home, name: &str) -> Result<Vec<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(suffixes),
         Err(e) => return Err(e).with_context(|| format!("listing {}", home.dids_dir().display())),
     };
-    let prefix = format!("{name}.retired-");
     for entry in entries {
         let file = entry?.file_name();
-        let retired = file.to_str().and_then(|f| f.strip_prefix(&prefix)?.strip_suffix(".key.json"));
+        let retired =
+            file.to_str().and_then(|f| strip_key_name(f, name)?.strip_prefix(".retired-")?.strip_suffix(".key.json"));
         if let Some(n) = retired.filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
-            suffixes.push(format!("retired-{n}"));
+            let suffix = format!("retired-{n}");
+            if !suffixes.contains(&suffix) {
+                suffixes.push(suffix);
+            }
         }
     }
     Ok(suffixes)
@@ -613,6 +646,23 @@ mod tests {
         assert_eq!(fs::read(home.identity_key_path("k.replaced-1.next")).unwrap(), b"key", "the caller's own link");
     }
 
+    /// #381: `create --force` does not copy aside a stray next key another
+    /// user owns (the copy would be the caller's): it stops, naming the
+    /// file, and copies nothing; the caller's own is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_stray_next_key_another_user_owns_is_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_identity_key("k.next", &Keypair::from_seed(&[6; 32])).unwrap();
+        let other = crate::io::AsUser::other();
+        let err = format!("{:#}", read_a_stray_next_key(&home, "k").unwrap_err());
+        drop(other);
+        let file = home.identity_key_path("k.next");
+        assert!(err.contains(&format!("refusing to use {}: another user", file.display())), "{err}");
+        assert_eq!(read_a_stray_next_key(&home, "k").unwrap(), Some(fs::read(&file).unwrap()));
+    }
+
     /// #374: a number is taken by any `dids/NAME.replaced-N.*` file, of
     /// that key only: `N` is read whole (`10` does not take `1`), and
     /// another key whose name starts with `NAME` takes nothing.
@@ -629,6 +679,56 @@ mod tests {
         fs::write(home.dids_dir().join("a.replaced-1.notes"), "").unwrap();
         assert_eq!(free_replaced_stem(&home, "a").unwrap(), "a.replaced-2");
         assert_eq!(free_replaced_stem(&home, "ab").unwrap(), "ab.replaced-2");
+    }
+
+    /// #382: `dids/Alice.replaced-1.*` take the number for key `alice`
+    /// too, so on a file system that ignores case (macOS, Windows),
+    /// `create --key alice --force` never copies over the key kept in
+    /// `Alice.replaced-1.next.key.json`: it copies to `alice.replaced-2`.
+    /// There, a retired key saved as `Alice.retired-2` is copied too.
+    #[test]
+    fn a_replaced_key_in_another_case_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_identity_key("Alice.replaced-1.next", &Keypair::from_seed(&[7; 32])).unwrap();
+        let kept = home.identity_key_path("Alice.replaced-1.next");
+        let before = fs::read(&kept).unwrap();
+        let ignores_case = home.identity_key_path("alice.replaced-1.next").exists();
+        let (next, retired) = (Keypair::from_seed(&[8; 32]), Keypair::from_seed(&[9; 32]));
+        home.save_identity_key("alice.next", &next).unwrap();
+        home.save_identity_key("Alice.retired-2", &retired).unwrap();
+        let identity = Identity { did: "did:webvh:x:example.com".into(), did_log: None, did_document: None };
+        assert_eq!(free_replaced_stem(&home, "alice").unwrap(), "alice.replaced-2");
+        let moved = ReplacedIdentity::copy(&home, "alice", &identity, None).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), before, "the kept key is left as it was");
+        assert_eq!(home.load_identity_key("alice.replaced-2.next").unwrap().unwrap().did(), next.did());
+        assert!(home.load_identity("alice.replaced-2").unwrap().is_some());
+        let copied = home.load_identity_key("alice.replaced-2.retired-2").unwrap();
+        assert_eq!(copied.map(|k| k.did()), ignores_case.then(|| retired.did()));
+        moved.finish(&home).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), before);
+    }
+
+    /// #382: each copy `create --force` makes is written only as a new
+    /// file. One already at a copy's name stops the copy with an error
+    /// naming it, and is left as it was.
+    #[test]
+    fn a_copy_aside_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let kept = Keypair::from_seed(&[10; 32]);
+        home.save_identity_key("k.replaced-1.next", &kept).unwrap();
+        let err = home.save_new_identity_key("k.replaced-1.next", &Keypair::from_seed(&[11; 32])).unwrap_err();
+        assert!(
+            err.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists),
+            "{err:#}"
+        );
+        assert_eq!(home.load_identity_key("k.replaced-1.next").unwrap().unwrap().did(), kept.did());
+        let identity = Identity { did: "did:webvh:x:example.com".into(), did_log: None, did_document: None };
+        home.save_identity("k.replaced-1", &identity).unwrap();
+        let other = Identity { did: "did:webvh:y:example.com".into(), ..identity };
+        assert!(home.save_new_identity("k.replaced-1", &other).is_err());
+        assert_eq!(home.load_identity("k.replaced-1").unwrap().unwrap().did, "did:webvh:x:example.com");
     }
 
     /// #363: after a failed `-o` write, `create` keeps its next-key marker

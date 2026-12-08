@@ -270,7 +270,9 @@ pub enum DidWebvhCommand {
         /// Where to write did.jsonl (`-` for stdout)
         #[arg(short, long, default_value = "did.jsonl")]
         output: PathBuf,
-        /// Replace the key's existing did:web or did:webvh identity
+        /// Replace the key's existing did:web or did:webvh identity (or move
+        /// aside a dids/NAME.next.key.json with no identity, to
+        /// dids/NAME.replaced-N.next.key.json)
         #[arg(long)]
         force: bool,
     },

@@ -169,6 +169,22 @@ pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// A link the checks refuse, or a read that fails.
 pub fn read_keeping(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    read_keeping_checked(path, cap, |_| Ok(()))
+}
+
+/// [`read_keeping`] that first passes the metadata of the file it opened,
+/// the one it then reads, to `check`, and returns its error: so a check
+/// such as [`check_owner`] is made on the file read, not on whatever was at
+/// `path` a moment before (#381).
+///
+/// # Errors
+///
+/// As [`read_keeping`], or the error `check` returns.
+pub fn read_keeping_checked(
+    path: &Path,
+    cap: u64,
+    check: impl FnOnce(&fs::Metadata) -> io::Result<()>,
+) -> io::Result<Option<Vec<u8>>> {
     let target = link_target(path)?;
     let meta = match fs::symlink_metadata(&target) {
         Ok(meta) => meta,
@@ -184,9 +200,11 @@ pub fn read_keeping(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let file = options.open(&target)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Ok(None);
     }
+    check(&meta)?;
     let mut bytes = Vec::new();
     file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= cap).then_some(bytes))
@@ -211,9 +229,10 @@ pub fn check_path(path: &Path) -> io::Result<()> {
 
 /// Refuses `path`, whose metadata (links followed) is `meta`, unless the
 /// caller owns it (#378): a directory another user made beforehand, such
-/// as `keys/` in a shared `--home`, is theirs to read and fill. The same
-/// user as the link checks ([`check_path`]). The error names `path` and
-/// says what to do.
+/// as `keys/` in a shared `--home`, is theirs to read and fill, and a key
+/// file another user owns holds a secret they may have chosen (#381). The
+/// same user as the link checks ([`check_path`]). The error names `path`
+/// and says what to do.
 #[cfg(unix)]
 pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -221,8 +240,8 @@ pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "refusing to use {}: another user (uid {}) owns it and could read what trust writes there; \
-                 use a trust home you own (--home, TRUST_HOME), or have that directory removed",
+                "refusing to use {}: another user (uid {}) owns it, and could read or have chosen what is in it; \
+                 use a trust home you own (--home, TRUST_HOME), or have it removed",
                 path.display(),
                 meta.uid()
             ),
