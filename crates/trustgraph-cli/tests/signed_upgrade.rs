@@ -431,3 +431,57 @@ fn publish_skips_a_record_that_is_a_copy_of_a_replaced_credential() {
         assert_eq!(follower, owner, "{args:?}");
     }
 }
+
+/// #355: when the record's own credential and the first other one are both
+/// replaced, `publish` ships the atom's later live credential, not the
+/// first other one.
+#[test]
+fn publish_ships_a_later_live_credential_when_the_first_two_are_replaced() {
+    let alice = User::new();
+    let atom = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9"], "");
+    let [first, second, third] =
+        ["01", "02", "03"].map(|day| alice.run(&["sign", "--created", &format!("2026-01-{day}T00:00:00Z")], &atom));
+    let replacing = |target: &str, credential: &str| {
+        let id = alice.run(&["id", "--credential"], credential);
+        alice.run(&["atom", "-t", target, "-c", "sushi", "-v", "0.9", "--replaces", id.trim(), "--sign"], "")
+    };
+    let (drops_first, drops_second) = (replacing(FIXED, &first), replacing("https://sushi.example/2", &second));
+    for credential in [&first, &second, &third, &drops_first, &drops_second] {
+        assert_eq!(alice.json_lines(&["add"], credential)[0]["added"], true);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
+    let shipped: Vec<Json> = fs::read_to_string(dir.path().join("atoms.ndjson"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|c: &Json| c["credentialSubject"]["id"] == TYPO)
+        .collect();
+    assert_eq!(shipped, [serde_json::from_str::<Json>(&third).unwrap()]);
+}
+
+/// #342: the store keeps at most 16 other credentials per atom; a later one
+/// is not added, with one warning per atom per command.
+#[test]
+fn the_store_keeps_at_most_16_other_credentials_per_atom() {
+    let (alice, bob) = (User::new(), User::new());
+    let atom = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9"], "");
+    let signings: String = (0..19)
+        .map(|second| alice.run(&["sign", "--created", &format!("2026-01-01T00:00:{second:02}Z")], &atom))
+        .collect();
+    let add = |stdin: &str| {
+        let out = bob.cmd().arg("add").write_stdin(stdin).assert().success().get_output().clone();
+        let added: Vec<bool> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Json>(l).unwrap()["added"].as_bool().unwrap())
+            .collect();
+        (added, String::from_utf8(out.stderr).unwrap())
+    };
+    let (added, stderr) = add(&signings);
+    assert_eq!(added, [[true; 17].as_slice(), &[false; 2]].concat());
+    assert_eq!(stderr.matches("already has 16 other signed credentials").count(), 1, "{stderr}");
+    assert_eq!(add(&signings).0, [false; 19]);
+    assert_eq!(fs::read_to_string(bob.store()).unwrap().lines().count(), 17);
+}
