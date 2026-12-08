@@ -514,7 +514,8 @@ fn parse_witness(value: &Json) -> Result<Option<Witnesses>> {
 /// Checks `proof` (one Data Integrity proof) on `signed`, a JSON object
 /// whose `proof` member it sets to `proof` first, and returns the signing
 /// key's multibase. A caller checking several proofs on one entry passes
-/// the same `signed` each time, so the entry is copied once, not per proof.
+/// the same `signed` each time, so this module copies the entry once, not
+/// per proof (`credential::verify` still copies its input per call: #309).
 fn verify_entry_proof(signed: &mut Json, proof: &Json) -> Result<String> {
     let method = proof.get("verificationMethod").and_then(Json::as_str).unwrap_or_default();
     if let Some(object) = signed.as_object_mut() {
@@ -731,8 +732,8 @@ fn verify_entry(
 }
 
 /// Checks each of `proofs` on `unsigned` (an entry without its proof), and
-/// that an `authorized` key made it. The entry is copied once for all its
-/// proofs, not once per proof.
+/// that an `authorized` key made it. This module copies the entry once for
+/// all its proofs (`credential::verify` still copies it per proof: #309).
 fn verify_signers(
     unsigned: &Map<String, Json>,
     proofs: &[Json],
