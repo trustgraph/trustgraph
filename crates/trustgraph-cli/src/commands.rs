@@ -416,14 +416,14 @@ fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> 
     not_replaced(store, &Supersession::new(replacing), records, None)
 }
 
-/// The records `supersession` has not replaced, as the core lens
-/// (`api::graph`) reads them: a `replaces` withdraws only the credential it
-/// names (protocol §6), so an atom stays while any of its credentials is
-/// live: its record's own, or another the store holds for it
-/// ([`Store::other_credentials`], #296). With `check` (`--signed-only`),
-/// another credential counts only when it verifies and holds the stored
-/// atom ([`StoredCheck`]); one that fails is ignored with a warning on
-/// stderr.
+/// The records `supersession` has not replaced, by the core lens's rule
+/// ([`Supersession::keeps`], as `api::graph` applies it): a `replaces`
+/// withdraws only the credential it names (protocol §6), so an atom stays
+/// while any of its credentials is live: its record's own, or another the
+/// store holds for it ([`Store::other_credentials`], #296). With `check`
+/// (`--signed-only`), another credential counts only when it verifies and
+/// holds the stored atom ([`StoredCheck`]); one that fails is ignored with
+/// a warning on stderr.
 fn not_replaced<'a>(
     store: &Store,
     supersession: &Supersession,
@@ -432,28 +432,30 @@ fn not_replaced<'a>(
 ) -> Result<Vec<&'a Record>> {
     let mut current = Vec::with_capacity(records.len());
     for &record in records {
-        let mut live = match record.credential_id()? {
-            Some(id) => !supersession.is_replaced(&record.atom, id),
-            None => true,
+        let Some(own) = &record.credential else {
+            current.push(record);
+            continue;
         };
-        for other in store.other_credentials(&record.id) {
-            if live {
-                break;
+        let credentials = std::iter::once(own).chain(store.other_credentials(&record.id));
+        // The record's own credential was verified when it was stored.
+        let counts = |credential: &Json| {
+            if std::ptr::eq(credential, own) {
+                return true;
             }
-            if supersession.is_replaced(&record.atom, credential::credential_id(other)?) {
-                continue;
-            }
-            let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(other.clone()) };
+            let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
             match check.and_then(|check| check.problem(&stored)) {
-                None => live = true,
-                Some(problem) => eprintln!(
-                    "warning: ignored another credential of stored atom {}: {}",
-                    record.id,
-                    crate::io::escape_controls(&problem)
-                ),
+                None => true,
+                Some(problem) => {
+                    eprintln!(
+                        "warning: ignored another credential of stored atom {}: {}",
+                        record.id,
+                        crate::io::escape_controls(&problem)
+                    );
+                    false
+                }
             }
-        }
-        if live {
+        };
+        if supersession.keeps(&record.atom, credentials, counts)? {
             current.push(record);
         }
     }
