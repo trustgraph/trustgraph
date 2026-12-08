@@ -144,6 +144,11 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
   fetched again.
+- A cached `did:webvh` log is only replaced by a log that extends it: one
+  that keeps every cached version, with the same `versionId`s. A shorter
+  or rewritten log, from the host or from `trust did resolve --log`, could
+  bring back a key that was rotated out, so the cached log is kept and
+  used, and a warning on stderr says what was refused.
 - Each DID is looked up at most once per run, and the outcome is
   remembered until the command exits, even when it can't be cached (an
   unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
@@ -251,7 +256,15 @@ key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. A key file is written whole: `trust` writes a temporary file
 (`.NAME.json.*.tmp`) beside it, syncs it, and renames it over the old one,
-so a crash or a full disk during `--force` leaves the old key as it was. Key names, like contact names, are 1 to 64 letters, digits, `-` and
+so a crash or a full disk during `--force` leaves the old key as it was.
+On Unix `trust` then syncs the directory, so the new key survives a power
+loss once the command succeeds. A crash between creating the temporary file
+and the rename can leave `.NAME.json.*.tmp` behind in `keys/` or `dids/`:
+it is `0600` and holds the new secret, no `trust` command reads it, and it
+is safe to delete. If a key file is a symbolic link, `--force` replaces the
+link with a regular file and leaves the file it pointed to unchanged.
+
+Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;
 such a key (`-x`, or one made only of dashes, like `-`) is refused too, and
 the error says to rename `keys/-x.json` (and any `dids/-x.*` files) to a

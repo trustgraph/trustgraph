@@ -194,8 +194,10 @@ run.
   published to npm (#167). Its Rust caches are not shared: `rust-cache` keys
   them by job id and by `RUSTFLAGS`, and both differ between the two
   workflows. `scripts/check-action-pins.sh`, in `ci.yml`'s `lint` job, fails
-  on any `uses:` in `.github/workflows/` not pinned to a full SHA (local
-  `./` actions excepted; #255).
+  on a `uses:` in `.github/workflows/` not pinned to a full SHA (local `./`
+  actions excepted; #255), and on a `uses` key written in a shape it does
+  not read, such as a flow mapping, or a key that may spell `uses` another
+  way (#261). It reads lines of text, not YAML; its header lists the shapes.
   Dependabot bumps the pins in `ci.yml`, `npm.yml` and `release-plz.yml`. For
   `release.yml`, put the new `"<sha> # <tag>"` in
   `[dist.github-action-commits]` and run `dist generate`.
