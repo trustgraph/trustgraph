@@ -57,7 +57,7 @@ pub const MAX_ENTRY_PROOFS: usize = 16;
 /// The most keys one `updateKeys` parameter may list. A log that lists more
 /// is rejected before any key is parsed, and the error names the limit.
 /// The did:webvh v1.0 spec states no bound (§"did:webvh DID Method
-/// Parameters"); its only resource rules are a body size cap and a timeout
+/// Parameters"); its only resource MUSTs are a body size cap and a timeout
 /// for resolvers (§"Resolver Transport Hardening"). Key sets in practice are
 /// a handful of controllers' keys. The cap sits above the 4,000 keys the
 /// pre-rotation cost test sets (`tests/webvh_parameters.rs`), so that test
@@ -69,7 +69,7 @@ pub const MAX_UPDATE_KEYS: usize = 4_096;
 /// more is rejected before any hash is read, and the error names the limit.
 /// The did:webvh v1.0 spec states no bound (§"did:webvh DID Method
 /// Parameters"), and lets a controller add hashes it never uses; its only
-/// resource rules are a body size cap and a timeout for resolvers
+/// resource MUSTs are a body size cap and a timeout for resolvers
 /// (§"Resolver Transport Hardening"). The cap sits above the 80,000 hashes
 /// the pre-rotation cost test commits to (`tests/webvh_parameters.rs`), so
 /// that test still measures a long list. The caller's fetch limit (the
@@ -79,7 +79,7 @@ pub const MAX_NEXT_KEY_HASHES: usize = 131_072;
 /// The most URLs one `watchers` parameter may list. A log that lists more is
 /// rejected before any URL is read, and the error names the limit. The
 /// did:webvh v1.0 spec states no bound (§"did:webvh DID Method Parameters");
-/// its only resource rules are a body size cap and a timeout for resolvers
+/// its only resource MUSTs are a body size cap and a timeout for resolvers
 /// (§"Resolver Transport Hardening"). `trust` keeps the list but contacts no
 /// watcher. The cap sits above the 100,000 watchers the inheritance cost
 /// test sets (`tests/webvh_parameters.rs`), so that test still measures a
