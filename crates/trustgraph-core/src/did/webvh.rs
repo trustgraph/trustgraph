@@ -31,10 +31,10 @@ use sha2::{Digest, Sha256};
 
 use super::web::WebDid;
 use super::{
-    DID_CONTEXT, DidDocument, MULTIKEY_CONTEXT, Method, Relationship, VerificationMethod, ed25519_multikey,
-    split_did_url,
+    DID_CONTEXT, DidDocument, MULTIKEY_CONTEXT, Method, Relationship, VerificationMethod, ed25519_did_key,
+    ed25519_multikey, split_did_url,
 };
-use crate::{Did, Error, Keypair, PublicKey, Result, canonical, credential};
+use crate::{Error, Keypair, PublicKey, Result, canonical, credential};
 
 /// The `method` parameter value for did:webvh v1.0, the version supported.
 pub const METHOD_V1_0: &str = "did:webvh:1.0";
@@ -511,7 +511,7 @@ fn parse_witness(value: &Json) -> Result<Option<Witnesses>> {
     let mut seen = BTreeSet::new();
     for witness in list {
         let id = witness.get("id").and_then(Json::as_str).ok_or_else(|| bad("each witness needs an `id`"))?;
-        let did: Did = id.parse().map_err(|_| bad("witness ids must be Ed25519 did:key DIDs"))?;
+        let did = ed25519_did_key(id).map_err(|_| bad("witness ids must be Ed25519 did:key DIDs"))?;
         if did.as_str() != id || !seen.insert(id) {
             return Err(bad("witness ids must be distinct did:key DIDs"));
         }

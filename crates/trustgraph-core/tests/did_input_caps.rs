@@ -98,3 +98,31 @@ fn a_long_public_key_multibase_is_refused_before_decoding() {
     assert!(error.contains("longer than an Ed25519 Multikey"), "{error}");
     assert_cheap(refused_time, baseline_time, "a long publicKeyMultibase");
 }
+
+/// A did:webvh log whose first entry names one witness with a
+/// 50,000-character `did:key` id. Parsing the id decodes its key, so it
+/// is refused at its length first. The baseline is the same id without
+/// the `z` multibase prefix, which is refused before it is decoded.
+#[test]
+fn a_long_witness_id_is_refused_before_decoding() {
+    let did = format!("did:webvh:{}:example.com", webvh::hash(b"scid"));
+    let log = |id: String| {
+        let entry = json!({
+            "versionId": "1-x",
+            "versionTime": "2026-01-01T00:00:00Z",
+            "parameters": { "witness": { "threshold": 1, "witnesses": [{ "id": id }] } },
+            "state": {},
+            "proof": [{}],
+        });
+        serde_json::to_string(&entry).unwrap()
+    };
+    let body = base58(50_000);
+    let (multibase, plain) = (log(format!("did:key:z{body}")), log(format!("did:key:x{body}")));
+
+    let (baseline, baseline_time) = timed(|| webvh::verify_log(&did, &plain, None, None));
+    let (refused, refused_time) = timed(|| webvh::verify_log(&did, &multibase, None, None));
+    assert!(baseline.is_err());
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("witness ids must be Ed25519 did:key DIDs"), "{error}");
+    assert_cheap(refused_time, baseline_time, "a long witness id");
+}

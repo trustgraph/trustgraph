@@ -169,6 +169,17 @@ pub(crate) fn ed25519_multikey(multibase: &str) -> Result<PublicKey> {
     PublicKey::from_multibase(multibase)
 }
 
+/// A `did:key` read from a DID log (a did:webvh witness id), parsed after
+/// refusing one too long to hold an Ed25519 Multikey: parsing it decodes
+/// the key, and base58 decoding is quadratic in its input (#421).
+pub(crate) fn ed25519_did_key(id: &str) -> Result<Did> {
+    const DID_KEY: &str = "did:key:";
+    if id.len() > DID_KEY.len() + MAX_MULTIKEY_LEN {
+        return Err(Error::InvalidKey(format!("a did:key of {} bytes is longer than an Ed25519 did:key", id.len())));
+    }
+    id.parse()
+}
+
 /// An entry in a verification relationship such as `assertionMethod`: a
 /// reference to a verification method, or one embedded in place.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
