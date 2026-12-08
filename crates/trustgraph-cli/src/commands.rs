@@ -764,10 +764,9 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     fs::create_dir_all(&feed_dir).with_context(|| format!("creating {}", feed_dir.display()))?;
     if args.well_known {
         // GitHub Pages (Jekyll) skips dot-directories such as .well-known unless the site has a .nojekyll file.
+        // Made only when missing, through the same link checks as every `-o` output (#333).
         let nojekyll = args.out.join(".nojekyll");
-        if !nojekyll.exists() {
-            fs::write(&nojekyll, "").with_context(|| format!("writing {}", nojekyll.display()))?;
-        }
+        crate::io::create_keeping(&nojekyll, b"").with_context(|| format!("writing {}", nojekyll.display()))?;
     }
     // Atoms first, then the index that vouches for them.
     let (atoms_path, index_path) = (feed_dir.join(feed::ATOMS_FILE), feed_dir.join(feed::INDEX_FILE));
