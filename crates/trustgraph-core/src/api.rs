@@ -416,8 +416,9 @@ fn graph(items: Vec<Json>, signed_only: bool) -> Result<TrustGraph> {
     let supersession = Supersession::new(atoms.iter().filter(|(_, signed)| signed.is_some()).map(|(atom, _)| atom));
     let mut graph = TrustGraph::new();
     for (atom, signed) in &atoms {
-        if let Some(signed) = signed.as_ref().filter(|_| !supersession.is_empty()) {
-            if supersession.is_replaced(atom, credential::credential_id(signed)?) {
+        // Each credential is its own item: the atom stays while any is live.
+        if let Some(signed) = signed {
+            if !supersession.keeps(atom, [signed], |_| true)? {
                 continue;
             }
         }
