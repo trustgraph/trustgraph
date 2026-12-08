@@ -43,6 +43,14 @@ pub const CLOCK_SKEW: SignedDuration = SignedDuration::from_secs(300);
 /// more is rejected: witness sets in practice are a handful of DIDs, and the
 /// cap bounds the work one witness set adds to the witness check.
 pub const MAX_WITNESSES: usize = 256;
+/// The most proofs one log entry may carry. An entry with more is rejected
+/// before any proof is checked. The did:webvh v1.0 spec asks for one proof
+/// by an authorized update key, and [`create`] and [`append`] write one;
+/// witness approvals go in `did-witness.json`, not in the entry. The cap
+/// leaves room for several controllers to each sign an entry, and bounds
+/// its work: each proof is checked over the whole entry, so an entry costs
+/// its size times its proof count to verify.
+pub const MAX_ENTRY_PROOFS: usize = 16;
 const DEFAULT_TTL: u64 = 3600;
 const ENTRY_KEYS: [&str; 5] = ["versionId", "versionTime", "parameters", "state", "proof"];
 const LINKED_VP_CONTEXT: &str = "https://identity.foundation/linked-vp/contexts/v1";
@@ -503,13 +511,17 @@ fn parse_witness(value: &Json) -> Result<Option<Witnesses>> {
     Ok(Some(Witnesses { threshold, witnesses }))
 }
 
-/// Checks `proof` (one Data Integrity proof) on `entry` (without its
-/// proof), and returns the signing key's multibase.
-fn verify_entry_proof(entry: &Map<String, Json>, proof: &Json) -> Result<String> {
+/// Checks `proof` (one Data Integrity proof) on `signed`, a JSON object
+/// whose `proof` member it sets to `proof` first, and returns the signing
+/// key's multibase. A caller checking several proofs on one entry passes
+/// the same `signed` each time, so this module copies the entry once, not
+/// per proof (`credential::verify` still copies its input per call: #309).
+fn verify_entry_proof(signed: &mut Json, proof: &Json) -> Result<String> {
     let method = proof.get("verificationMethod").and_then(Json::as_str).unwrap_or_default();
-    let mut signed = entry.clone();
-    signed.insert("proof".into(), proof.clone());
-    let did = credential::verify(&Json::Object(signed)).map_err(|e| invalid(format!("entry proof: {e}")))?;
+    if let Some(object) = signed.as_object_mut() {
+        object.insert("proof".into(), proof.clone());
+    }
+    let did = credential::verify(signed).map_err(|e| invalid(format!("entry proof: {e}")))?;
     // did:key body and fragment must be byte-for-byte equal.
     if method != did.verification_method() {
         return Err(invalid(format!("proof verificationMethod `{method}` must be did:key:<key>#<key>")));
@@ -616,6 +628,9 @@ fn verify_entry(
         .as_array()
         .filter(|p| !p.is_empty())
         .ok_or_else(|| invalid("`proof` must be a non-empty array"))?;
+    if proofs.len() > MAX_ENTRY_PROOFS {
+        return Err(invalid(format!("{} proofs, more than the limit of {MAX_ENTRY_PROOFS}", proofs.len())));
+    }
     let before = previous.map(|v| &v.parameters);
     if before.is_some_and(|p| p.deactivated) {
         return Err(invalid("the DID was deactivated; no further entries are allowed"));
@@ -657,12 +672,7 @@ fn verify_entry(
     }
 
     // Signatures by authorized keys.
-    for proof in proofs {
-        let signer = verify_entry_proof(&unsigned, proof)?;
-        if !signers.contains(authorized, &signer) {
-            return Err(invalid(format!("signed by {signer}, which is not an authorized update key")));
-        }
-    }
+    verify_signers(&unsigned, proofs, authorized, signers)?;
 
     // Times.
     if previous.is_some_and(|v| version_time <= v.version_time) {
@@ -721,6 +731,25 @@ fn verify_entry(
     })
 }
 
+/// Checks each of `proofs` on `unsigned` (an entry without its proof), and
+/// that an `authorized` key made it. This module copies the entry once for
+/// all its proofs (`credential::verify` still copies it per proof: #309).
+fn verify_signers(
+    unsigned: &Map<String, Json>,
+    proofs: &[Json],
+    authorized: &SharedList,
+    signers: &mut Signers,
+) -> Result<()> {
+    let mut secured = Json::Object(unsigned.clone());
+    for proof in proofs {
+        let signer = verify_entry_proof(&mut secured, proof)?;
+        if !signers.contains(authorized, &signer) {
+            return Err(invalid(format!("signed by {signer}, which is not an authorized update key")));
+        }
+    }
+    Ok(())
+}
+
 /// Checks `did-witness.json` against every version that needs witnesses.
 ///
 /// The cost is linear in the inputs: one pass over the approvals, and one
@@ -748,6 +777,12 @@ fn verify_witnesses(versions: &[Version], witness_file: &str) -> Result<()> {
         let Some(version_id) = record.get("versionId").and_then(Json::as_str) else { continue };
         // Proofs for entries not in the log are ignored.
         let Some(&index) = index_of.get(version_id) else { continue };
+        // What a witness signs: the `versionId` alone.
+        let mut signed = json!({ "versionId": version_id });
+        // No cap on proofs per record (unlike an entry's, see
+        // MAX_ENTRY_PROOFS): each proof is checked over that fixed-size
+        // document, so the work is linear in the size of did-witness.json
+        // however its proofs are split among records.
         for proof in record.get("proof").and_then(Json::as_array).into_iter().flatten() {
             // A valid proof's verificationMethod is `<did:key>#<key>`, so
             // its DID names the signer before any signature is checked.
@@ -756,12 +791,10 @@ fn verify_witnesses(versions: &[Version], witness_file: &str) -> Result<()> {
             if highest.get(witness).is_some_and(|&best| best >= index) {
                 continue;
             }
-            let mut signed = Map::new();
-            signed.insert("versionId".into(), json!(version_id));
             // A proof that verifies has the verificationMethod
             // `did:key:<signer>#<signer>`, so its DID, `witness`, is the
             // signer's: comparing them again could not fail.
-            if verify_entry_proof(&signed, proof).is_ok() {
+            if verify_entry_proof(&mut signed, proof).is_ok() {
                 highest.insert(witness, index);
             }
         }
