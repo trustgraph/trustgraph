@@ -127,8 +127,145 @@ pub enum FileMode {
 /// the old bytes. The temporary file is removed on any error, but a crash
 /// between its creation and the rename leaves it behind.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    replace(path, bytes, mode, None)
+}
+
+/// [`write_atomic`] for a file the user named, such as `did publish -o`'s
+/// (#308) or `trust publish -o`'s (#332). When `path` is a symbolic link,
+/// the file it points to (following every link) is replaced, so the link
+/// stays; the temporary file goes next to that file. When the file exists,
+/// the new one keeps its permissions (on Unix, its mode); a new file is
+/// made as [`FileMode::Default`].
+///
+/// On Unix, a link the kernel's `fs.protected_symlinks` rule would not
+/// follow is refused with an error naming it (#333): one in a sticky,
+/// world-writable directory (such as `/tmp`) whose owner is neither that
+/// directory's owner nor the caller. Following it here would let another
+/// user's planted link aim the write at the caller's files.
+pub fn write_atomic_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = link_target(path)?;
+    replace_keeping(&target, bytes)
+}
+
+/// [`write_atomic_keeping`] when no file is at `path` yet (after following
+/// links, each checked as there, #333); an existing file is left as it is.
+/// A dangling link is followed, and the file it names is made.
+pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_keeping_as(path, bytes, caller_uid())
+}
+
+/// [`create_keeping`] for the user `uid` (see [`link_target_as`]).
+fn create_keeping_as(path: &Path, bytes: &[u8], uid: u32) -> io::Result<()> {
+    let target = link_target_as(path, uid)?;
+    match fs::symlink_metadata(&target) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => replace_keeping(&target, bytes),
+        Err(e) => Err(e),
+    }
+}
+
+/// Replaces `target` (a path no link leads on from), keeping an existing
+/// file's permissions.
+fn replace_keeping(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let keep = match fs::metadata(target) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    replace(target, bytes, FileMode::Default, keep)
+}
+
+/// The file `path` names after following symbolic links: `path` itself
+/// when it is not a link, or a link's target (relative to the link's
+/// directory), which may not exist yet. Gives up after 40 links, as Linux
+/// does, so a loop of links fails rather than spins. Each link is first
+/// checked by [`check_link`].
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    link_target_as(path, caller_uid())
+}
+
+/// [`link_target`] for the user `uid` (the caller's effective user id on
+/// Unix; unused elsewhere).
+fn link_target_as(path: &Path, uid: u32) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                check_link(&path, &meta, uid)?;
+                let target = fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(dir) if target.is_relative() => dir.join(target),
+                    _ => target,
+                };
+            }
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(path),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
+}
+
+/// The caller's effective user id on Unix (0 elsewhere, where it is unused).
+fn caller_uid() -> u32 {
+    #[cfg(unix)]
+    return rustix::process::geteuid().as_raw();
+    #[cfg(not(unix))]
+    0
+}
+
+/// Refuses to follow the symbolic link at `link` (whose own metadata is
+/// `meta`) where Linux's `fs.protected_symlinks` would (#333): the link
+/// sits in a sticky, world-writable directory, and its owner is neither
+/// that directory's owner nor `uid`. The error names the link. Applied on
+/// every Unix, so the rule does not depend on a kernel setting; on other
+/// platforms every link is followed.
+#[cfg(unix)]
+fn check_link(link: &Path, meta: &fs::Metadata, uid: u32) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = match link.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let dir_meta = fs::metadata(dir)?;
+    if !followable(dir_meta.mode(), dir_meta.uid(), meta.uid(), uid) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to follow the symbolic link {}: another user owns it, in a sticky world-writable \
+                 directory (the kernel's protected_symlinks rule)",
+                link.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `fs.protected_symlinks` lets the user `uid` follow a link owned
+/// by `link_uid` in a directory with mode `dir_mode` owned by `dir_uid`:
+/// yes unless the directory is sticky and world-writable and the link's
+/// owner is neither the directory's owner nor `uid`.
+#[cfg(unix)]
+fn followable(dir_mode: u32, dir_uid: u32, link_uid: u32, uid: u32) -> bool {
+    let sticky_world_writable = dir_mode & 0o1002 == 0o1002;
+    !sticky_world_writable || link_uid == dir_uid || link_uid == uid
+}
+
+/// [`check_link`] off Unix: every link is followed.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn check_link(_link: &Path, _meta: &fs::Metadata, _uid: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// [`write_atomic`], giving the new file `keep` (an existing file's
+/// permissions) when there is one.
+fn replace(path: &Path, bytes: &[u8], mode: FileMode, keep: Option<fs::Permissions>) -> io::Result<()> {
     let (temp, mut file) = create_temp(path, mode)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| keep.map_or(Ok(()), |permissions| file.set_permissions(permissions)))
+        .and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
@@ -333,6 +470,154 @@ mod tests {
         fs::create_dir_all(dir.path().join("atoms.ndjson").join("in-the-way")).unwrap();
         assert!(write_atomic(&dir.path().join("atoms.ndjson"), b"x", FileMode::Default).is_err());
         assert_eq!(names_in(dir.path()), ["atoms.ndjson", "index.json"]);
+    }
+
+    // A user-named file (#308): its mode is kept, a symbolic link is
+    // written through (a dangling one makes its target), and a loop of
+    // links fails rather than spins.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeping_keeps_the_mode_and_the_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let file = dir.path().join("did.json");
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o604)).unwrap();
+        write_atomic_keeping(&file, b"new").unwrap();
+        assert_eq!((fs::read(&file).unwrap(), mode(&file)), (b"new".to_vec(), 0o604));
+
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let link = dir.path().join("link");
+        symlink("sub/target", &link).unwrap();
+        write_atomic_keeping(&link, b"made").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(sub.join("target")).unwrap(), b"made");
+        assert_eq!(names_in(&sub), ["target"]);
+
+        symlink("loop-b", dir.path().join("loop-a")).unwrap();
+        symlink("loop-a", dir.path().join("loop-b")).unwrap();
+        assert!(write_atomic_keeping(&dir.path().join("loop-a"), b"x").is_err());
+    }
+
+    // A link another user owns in a sticky world-writable directory is
+    // refused, naming the link, as the kernel's protected_symlinks rule
+    // would (#333); the caller's own link there is followed. The other user
+    // is simulated by asking as a uid that is not the link's owner, using
+    // `/tmp` (sticky, world-writable and owned by root); skipped, saying
+    // so, where `/tmp` is not like that or the test runs as its owner.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeping_refuses_another_users_link_in_a_sticky_dir() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        struct Cleanup<'a>(&'a Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+        let tmp = Path::new("/tmp");
+        let Ok(dir_meta) = fs::metadata(tmp) else {
+            eprintln!("skipped: no /tmp");
+            return;
+        };
+        let me = caller_uid();
+        if dir_meta.mode() & 0o1002 != 0o1002 || dir_meta.uid() == me {
+            eprintln!("skipped: /tmp is not sticky and world-writable, or this test runs as its owner");
+            return;
+        }
+        let target = tempfile::tempdir().unwrap();
+        let file = target.path().join("victim");
+        fs::write(&file, "mine").unwrap();
+        let link = tmp.join(format!("trust-io-test-{}-{}", std::process::id(), me));
+        let _ = fs::remove_file(&link);
+        symlink(&file, &link).unwrap();
+        // Remove the link even when an assertion fails.
+        let _cleanup = Cleanup(&link);
+
+        let err = link_target_as(&link, me.wrapping_add(1)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains(&link.display().to_string()), "{err}");
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
+        // The caller's own link there is followed.
+        assert_eq!(link_target_as(&link, me).unwrap(), file);
+        write_atomic_keeping(&link, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    }
+
+    // The rule's other exception (#333): in a sticky world-writable
+    // directory, a link the directory's owner made is followed, also for
+    // another user.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeping_follows_a_link_its_sticky_dirs_owner_made() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+        assert_eq!(fs::metadata(dir.path()).unwrap().mode() & 0o1002, 0o1002, "the directory is sticky");
+        let link = dir.path().join("link");
+        symlink("target", &link).unwrap();
+        assert_eq!(link_target_as(&link, caller_uid().wrapping_add(1)).unwrap(), dir.path().join("target"));
+    }
+
+    // `create_keeping` (`publish --well-known`'s `.nojekyll`) checks links
+    // as `write_atomic_keeping` does (#333): another user's dangling link in
+    // a sticky world-writable directory is refused, not followed to make
+    // its target; the caller's own is followed; an existing file is kept.
+    // Uses `/tmp` as the test above does, skipping where it cannot.
+    #[cfg(unix)]
+    #[test]
+    fn create_keeping_refuses_another_users_dangling_link_in_a_sticky_dir() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        struct Cleanup<'a>(&'a Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+        let tmp = Path::new("/tmp");
+        let Ok(dir_meta) = fs::metadata(tmp) else {
+            eprintln!("skipped: no /tmp");
+            return;
+        };
+        let me = caller_uid();
+        if dir_meta.mode() & 0o1002 != 0o1002 || dir_meta.uid() == me {
+            eprintln!("skipped: /tmp is not sticky and world-writable, or this test runs as its owner");
+            return;
+        }
+        let target = tempfile::tempdir().unwrap();
+        let file = target.path().join("planted");
+        let link = tmp.join(format!("trust-io-nojekyll-test-{}-{}", std::process::id(), me));
+        let _ = fs::remove_file(&link);
+        symlink(&file, &link).unwrap();
+        let _cleanup = Cleanup(&link);
+
+        let err = create_keeping_as(&link, b"", me.wrapping_add(1)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains(&link.display().to_string()), "{err}");
+        assert!(!file.exists(), "the planted link's target was made");
+        // The caller's own link is followed, and an existing file is kept.
+        create_keeping_as(&link, b"made", me).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"made");
+        create_keeping(&link, b"again").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"made");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    }
+
+    // The protected_symlinks rule by modes and owners (#333): only a sticky
+    // AND world-writable directory restricts, and then only a link owned by
+    // neither the directory's owner nor the caller.
+    #[cfg(unix)]
+    #[test]
+    fn followable_matches_the_protected_symlinks_rule() {
+        let (dir, link, me) = (10, 20, 30);
+        for (mode, protects) in [(0o1777, true), (0o1002, true), (0o0777, false), (0o1755, false), (0o755, false)] {
+            assert!(followable(mode, dir, dir, me), "{mode:o}: the dir owner's link");
+            assert!(followable(mode, dir, me, me), "{mode:o}: the caller's own link");
+            assert_eq!(followable(mode, dir, link, me), !protects, "{mode:o}: another user's link");
+        }
     }
 
     // After the rename the directory is synced on Unix (#247). The sync is

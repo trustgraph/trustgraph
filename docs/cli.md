@@ -45,7 +45,7 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 | command | flags |
 | :--- | :--- |
 | `key new [NAME]` | `--force`: replace an existing key with the same name. Without it, of two runs creating the same name at once, one fails and the other's key is kept |
-| `key import [NAME]` | `--force`: replace an existing key with the same name |
+| `key import [NAME]` | `--force`: replace an existing key with the same name. Without it, of two runs importing to the same name at once, one fails and the other's key is kept |
 | `contact add NAME DID` | `--force`: replace an existing contact with the same name |
 | `contact list` | `--format json\|table` (default `json`) |
 
@@ -108,7 +108,9 @@ add at once. The file holds the process id of the run that holds it. A run
 that finds it waits up to 10 seconds, then fails with `the store is locked: …
 held by process <pid>`. Set `TRUST_LOCK_TIMEOUT` to a whole number of seconds,
 at least 1, to wait longer or shorter; any other value fails every command
-that opens the store.
+that takes one of these locks: each that opens the store, `trust unfollow`,
+which takes only the `following.json` lock below, and each that caches a
+`did:webvh` log.
 
 `trust follow`, `trust unfollow` and `trust pull` hold `following.json.lock`
 the same way (the same wait, `TRUST_LOCK_TIMEOUT` and `the store is locked: …`
@@ -116,6 +118,12 @@ error, naming `following.json.lock`) while each updates `following.json`, only
 for the moment of the update, not while a feed downloads. A pull writes back
 only the feeds it pulled, and only those still listed as it found them, so a
 feed unfollowed or followed while a slow pull runs stays that way.
+
+A run that fetches a `did:webvh` log, or is given one with
+`did resolve --log`, holds a lock beside its cache entry
+(`cache/did/<entry>.json.lock`) the same way while it checks that the log
+extends the cached one and caches it, so two runs never leave the cache on a
+log that does not extend the other's.
 
 `trust` never deletes a lock it did not make: it cannot tell for sure on
 every platform whether that process is still running, and a reused process
@@ -141,6 +149,18 @@ one of its credentials is replaced. With `--signed-only`, a credential
 other than the record's counts only when it verifies; one that does not is
 ignored with a warning. `trust publish` ships one credential per atom, one
 that is not replaced when there is one, so a follower's lens matches yours.
+
+A credential counts as its issuer's signature (the `proofValue` of its
+`eddsa-jcs-2022` proof), not as its bytes. Anyone can add other members to a
+credential's proof set: the copy still verifies, under another credential
+ID, but it is the same signature. The store keeps the first credential with
+a signature, and `trust add` reports a later copy as not added. Lines an
+older `trust` already wrote are read the same way: the first with a
+signature counts, the rest are skipped. A `replaces` withdraws the
+credential it names and every copy of its signature: a copy that is the
+named credential once its other proof-set members are dropped, or any copy
+when the store also holds the named credential. So a copy does not bring a
+withdrawn rating back into the lens or a published feed.
 
 ### Reading the store
 
@@ -210,6 +230,17 @@ was cached first and the honest one is refused as not extending it
 | `--key <KEY>` | The key whose DID to rotate |
 | `--version-time <VERSION_TIME>` | Time of this version, RFC 3339 (default: now) |
 | `-o`, `--output <OUTPUT>` | Where to write `did.jsonl` (`-` for stdout; default `did.jsonl`) |
+
+Each `-o` file is replaced whole: a reader sees the old file or the new one,
+never part of either. When the file is a symbolic link, the file it points to
+is replaced and the link stays; an existing file keeps its permissions. The
+same holds for the files `trust publish -o DIR` writes: `index.json` and
+`atoms.ndjson` (in `DIR/.well-known/trust/` with `--well-known`), and with
+`--well-known` an empty `DIR/.nojekyll`, made only when missing (an existing
+one is left as it is). On Unix, a link
+another user owns in a sticky world-writable directory such as `/tmp` is
+refused, with an error naming it, as Linux's `fs.protected_symlinks` would
+refuse it (unless that user also owns the directory).
 
 See [identity](identity.md) for how these fit together.
 

@@ -25,10 +25,13 @@ mod proof;
 pub mod web;
 pub mod webvh;
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
+pub(crate) use proof::verify_atom_with_keys;
 pub use proof::{proof_created, sign_as, sign_atom_as, signed_at, verify_atom_with, verify_with};
 
 use crate::{Did, Error, PublicKey, Result};
@@ -262,36 +265,89 @@ impl DidDocument {
     /// Returns [`Error::Verification`] if `id` is not an assertion method of
     /// this document, or [`Error::InvalidKey`] if its key is unusable.
     pub fn assertion_key(&self, id: &str) -> Result<PublicKey> {
-        let id = self.absolute(id);
-        if split_did_url(&id).0 != self.id {
-            return Err(Error::Verification(format!("`{id}` is not a key of `{}`", self.id)));
-        }
-        for relationship in &self.assertion_method {
-            match relationship {
-                Relationship::Reference(r) if self.absolute(r) == id => {
-                    return self
-                        .verification_method(&id)
-                        .ok_or_else(|| {
-                            Error::InvalidDid(format!("`{id}` is listed but not defined in the DID document"))
-                        })?
-                        .public_key();
-                }
-                Relationship::Embedded(method) if self.absolute(&method.id) == id => return method.public_key(),
-                _ => {}
-            }
-        }
-        Err(Error::Verification(format!("`{id}` is not an assertionMethod of `{}`", self.id)))
+        self.assertion_keys().get(id)
     }
 
     /// The (absolute) ID of the assertion method that holds `key`, if any:
     /// the `verificationMethod` to put in a proof signed with that key.
     #[must_use]
     pub fn assertion_method_for(&self, key: &PublicKey) -> Option<String> {
+        let keys = self.assertion_keys();
         let ids = self.assertion_method.iter().map(|r| match r {
             Relationship::Reference(r) => self.absolute(r),
             Relationship::Embedded(m) => self.absolute(&m.id),
         });
-        ids.into_iter().find(|id| self.assertion_key(id).is_ok_and(|k| k == *key))
+        ids.into_iter().find(|id| keys.get(id).is_ok_and(|k| k == *key))
+    }
+
+    /// This document's assertion methods, indexed by absolute ID, so that
+    /// checking many signatures against it costs one lookup each rather
+    /// than a scan of `assertionMethod` and `verificationMethod` (#352).
+    pub(crate) fn assertion_keys(&self) -> AssertionKeys<'_> {
+        AssertionKeys::new(self)
+    }
+}
+
+/// The assertion methods of one [`DidDocument`], indexed by absolute ID:
+/// what [`DidDocument::assertion_key`] answers from, built once per
+/// document (or once per verification, for many signatures) instead of once
+/// per signature (#352).
+///
+/// It borrows the document, so the document cannot change while the index
+/// exists and the two never disagree.
+#[derive(Debug)]
+pub(crate) struct AssertionKeys<'a> {
+    document: &'a DidDocument,
+    /// Each absolute ID in `assertionMethod`, and the first entry with it
+    /// (the one a scan in document order would find).
+    listed: BTreeMap<String, &'a Relationship>,
+    /// Each absolute ID in `verificationMethod`, and the first method with it.
+    defined: BTreeMap<String, &'a VerificationMethod>,
+}
+
+impl<'a> AssertionKeys<'a> {
+    fn new(document: &'a DidDocument) -> Self {
+        let mut listed = BTreeMap::new();
+        for relationship in &document.assertion_method {
+            let id = match relationship {
+                Relationship::Reference(r) => document.absolute(r),
+                Relationship::Embedded(method) => document.absolute(&method.id),
+            };
+            listed.entry(id).or_insert(relationship);
+        }
+        let mut defined = BTreeMap::new();
+        for method in &document.verification_method {
+            defined.entry(document.absolute(&method.id)).or_insert(method);
+        }
+        Self { document, listed, defined }
+    }
+
+    /// The document indexed.
+    pub(crate) fn document(&self) -> &'a DidDocument {
+        self.document
+    }
+
+    /// As [`DidDocument::assertion_key`]: the key that verification method
+    /// `id` may sign credentials with.
+    ///
+    /// # Errors
+    ///
+    /// As [`DidDocument::assertion_key`].
+    pub(crate) fn get(&self, id: &str) -> Result<PublicKey> {
+        let doc = self.document;
+        let id = doc.absolute(id);
+        if split_did_url(&id).0 != doc.id {
+            return Err(Error::Verification(format!("`{id}` is not a key of `{}`", doc.id)));
+        }
+        match self.listed.get(&id) {
+            Some(Relationship::Reference(_)) => self
+                .defined
+                .get(&id)
+                .ok_or_else(|| Error::InvalidDid(format!("`{id}` is listed but not defined in the DID document")))?
+                .public_key(),
+            Some(Relationship::Embedded(method)) => method.public_key(),
+            None => Err(Error::Verification(format!("`{id}` is not an assertionMethod of `{}`", doc.id))),
+        }
     }
 }
 
@@ -328,9 +384,17 @@ impl Resolved {
     ///
     /// Fails for a `did:webvh` that did not exist, or was deactivated, at
     /// that time.
-    pub fn document_at(&self, at: Option<Timestamp>) -> Result<DidDocument> {
+    ///
+    /// The document is borrowed, never copied or parsed again (#343). Each
+    /// signature checked against it still looks its key up in the
+    /// document: one call to [`DidDocument::assertion_key`] (or
+    /// [`verify_atom_with`]) costs time in proportion to the document's key
+    /// lists. Feed verification checks a whole feed's atoms against one
+    /// index of each document, so there each atom costs one lookup however
+    /// many keys the document lists (#352).
+    pub fn document_at(&self, at: Option<Timestamp>) -> Result<&DidDocument> {
         match self {
-            Self::Document(doc) => Ok((**doc).clone()),
+            Self::Document(doc) => Ok(doc),
             Self::Log(log) => log.document_at(at),
         }
     }
@@ -344,7 +408,7 @@ impl Resolved {
     /// # Errors
     ///
     /// As [`Resolved::document_at`].
-    pub fn document_for(&self, secured: &Json) -> Result<DidDocument> {
+    pub fn document_for(&self, secured: &Json) -> Result<&DidDocument> {
         self.document_at(signed_at(secured))
     }
 }
@@ -429,5 +493,119 @@ mod tests {
             assert!(!err.chars().any(char::is_control), "{err:?}");
         }
         assert!(DidDocument::from_json(&json!({ "id": "did:web:example.com\u{1b}[2K" })).is_err());
+    }
+
+    /// `assertion_key` as it was before the index (#352): a scan of
+    /// `assertionMethod`, then of `verificationMethod`, in document order.
+    fn scanned_assertion_key(doc: &DidDocument, id: &str) -> Result<PublicKey> {
+        let id = doc.absolute(id);
+        if split_did_url(&id).0 != doc.id {
+            return Err(Error::Verification(format!("`{id}` is not a key of `{}`", doc.id)));
+        }
+        for relationship in &doc.assertion_method {
+            match relationship {
+                Relationship::Reference(r) if doc.absolute(r) == id => {
+                    return doc
+                        .verification_method(&id)
+                        .ok_or_else(|| {
+                            Error::InvalidDid(format!("`{id}` is listed but not defined in the DID document"))
+                        })?
+                        .public_key();
+                }
+                Relationship::Embedded(method) if doc.absolute(&method.id) == id => return method.public_key(),
+                _ => {}
+            }
+        }
+        Err(Error::Verification(format!("`{id}` is not an assertionMethod of `{}`", doc.id)))
+    }
+
+    /// The index answers exactly as the scan did, error kind and message
+    /// included, wherever IDs repeat, are relative or absolute, are listed
+    /// but not defined, or are embedded and referenced under one ID (#352).
+    #[test]
+    fn indexed_assertion_keys_answer_as_the_scan_did() {
+        let mb = |seed: u8| Keypair::from_seed(&[seed; 32]).public().to_multibase();
+        let doc = DidDocument::from_json(&json!({
+            "id": "did:web:example.com",
+            "verificationMethod": [
+                { "id": "#ref", "type": "Multikey", "publicKeyMultibase": mb(1) },
+                { "id": "did:web:example.com#ref", "type": "Multikey", "publicKeyMultibase": mb(2) },
+                { "id": "#both", "type": "Multikey", "publicKeyMultibase": mb(3) },
+                { "id": "#jwk", "type": "JsonWebKey" },
+                { "id": "#nokey", "type": "Multikey" },
+                { "id": "#auth", "type": "Multikey", "publicKeyMultibase": mb(4) },
+                { "id": "did:web:other.example#ref", "type": "Multikey", "publicKeyMultibase": mb(5) }
+            ],
+            "authentication": ["#auth"],
+            "assertionMethod": [
+                "did:web:example.com#ref",
+                "#ref",
+                { "id": "#emb", "type": "Multikey", "publicKeyMultibase": mb(6) },
+                { "id": "did:web:example.com#emb", "type": "Multikey", "publicKeyMultibase": mb(7) },
+                "#both",
+                { "id": "#both", "type": "Multikey", "publicKeyMultibase": mb(8) },
+                { "id": "#emb-first", "type": "Multikey", "publicKeyMultibase": mb(9) },
+                "#emb-first",
+                "#missing",
+                "#jwk",
+                "#nokey",
+                { "id": "#bad-embedded", "type": "Multikey", "publicKeyMultibase": "zNotAKey" },
+                "did:web:other.example#ref"
+            ]
+        }))
+        .unwrap();
+        let ids = [
+            "#ref",
+            "did:web:example.com#ref",
+            "#emb",
+            "did:web:example.com#emb",
+            "#both",
+            "#emb-first",
+            "#missing",
+            "#jwk",
+            "#nokey",
+            "#bad-embedded",
+            "#auth",
+            "#absent",
+            "did:web:other.example#ref",
+            "did:web:example.com",
+            "did:web:example.com/path#ref",
+            "did:web:example.comx#ref",
+            "ref",
+            "",
+            "#",
+        ];
+        let keys = doc.assertion_keys();
+        for id in ids {
+            let (indexed, scanned) = (keys.get(id), scanned_assertion_key(&doc, id));
+            match (&indexed, &scanned) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "{id}"),
+                (Err(a), Err(b)) => {
+                    assert_eq!(std::mem::discriminant(a), std::mem::discriminant(b), "{id}: {a} / {b}");
+                    assert_eq!(a.to_string(), b.to_string(), "{id}");
+                }
+                _ => panic!("{id}: indexed {indexed:?}, scanned {scanned:?}"),
+            }
+            assert_eq!(doc.assertion_key(id).ok(), scanned.ok(), "{id}");
+        }
+        // First entry wins, as in the scan: the reference to `#both` (key 3),
+        // the first `#emb` (key 6), the embedded `#emb-first` (key 9).
+        assert_eq!(keys.get("#both").unwrap().to_multibase(), mb(3));
+        assert_eq!(keys.get("#emb").unwrap().to_multibase(), mb(6));
+        assert_eq!(keys.get("#emb-first").unwrap().to_multibase(), mb(9));
+        assert_eq!(keys.get("#ref").unwrap().to_multibase(), mb(1));
+        assert!(matches!(keys.get("#missing"), Err(Error::InvalidDid(_))));
+        assert!(matches!(keys.get("#absent"), Err(Error::Verification(_))));
+        assert!(matches!(keys.get("did:web:other.example#ref"), Err(Error::Verification(_))));
+        assert!(matches!(keys.get("#jwk"), Err(Error::InvalidKey(_))));
+        assert_eq!(
+            doc.assertion_method_for(&Keypair::from_seed(&[1; 32]).public()).as_deref(),
+            Some("did:web:example.com#ref")
+        );
+        assert_eq!(doc.assertion_method_for(&Keypair::from_seed(&[2; 32]).public()), None, "shadowed by #ref");
+        assert_eq!(
+            doc.assertion_method_for(&Keypair::from_seed(&[9; 32]).public()).as_deref(),
+            Some("did:web:example.com#emb-first")
+        );
     }
 }

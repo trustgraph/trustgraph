@@ -23,6 +23,13 @@ in `docs/agents/`.
   reads them ([`releasing.md`](releasing.md)). The fleet lands PRs as merge
   commits (`pr-merge-land.sh` never squashes), so every commit's subject
   counts.
+- A breaking change to `trustgraph-core`'s public Rust API takes `!` in the
+  PR title and in the subject of the commit that makes it (`feat!: …`),
+  before 1.0 too; a `BREAKING CHANGE:` footer is optional. Breaking means
+  removing or renaming a public item, changing a public signature or type,
+  or adding a field or variant to a public type that is not
+  `#[non_exhaustive]`. Before 1.0, release-plz bumps the minor version for
+  it ([`releasing.md`](releasing.md)).
 
 ## Worktrees
 
@@ -114,6 +121,8 @@ A defect is:
   `docs/` update;
 - a test that cannot fail, or a weakened or deleted test;
 - a breaking change to CLI flags, JSON output or the JS API without `!` in
+  the title;
+- a breaking change to `trustgraph-core`'s public Rust API without `!` in
   the title.
 
 Left to the owner: naming and wording preferences, roadmap priority, and any

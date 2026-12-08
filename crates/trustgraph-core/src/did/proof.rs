@@ -11,7 +11,7 @@
 use jiff::Timestamp;
 use serde_json::Value as Json;
 
-use super::DidDocument;
+use super::{AssertionKeys, DidDocument};
 use crate::credential;
 use crate::{Error, Keypair, Result, TrustAtom};
 
@@ -101,6 +101,14 @@ fn assertion_method(keypair: &Keypair, document: &DidDocument) -> Result<String>
 /// key is not an assertion key, or the signature does not match, and
 /// [`Error::InvalidCredential`] if the credential is malformed.
 pub fn verify_atom_with(secured: &Json, document: &DidDocument) -> Result<TrustAtom> {
+    verify_atom_with_keys(secured, &document.assertion_keys())
+}
+
+/// As [`verify_atom_with`], against a document already indexed: a feed
+/// indexes its owner's document once and checks every line against it
+/// (#352).
+pub(crate) fn verify_atom_with_keys(secured: &Json, keys: &AssertionKeys<'_>) -> Result<TrustAtom> {
+    let document = keys.document();
     if let Some(issuer) = secured.get("issuer").and_then(Json::as_str) {
         if issuer != document.id {
             return Err(Error::Verification(format!(
@@ -109,7 +117,7 @@ pub fn verify_atom_with(secured: &Json, document: &DidDocument) -> Result<TrustA
             )));
         }
     }
-    credential::verify_atom_with_key(secured, &|method| document.assertion_key(method))
+    credential::verify_atom_with_key(secured, &|method| keys.get(method))
 }
 
 /// The `created` time of a credential's proof, if it has a valid one: the

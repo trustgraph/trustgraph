@@ -129,6 +129,41 @@ fn publish_writes_a_verifiable_feed_of_your_own_signed_atoms() {
         .stderr(predicate::str::contains("trust key new"));
 }
 
+/// `publish -o DIR` keeps the user's files, as every `-o` output does
+/// (#332): through a symbolic link, the file it points to is replaced and
+/// the link stays; an existing file keeps its mode.
+#[cfg(unix)]
+#[test]
+fn publish_writes_through_symlinks_and_keeps_the_mode() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let alice = User::new();
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    let (out, real) = (site.path().join("feed"), site.path().join("real"));
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir_all(&real).unwrap();
+    for name in ["atoms.ndjson", "index.json"] {
+        fs::write(real.join(name), "old\n").unwrap();
+        fs::set_permissions(real.join(name), fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(Path::new("../real").join(name), out.join(name)).unwrap();
+    }
+
+    alice.publish(&out, &[]);
+    for name in ["atoms.ndjson", "index.json"] {
+        assert!(fs::symlink_metadata(out.join(name)).unwrap().file_type().is_symlink(), "{name} stays a link");
+        assert_eq!(
+            fs::metadata(real.join(name)).unwrap().permissions().mode() & 0o7777,
+            0o640,
+            "{name} keeps its mode"
+        );
+    }
+    let index: Json = serde_json::from_str(&fs::read_to_string(real.join("index.json")).unwrap()).unwrap();
+    feed::verify(&index, &fs::read_to_string(real.join("atoms.ndjson")).unwrap()).unwrap();
+    let mut names: Vec<_> = fs::read_dir(&real).unwrap().map(|e| e.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["atoms.ndjson", "index.json"], "no temporary file is left");
+}
+
 #[test]
 fn follow_pull_and_unfollow_a_local_feed() {
     let (alice, bob) = (User::new(), User::new());
@@ -686,12 +721,21 @@ fn follows_a_did_webvh_feed_across_key_rotations() {
 /// - `/stall/…`: sends the headers of a 100 000-byte body and 10 bytes of it, then goes quiet;
 /// - `/slow/<file>`: serves `<file>` from `root`, a few bytes at a time, 300 ms apart.
 fn serve_badly(root: PathBuf) -> String {
+    serve_badly_reporting(root).0
+}
+
+/// [`serve_badly`], also sending each request's path on the returned
+/// channel once its headers have arrived, before the server answers (or
+/// hangs): a test can wait on it instead of a fixed sleep (#307).
+fn serve_badly_reporting(root: PathBuf) -> (String, std::sync::mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let (arrived, arrivals) = std::sync::mpsc::channel();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let root = root.clone();
+            let arrived = arrived.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request_line = String::new();
@@ -703,6 +747,8 @@ fn serve_badly(root: PathBuf) -> String {
                         break;
                     }
                 }
+                // No one may be listening (see `serve_badly`).
+                let _ = arrived.send(path.clone());
                 let quiet = std::time::Duration::from_secs(120);
                 if path.starts_with("/hang/") {
                     thread::sleep(quiet);
@@ -726,7 +772,18 @@ fn serve_badly(root: PathBuf) -> String {
             });
         }
     });
-    url
+    (url, arrivals)
+}
+
+/// Waits until the hung request to `arrivals`' server has arrived: by
+/// then the `pull` that sent it has read `following.json` (#307).
+fn wait_for_hang(arrivals: &std::sync::mpsc::Receiver<String>) {
+    loop {
+        let path = arrivals.recv_timeout(std::time::Duration::from_secs(60)).expect("the pull reaches the hung feed");
+        if path.starts_with("/hang/") {
+            return;
+        }
+    }
 }
 
 #[test]
@@ -1031,7 +1088,7 @@ fn a_slow_pull_keeps_an_unfollow_and_a_follow_made_meanwhile() {
     let site = tempfile::tempdir().unwrap();
     alice.publish(site.path(), &[]);
     let good = Server::serve(site.path().to_path_buf());
-    let bad = serve_badly(site.path().to_path_buf());
+    let (bad, arrivals) = serve_badly_reporting(site.path().to_path_buf());
     let (hang, kept, later) = (
         format!("{bad}/hang/index.json"),
         format!("{}/index.json", good.url),
@@ -1053,7 +1110,7 @@ fn a_slow_pull_keeps_an_unfollow_and_a_follow_made_meanwhile() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    thread::sleep(std::time::Duration::from_millis(1500));
+    wait_for_hang(&arrivals);
     bob.run(&["unfollow", &kept]);
     bob.run(&["follow", "--no-pull", &later]);
     let status = pull.wait_with_output().unwrap().status;
@@ -1074,7 +1131,7 @@ fn a_slow_pull_keeps_a_refollow_made_meanwhile() {
     let site = tempfile::tempdir().unwrap();
     alice.publish(site.path(), &[]);
     let good = Server::serve(site.path().to_path_buf());
-    let bad = serve_badly(site.path().to_path_buf());
+    let (bad, arrivals) = serve_badly_reporting(site.path().to_path_buf());
     let (hang, kept) = (format!("{bad}/hang/index.json"), format!("{}/index.json", good.url));
     bob.run(&["follow", "--no-pull", &hang]);
     bob.run(&["follow", &kept]);
@@ -1094,7 +1151,7 @@ fn a_slow_pull_keeps_a_refollow_made_meanwhile() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    thread::sleep(std::time::Duration::from_millis(1500));
+    wait_for_hang(&arrivals);
     bob.run(&["unfollow", &kept]);
     bob.run(&["follow", "--no-pull", &kept]);
     assert_eq!(pull.wait_with_output().unwrap().status.code(), Some(1), "the hung feed fails");
@@ -1103,4 +1160,34 @@ fn a_slow_pull_keeps_a_refollow_made_meanwhile() {
     assert_eq!(following.len(), 2, "{following:?}");
     assert_eq!(following[1]["feed"], kept.as_str());
     assert!(following[1].get("owner").is_none() && following[1].get("pulled").is_none(), "{following:?}");
+}
+
+/// `follow`, `unfollow` and `pull` each take `following.json.lock` to
+/// update the list (#305): while another run holds it, each waits
+/// `TRUST_LOCK_TIMEOUT`, fails naming the lock, leaves the list as it
+/// was, and leaves the other run's lock alone.
+#[test]
+fn follow_unfollow_and_pull_wait_for_the_following_lock() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    alice.publish(one.path(), &[]);
+    alice.publish(two.path(), &[]);
+    let (one, two) = (one.path().to_str().unwrap(), two.path().to_str().unwrap());
+    bob.run(&["follow", "--no-pull", one]);
+    let following = bob.home.path().join("following.json");
+    let lock = bob.home.path().join("following.json.lock");
+    let before = fs::read(&following).unwrap();
+    fs::write(&lock, "1\n").unwrap();
+
+    for args in [&["follow", "--no-pull", two][..], &["unfollow", one], &["pull"]] {
+        bob.cmd().env("TRUST_LOCK_TIMEOUT", "1").args(args).assert().failure().stderr(
+            predicate::str::contains("the store is locked").and(predicate::str::contains("following.json.lock")),
+        );
+        assert_eq!(fs::read(&following).unwrap(), before, "{args:?}: following.json is unchanged");
+        assert!(lock.exists(), "{args:?}: another run's lock is left alone");
+    }
+    fs::remove_file(&lock).unwrap();
+    bob.run(&["unfollow", one]);
+    assert_eq!(bob.run(&["following"]), "");
 }

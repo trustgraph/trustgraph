@@ -15,8 +15,8 @@ a local check mirrors a CI step.
 | shell | `shellcheck install.sh scripts/*.sh scripts/test/*.sh` | `install.sh`, `scripts/` | `lint` |
 | CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
 | CI check names script | `scripts/test/test_check_ci_checks.sh` (fixture tests: exit codes, trailing comments, renamed jobs, job, `name:`, `strategy:` and matrix shapes it does not read, GitHub's ` (v1, v2)` matrix suffix, a required name with a space, unquoted matrix values GitHub's YAML 1.2 core schema reads as numbers, booleans or null (YAML 1.1-only forms such as `yes`, `off`, `1_000` pass as text) or that start with a YAML indicator, column-0 lines in `jobs:`, CRLF) | `scripts/check-ci-checks.sh` | `lint` |
-| action pins | `scripts/check-action-pins.sh` (every `uses:` names a 40-hex commit SHA; local `./` actions excepted) | `.github/workflows/*.yml` and `*.yaml` | `lint` |
-| action pins script | `scripts/test/test_check_action_pins.sh` (fixture tests: exit codes, pinned and unpinned spellings, `uses` shapes it does not read, keys that may be `uses` spelled another way, shell and YAML lines with a quoted or line-leading `:`, block-scalar text skipped (to the first line at or left of its key's column), block-scalar headers it does not read (a `: |` inside quotes or a comment is none), a quoted value left open at its line's end, a backslash in a `uses` value, a CR, NEL, LS or PS inside a line; a key split from its `:` across lines is a syntax error to libyaml-family parsers, GitHub's among them, so not read) | `scripts/check-action-pins.sh` | `lint` |
+| action pins | `scripts/check-action-pins.sh` (parses each workflow as YAML with Ruby's stdlib Psych, `scripts/check-action-pins.rb`; every `uses` value names a 40-hex commit SHA; local `./` actions excepted) | `.github/workflows/*.yml` and `*.yaml` | `lint` |
+| action pins script | `scripts/test/test_check_action_pins.sh` (fixture tests: exit codes, pinned and unpinned spellings, `uses` keys and values in any YAML spelling (flow mappings, quoted and escaped keys, explicit `?` keys, aliases, merge keys), an alias to a re-defined anchor, block-scalar text, quoted values over lines, YAML syntax errors, a `uses` value or key that is not a string, an alias to no anchor, an anchor, alias or tag name libyaml ends where YAML 1.2 reads on, `docker://` and `$/` refs, a CR, NEL, LS or PS inside a line, a NUL byte, a UTF-16 or UTF-32 byte-order mark, bytes that are not UTF-8, a UTF-8 byte-order mark after the file's start, more than one document, nesting too deep, no `ruby`, no Psych) | `scripts/check-action-pins.sh`, `scripts/check-action-pins.rb` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |
@@ -31,6 +31,9 @@ a local check mirrors a CI step.
 | wasm package files | `node tests/js/pack-wasm.mjs` (after the WebAssembly build): `npm pack --dry-run` the built package and check it ships every file its `types` and `exports` name, and every type file those import or re-export by relative path (`trustgraph-wasm.d.ts` re-exports `./trustgraph.js`, so `trustgraph.d.ts`) | `bindings/trustgraph-wasm.d.ts`, `crates/trustgraph-wasm/package.json`, `scripts/build-wasm-package.sh`, `tests/js/pack-wasm.mjs` | `npm` (`Package @trustgraph/trustgraph-wasm`) |
 | provenance scripts | `sh docs/factory/provenance/scripts/test/test_provenance.sh` (set `TRUST_BIN`) | `docs/factory/provenance/` | — |
 | pr-* skills | `uv run --no-project --with pytest python -m pytest .agents/skills/pr-*/tests` | `.agents/skills/` | — |
+
+The action pins rows need `ruby` 2.6 or newer on `PATH`, with its stdlib Psych (libyaml):
+macOS's `/usr/bin/ruby` and GitHub's Ubuntu runners have it, so CI's `lint` job needs no setup step.
 
 The JS suites need Node 22.20+, 24.12+ or 25+ (root `package.json` `engines`; `docs/DEVELOPMENT.md`, "Node versions":
 mise runs the newest installed 22.x from `.tool-versions`, CI runs the latest LTS from
@@ -72,8 +75,8 @@ warning fails the `lint` check; pass the same flags locally:
    `scripts/check-ci-checks.sh`. `scripts/check-ci-checks.sh` changed: also
    `scripts/test/test_check_ci_checks.sh`.
 7. `.github/workflows/` changed: `scripts/check-action-pins.sh`.
-   `scripts/check-action-pins.sh` changed: also
-   `scripts/test/test_check_action_pins.sh`.
+   `scripts/check-action-pins.sh` or `scripts/check-action-pins.rb` changed:
+   also `scripts/test/test_check_action_pins.sh`.
 8. Docs only: nothing.
 
 ## Full suite and merge gates

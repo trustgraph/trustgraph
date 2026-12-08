@@ -25,6 +25,12 @@
 //! kept beside it ([`Store::other_credentials`]). A `replaces` withdraws only
 //! the credential it names (protocol §6), so the atom stays current until
 //! every one of its credentials is replaced (#296).
+//!
+//! A credential is its issuer's signature ([`record::signature`]), not its
+//! bytes: a copy with other members added to its proof set has another
+//! credential ID but the same signature, so it is not stored (`added:
+//! false`), and a line holding one (from before #341) is skipped when the
+//! store is read. The first credential with a signature is the one kept.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -35,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::Value as Json;
-use trustgraph_core::{ContentId, Query, Record};
+use trustgraph_core::{ContentId, Query, Record, record};
 
 /// An append-only NDJSON file of [`Record`]s.
 ///
@@ -76,6 +82,12 @@ const LOCK_TIMEOUT_ENV: &str = "TRUST_LOCK_TIMEOUT";
 /// How often [`Store::add`] retries a held lock.
 const LOCK_RETRY: Duration = Duration::from_millis(5);
 
+/// How long an access-denied error with no lock file there is retried
+/// (Windows only, see [`is_contention`]) before it counts as a real error.
+/// A lock being released clears in far less; a read-only store directory
+/// never does, so it fails in this long rather than the lock timeout (#334).
+const DENIED_GRACE: Duration = Duration::from_millis(250);
+
 /// An exclusive lock on a store (or on another file, see [`lock`]), held as
 /// a lock file created with `create_new` (atomic on every platform).
 /// Dropping it removes the file.
@@ -97,13 +109,32 @@ impl StoreLock {
         mut create: impl FnMut(&Path) -> std::io::Result<File>,
     ) -> Result<Self> {
         let start = Instant::now();
+        // When a run of access-denied errors with no lock file began (#334).
+        let mut denied_since: Option<Instant> = None;
         loop {
-            match create(&path) {
+            let result = create(&path);
+            let unexplained_denial = matches!(&result, Err(e) if is_contention(e)
+                && e.kind() == std::io::ErrorKind::PermissionDenied
+                && !path.exists());
+            if !unexplained_denial {
+                denied_since = None;
+            }
+            match result {
                 Ok(mut file) => {
                     // Who holds it, for a person looking at a stale lock.
                     // The lock is the file's existence, so a failed write is harmless.
                     let _ = writeln!(file, "{}", std::process::id());
                     return Ok(Self { path });
+                }
+                // Access denied with no lock file there: a lock being
+                // released, or a store directory this process cannot write
+                // to. Only the second lasts, so retry for a moment only.
+                Err(e) if unexplained_denial => {
+                    let since = *denied_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= DENIED_GRACE || start.elapsed() >= timeout {
+                        return Err(e).with_context(|| format!("creating lock file {}", path.display()));
+                    }
+                    thread::sleep(LOCK_RETRY);
                 }
                 Err(e) if is_contention(&e) && start.elapsed() < timeout => thread::sleep(LOCK_RETRY),
                 // Out of time. A lock file still there means another process
@@ -123,10 +154,11 @@ impl StoreLock {
 /// On Windows, creating a file that another process is deleting fails with
 /// `ERROR_ACCESS_DENIED` (os error 5, `PermissionDenied`), not
 /// `AlreadyExists`: that is what a lock being released looks like there.
-/// The trade-off: a real access-denied there (a read-only store directory,
-/// say) is retried too, so it fails only once the lock timeout runs out,
-/// not at once. With no lock file left by then, the error is the real one
-/// (`creating lock file …`), not `the store is locked`.
+/// A real access-denied there (a store directory this process cannot write
+/// to, say) looks the same, but leaves no lock file: with none there, it is
+/// retried only for [`DENIED_GRACE`], then fails as the real error
+/// (`creating lock file …`), not `the store is locked` (#334). With a lock
+/// file there, it waits out the lock timeout, as `AlreadyExists` does.
 /// Other platforms retry `AlreadyExists` only.
 fn is_contention(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied)
@@ -251,12 +283,16 @@ impl Store {
 
     /// True if `record` is new to the store: its ID is not stored, or only
     /// an unsigned record holds it and `record` is signed, or `record` is a
-    /// signed credential not yet stored for its atom.
+    /// signed credential whose signature is not yet stored for its atom
+    /// (a copy with another proof set adds nothing, #341).
     fn is_new(&self, record: &Record) -> bool {
         let Some(&i) = self.ids.get(&record.id) else { return true };
         let held = &self.records[i];
         adds_to(record, held)
-            && self.other_credentials(&record.id).iter().all(|c| Some(c) != record.credential.as_ref())
+            && record
+                .credential
+                .as_ref()
+                .is_some_and(|own| self.other_credentials(&record.id).iter().all(|c| !same_signature(c, own)))
     }
 
     /// Keeps `record` in memory if it is new ([`Store::is_new`]); a signed
@@ -402,13 +438,27 @@ fn write_batch(file: &mut File, bytes: &[u8], fail_after: Option<usize>) -> std:
 
 /// The one rule between two records with the same ID: a signed record adds
 /// to an unsigned one held for that ID (it outranks it) or to a signed one
-/// with a different credential (#296); nothing else adds.
+/// with a different signature (#296, #341); nothing else adds.
 fn adds_to(record: &Record, held: &Record) -> bool {
-    record.credential.as_ref().is_some_and(|credential| held.credential.as_ref() != Some(credential))
+    record
+        .credential
+        .as_ref()
+        .is_some_and(|credential| held.credential.as_ref().is_none_or(|held| !same_signature(held, credential)))
+}
+
+/// True if two signed credentials of one atom are one signature: they carry
+/// the same issuer `eddsa-jcs-2022` proof ([`record::signature`]), however
+/// their proof sets are written. A stored credential with no such proof
+/// (only a hand edit makes one) is the same only as itself.
+fn same_signature(a: &Json, b: &Json) -> bool {
+    match (record::signature(a), record::signature(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// The lock file for the store at `path`: the same name plus `.lock`.
-fn lock_path(path: &Path) -> PathBuf {
+pub(crate) fn lock_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
     PathBuf::from(name)
@@ -598,6 +648,69 @@ mod tests {
         let err = format!("{:#}", err.err().unwrap());
         assert_eq!(tries, 1, "not retried");
         assert!(err.contains("creating lock file") && !err.contains("the store is locked"), "{err}");
+    }
+
+    /// A permission error creating the lock, with no lock file there (a
+    /// read-only store or cache directory), fails in well under the lock
+    /// timeout on every platform: on Windows after a short grace for a lock
+    /// being released, elsewhere at once (#334).
+    #[test]
+    fn permission_denied_with_no_lock_file_fails_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lock_path(&dir.path().join("atoms.ndjson"));
+        let start = Instant::now();
+        let err = StoreLock::acquire_with(path, Duration::from_secs(30), |_| {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        let err = format!("{:#}", err.err().unwrap());
+        assert!(start.elapsed() < Duration::from_secs(5), "failed after {:?}, not at once", start.elapsed());
+        assert!(err.contains("creating lock file") && !err.contains("the store is locked"), "{err}");
+    }
+
+    /// A lock released after a run of access-denied errors with no lock
+    /// file (a delete in progress, on Windows) is still taken, and an
+    /// `AlreadyExists` in between starts the grace again.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_released_after_access_denied_is_taken_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lock_path(&dir.path().join("atoms.ndjson"));
+        let mut tries = 0;
+        let lock = StoreLock::acquire_with(path, Duration::from_secs(30), |p| {
+            tries += 1;
+            match tries {
+                1..=3 => Err(std::io::Error::from_raw_os_error(5)),
+                4 => {
+                    thread::sleep(DENIED_GRACE);
+                    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+                }
+                5..=7 => Err(std::io::Error::from_raw_os_error(5)),
+                _ => OpenOptions::new().write(true).create_new(true).open(p),
+            }
+        });
+        assert!(lock.is_ok() && tries == 8, "retried until the lock was free: {tries} tries");
+    }
+
+    /// A real read-only directory: taking a lock in it fails at once, not
+    /// after the timeout (#334). Windows ignores a directory's read-only
+    /// attribute, so this runs on Unix; the test above covers Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_in_a_read_only_directory_fails_at_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        if File::create(dir.path().join("probe")).is_ok() {
+            // Running as root: a read-only directory does not stop it.
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let start = Instant::now();
+        let err = StoreLock::acquire(lock_path(&dir.path().join("did.json")), Duration::from_secs(30));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let err = format!("{:#}", err.err().unwrap());
+        assert!(start.elapsed() < Duration::from_secs(5), "failed after {:?}", start.elapsed());
+        assert!(err.contains("creating lock file"), "{err}");
     }
 
     #[test]

@@ -393,7 +393,8 @@ impl LensRequest {
 /// Builds a graph from `items` (atoms and/or signed credentials).
 /// Credentials are verified; with `signed_only`, plain atoms are skipped.
 /// Credentials that their issuer has replaced (see [`Supersession`]) are
-/// left out.
+/// left out, with every copy that carries the same signature
+/// ([`record::signature`](crate::record::signature)).
 ///
 /// For speed in hot paths (such as reactive queries), verify credentials
 /// once when they are written, store the atoms, and pass plain atoms here.
@@ -414,13 +415,16 @@ fn graph(items: Vec<Json>, signed_only: bool) -> Result<TrustGraph> {
         }
     }
     let supersession = Supersession::new(atoms.iter().filter(|(_, signed)| signed.is_some()).map(|(atom, _)| atom));
+    // Each credential is its own item: the atom stays while any is live. A
+    // copy of a replaced credential (its signature, another proof set) is
+    // withdrawn with it (#341), so all are judged together.
+    let signed: Vec<(&TrustAtom, &Json)> =
+        atoms.iter().filter_map(|(atom, signed)| signed.as_ref().map(|s| (atom, s))).collect();
+    let mut live = supersession.live(&signed)?.into_iter();
     let mut graph = TrustGraph::new();
     for (atom, signed) in &atoms {
-        // Each credential is its own item: the atom stays while any is live.
-        if let Some(signed) = signed {
-            if !supersession.keeps(atom, [signed], |_| true)? {
-                continue;
-            }
+        if signed.is_some() && !live.next().unwrap_or(true) {
+            continue;
         }
         graph.insert(atom);
     }
@@ -537,7 +541,7 @@ pub fn verify_with(credential: &Json, resolved: &Json) -> Verification {
 /// The issuer's document from `resolved` (a DID document, or
 /// `{didLog, didWitness?}`), for a `did:webvh` the version in force at `at`.
 fn resolved_document(resolved: &Json, issuer: &str, at: Option<jiff::Timestamp>) -> Result<DidDocument> {
-    resolved_did(resolved, issuer)?.document_at(at)
+    resolved_did(resolved, issuer)?.document_at(at).cloned()
 }
 
 /// `did`, as the caller resolved it: its DID document, or
@@ -918,6 +922,53 @@ mod tests {
         assert_eq!(targets(vec![fixed, typo]), ["https://sushi.example"], "order does not matter");
     }
 
+    /// #341: a copy of a replaced credential with a junk member added to its
+    /// proof set still verifies, under another credential ID. It carries the
+    /// same signature, so it is withdrawn with the credential it copies,
+    /// whether or not the caller also sends that credential.
+    #[test]
+    fn a_proof_set_copy_of_a_replaced_credential_stays_withdrawn() {
+        let typo = signed("https://sushi.exmaple", "0.9");
+        let mut fixed_atom = parse_atom(signed("https://sushi.example", "0.9")).unwrap();
+        fixed_atom.replaces = Some(credential_id(&typo).unwrap().parse().unwrap());
+        fixed_atom.timestamp = None;
+        let fixed = sign_atom(
+            serde_json::to_value(&fixed_atom).unwrap(),
+            &alice().secret_key_multibase,
+            "2024-02-01T00:00:00Z",
+        )
+        .unwrap();
+        let copy = |proof: Json| {
+            let mut copy = typo.clone();
+            copy["proof"] = proof;
+            assert!(verify(&copy).valid, "the copy verifies");
+            assert_ne!(credential_id(&copy).unwrap(), credential_id(&typo).unwrap(), "under another ID");
+            copy
+        };
+        let junk = json!({ "type": "Junk" });
+        let copies = [
+            copy(json!([typo["proof"], junk])),
+            copy(json!([junk, typo["proof"]])),
+            copy(json!([typo["proof"]])),
+            copy(json!([typo["proof"], { "type": "DataIntegrityProof", "cryptosuite": "other" }])),
+        ];
+        let targets = |items: Vec<Json>, signed_only: bool| -> Vec<String> {
+            let request = LensRequest { signed_only, ..LensRequest::default() };
+            lens(items, &alice().did, &request).unwrap().into_iter().map(|e| e.target).collect()
+        };
+        for copy in copies {
+            for signed_only in [false, true] {
+                for items in [
+                    vec![typo.clone(), fixed.clone(), copy.clone()],
+                    vec![copy.clone(), fixed.clone(), typo.clone()],
+                    vec![copy.clone(), fixed.clone()],
+                ] {
+                    assert_eq!(targets(items, signed_only), ["https://sushi.example"], "{copy}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn lens_over_mixed_items() {
         let bob = keypair_from_seed(&[2; 32]).unwrap();
@@ -1112,12 +1163,12 @@ mod tests {
         let k2 = Keypair::from_seed(&[2; 32]);
         let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
         let (did, log) = webvh::create_identity("example.com", &k1, &[], false, t("2026-01-01T00:00:00Z")).unwrap();
-        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap().clone();
         let atom = TrustAtom::new(did.clone(), "https://sushi.example").with_value("0.5".parse().unwrap());
         let old = dids::sign_atom_as(&atom, &k1, &first, t("2026-01-02T00:00:00Z")).unwrap();
 
         let log = webvh::rotate_identity(&did, &log, &k1, &k2, None, t("2026-02-01T00:00:00Z")).unwrap();
-        let second = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let second = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap().clone();
         let new = dids::sign_atom_as(&atom, &k2, &second, t("2026-02-02T00:00:00Z")).unwrap();
         let resolved = json!({ "didLog": log });
         assert!(verify_with(&old, &resolved).valid, "signed before the rotation");
@@ -1339,7 +1390,7 @@ mod tests {
         let k2 = Keypair::from_seed(&[2; 32]);
         let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
         let (did, log) = webvh::create_identity("example.com", &k1, &[], false, t("2026-01-01T00:00:00Z")).unwrap();
-        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap().clone();
         let atom = TrustAtom::new(did.clone(), "https://sushi.example").with_value("0.5".parse().unwrap());
         let old = dids::sign_atom_as(&atom, &k1, &first, t("2026-01-02T00:00:00Z")).unwrap();
         let log = webvh::rotate_identity(&did, &log, &k1, &k2, None, t("2026-02-01T00:00:00Z")).unwrap();

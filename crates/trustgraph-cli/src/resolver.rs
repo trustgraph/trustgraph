@@ -46,7 +46,7 @@ pub const ORIGIN_OVERRIDE_ENV: &str = "TRUST_DID_TEST_ORIGIN";
 /// the DID again, with the valid cached value (if any) it must not roll back.
 enum Cache<T> {
     Use(T),
-    Refetch(Option<T>),
+    Refetch(Option<(Cached, T)>),
 }
 
 /// What the cache keeps for a DID: the raw bytes, as fetched.
@@ -225,7 +225,7 @@ impl Resolver {
         let witness = witness.map(|w| crate::io::strip_bom(&w).to_owned());
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness };
         let log = verify(&entry).with_context(|| format!("resolving {did} from {url}"))?;
-        Ok(self.store_webvh(&entry, log, prior, &format!("{url} served")))
+        self.store_webvh(&entry, log, prior, &format!("{url} served"))
     }
 
     /// Verifies a `did:webvh` log given by the user (for example, from a
@@ -237,23 +237,59 @@ impl Resolver {
     pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<Rc<Resolved>> {
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness };
         let verified = verify_webvh(&entry)?;
-        let prior = self.read_cache(did).and_then(|c| verify_webvh(&c).ok());
-        let verified = self.store_webvh(&entry, verified, prior, "the given log is");
+        let verified = self.store_webvh(&entry, verified, None, "the given log is")?;
         let resolved = Rc::new(Resolved::Log(verified));
         self.resolved.borrow_mut().insert(did.to_owned(), Ok(Rc::clone(&resolved)));
         Ok(resolved)
     }
 
     /// Caches a verified `did:webvh` log, `log` (verified from `entry`), and
-    /// returns the log to use. `prior` is the log the cache held for the DID,
-    /// as the caller read and verified it (once). If there is one, `log`
-    /// replaces it only if it extends it: it holds every
+    /// returns the log to use. If the cache holds a valid log for the DID,
+    /// `log` replaces it only if it extends it: it holds every
     /// cached version, with the same version ids (and so the same entry
     /// hashes), in the same places. Otherwise the host (or the user) gave a
     /// shorter or rewritten history, which could bring back a rotated-out
     /// key: the cached log is kept and returned, and a warning names `source`.
-    fn store_webvh(&self, entry: &Cached, log: DidLog, prior: Option<DidLog>, source: &str) -> DidLog {
+    ///
+    /// The read, the check and the write happen under the DID's cache lock
+    /// (`<entry>.json.lock`, see [`crate::store::lock`]), so a log another
+    /// run cached meanwhile is never replaced by one that does not extend it
+    /// (#320). `prior` is the entry the caller read before its fetch, and
+    /// its verified log: if the cache still holds those bytes, that log is
+    /// used rather than verifying it again (#274).
+    ///
+    /// # Errors
+    ///
+    /// When the lock is still held after `TRUST_LOCK_TIMEOUT`, or that
+    /// variable is not a whole number of seconds. A lock that cannot be
+    /// made (a read-only cache) only skips caching, with a warning.
+    fn store_webvh(
+        &self,
+        entry: &Cached,
+        log: DidLog,
+        prior: Option<(Cached, DidLog)>,
+        source: &str,
+    ) -> Result<DidLog> {
         let did = &entry.did;
+        let path = self.cache_path(did);
+        let locked = fs::create_dir_all(&self.cache_dir)
+            .with_context(|| format!("creating {}", self.cache_dir.display()))
+            .and_then(|()| crate::store::lock(&path));
+        let lock = match locked {
+            Ok(lock) => Some(lock),
+            // Caching is best effort (see `store`): a cache that cannot be
+            // written cannot be rolled back either. The check still runs.
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some() => {
+                eprintln!("warning: could not cache {did}: {e:#}");
+                None
+            }
+            Err(e) => return Err(e),
+        };
+        let prior = match (self.read_cache(did), prior) {
+            (None, _) => None,
+            (Some(now), Some((seen, log))) if now.body == seen.body && now.witness == seen.witness => Some(log),
+            (Some(now), _) => verify_webvh(&now).ok(),
+        };
         if let Some(prior) = prior.filter(|prior| !extends(&log, prior)) {
             eprintln!(
                 "warning: {did}: {source} a log that does not extend the cached one (it is shorter, or its history \
@@ -262,10 +298,15 @@ impl Resolver {
                 log.latest().version_id,
                 prior.latest().version_id,
             );
-            return prior;
+            return Ok(prior);
         }
-        self.store(entry);
-        log
+        if lock.is_some() {
+            // Tests check the lock is still held at the write (#320).
+            #[cfg(test)]
+            tests::LOCKED_AT_WRITE.with(|seen| seen.borrow_mut().push(crate::store::lock_path(&path).exists()));
+            self.store(entry);
+        }
+        Ok(log)
     }
 
     /// The cache entry for `did`, if there is one that parses. Not verified.
@@ -294,7 +335,7 @@ impl Resolver {
             None if self.offline => bail!(
                 "offline: {did} is not in the cache (resolve it once online, or use `trust did resolve {did} --log FILE`)"
             ),
-            entry => Ok(Cache::Refetch(entry.map(|(_, value)| value))),
+            entry => Ok(Cache::Refetch(entry)),
         }
     }
 
@@ -397,7 +438,7 @@ impl Resolver {
 
     fn verify_resolved(&self, credential: &Json, issuer: &str) -> Result<(ContentId, TrustAtom)> {
         let atom = self.with_resolved(issuer, |resolved| {
-            Ok(did::verify_atom_with(credential, &resolved.document_for(credential)?)?)
+            Ok(did::verify_atom_with(credential, resolved.document_for(credential)?)?)
         })?;
         Ok((atom.id()?, atom))
     }
@@ -412,9 +453,7 @@ impl Resolver {
             _ => return api::verify_vc_jwt(jwt),
         };
         let checked = self
-            .with_resolved(&issuer, |resolved| {
-                Ok(jose::verify_with(jwt, &resolved.document_at(jose::signed_at(jwt))?)?)
-            })
+            .with_resolved(&issuer, |resolved| Ok(jose::verify_with(jwt, resolved.document_at(jose::signed_at(jwt))?)?))
             .and_then(|verified| Ok((verified.atom.id()?, verified.atom)));
         match checked {
             Ok((id, atom)) => Verification {
@@ -480,6 +519,10 @@ mod tests {
         /// How many times this thread verified a `did:webvh` log in
         /// [`Resolver::resolve_webvh`].
         pub(super) static VERIFIED_LOGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// For each `did:webvh` log this thread cached in
+        /// [`Resolver::store_webvh`], whether the DID's lock file existed
+        /// at the write.
+        pub(super) static LOCKED_AT_WRITE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// A fork of the cached log, the same length but with a different last
@@ -510,6 +553,106 @@ mod tests {
         let Resolved::Log(kept) = &*kept else { panic!("a did:webvh resolves to a log") };
         assert_eq!(kept.latest().version_id, cached_log.latest().version_id, "the cached log is used");
         assert_eq!(resolver.read_cache(&did).unwrap().body, cached, "and stays in the cache");
+    }
+
+    /// Two runs caching logs of one `did:webvh` at once never leave the
+    /// cache on a log that does not extend the other's (#320). A run that
+    /// read the cached log (`v1`) and then got a fork of the next version
+    /// waits for the DID's cache lock; another run, holding it, caches its
+    /// own next version (`v2`). The first run then checks the fork against
+    /// `v2`, as the cache holds it now, not against the `v1` it read first,
+    /// and keeps `v2`. (Without the lock it cached the fork before `v2`
+    /// existed, and used it: the 300 ms makes that ordering likely. With
+    /// the lock the test passes in any ordering.)
+    #[test]
+    fn racing_webvh_caches_keep_the_log_cached_meanwhile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[11; 32]), Keypair::from_seed(&[12; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let at = |day: i64| created.checked_add(SignedDuration::from_hours(24 * day)).unwrap();
+        let v2 = webvh::rotate_identity(&did, &v1, &first, &second, None, at(1)).unwrap();
+        let fork = webvh::rotate_identity(&did, &v1, &first, &second, None, at(2)).unwrap();
+        let v2_id = webvh::verify_log(&did, &v2, None, None).unwrap().latest().version_id.clone();
+
+        let resolver = Resolver::new(&home, true).unwrap();
+        resolver.add_webvh_log(&did, v1, None).unwrap();
+        let held = crate::store::lock(&resolver.cache_path(&did)).unwrap();
+        let racer = {
+            let (home, did) = (home.clone(), did.clone());
+            std::thread::spawn(move || {
+                let kept = Resolver::new(&home, true).unwrap().add_webvh_log(&did, fork, None).unwrap();
+                let Resolved::Log(kept) = &*kept else { panic!("a did:webvh resolves to a log") };
+                kept.latest().version_id.clone()
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The run holding the lock caches `v2`, which extends `v1`.
+        let entry = Cached { did: did.clone(), fetched: Timestamp::now(), body: v2.clone(), witness: None };
+        resolver.store(&entry);
+        drop(held);
+
+        assert_eq!(racer.join().unwrap(), v2_id, "the racing run uses the log cached meanwhile");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, v2, "and the cache keeps it");
+    }
+
+    /// The DID's cache lock is still held when [`Resolver::store_webvh`]
+    /// writes the log it checked (#320): a lock taken and dropped before
+    /// the write would let another run cache a log in between that the
+    /// written one does not extend.
+    #[test]
+    fn the_webvh_cache_lock_is_held_at_the_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[13; 32]), Keypair::from_seed(&[14; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let v2 = webvh::rotate_identity(
+            &did,
+            &v1,
+            &first,
+            &second,
+            None,
+            created.checked_add(SignedDuration::from_hours(24)).unwrap(),
+        )
+        .unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+        LOCKED_AT_WRITE.with(|seen| seen.borrow_mut().clear());
+        resolver.add_webvh_log(&did, v1, None).unwrap();
+        resolver.add_webvh_log(&did, v2.clone(), None).unwrap();
+        assert_eq!(LOCKED_AT_WRITE.with(|seen| seen.borrow().clone()), [true, true], "both writes held the lock");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, v2);
+        assert!(!crate::store::lock_path(&resolver.cache_path(&did)).exists(), "and released it after");
+    }
+
+    /// A resolve that read the cached log (`v1`) before its fetch, and then
+    /// fetched a fork of the next version, checks the fork against the log
+    /// the cache holds when it takes the lock (`v2`, cached meanwhile by
+    /// another run), not against the `v1` it read first (#320). The log it
+    /// read is reused only when the cache still holds the same bytes (#274).
+    #[test]
+    fn a_resolve_checks_its_fetch_against_the_log_cached_meanwhile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[15; 32]), Keypair::from_seed(&[16; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let at = |day: i64| created.checked_add(SignedDuration::from_hours(24 * day)).unwrap();
+        let v2 = webvh::rotate_identity(&did, &v1, &first, &second, None, at(1)).unwrap();
+        let fork = webvh::rotate_identity(&did, &v1, &first, &second, None, at(2)).unwrap();
+        let entry =
+            |body: &str| Cached { did: did.clone(), fetched: Timestamp::now(), body: body.to_owned(), witness: None };
+        let (v1_entry, v2_entry, fork_entry) = (entry(&v1), entry(&v2), entry(&fork));
+        let (v1_log, fork_log) = (verify_webvh(&v1_entry).unwrap(), verify_webvh(&fork_entry).unwrap());
+        assert!(extends(&fork_log, &v1_log), "the fork extends the log the resolve read");
+        let v2_id = verify_webvh(&v2_entry).unwrap().latest().version_id.clone();
+
+        let resolver = Resolver::new(&home, false).unwrap();
+        resolver.store(&v2_entry);
+        let kept = resolver.store_webvh(&fork_entry, fork_log, Some((v1_entry, v1_log)), "the host served").unwrap();
+        assert_eq!(kept.latest().version_id, v2_id, "the log cached meanwhile is used");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, v2, "and the cache keeps it");
     }
 
     /// A repeat lookup of a `did:webvh` shares the memo's value: no copy of
