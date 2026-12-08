@@ -1335,3 +1335,225 @@ fn create_force_with_a_kept_key_that_will_not_load_writes_nothing() {
     assert_eq!(env.read("dids/default.json"), identity);
     assert_eq!(dids(), before);
 }
+
+/// #389 (S-2): `did webvh rotate`, `did webvh create`, `did web create` and
+/// `key new|import --force` each take the identity lock
+/// (`dids/NAME.json.lock`) before they read anything. While another run
+/// holds it, each waits, then fails naming it, with every file as it was
+/// and the lock (another run's) left alone. Once it goes, they run.
+#[test]
+fn identity_commands_wait_for_the_identity_lock() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    env.run(&["key", "new", "other"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    let lock = env.file("dids/default.json.lock");
+    std::fs::write(&lock, "1\n").unwrap();
+    let files = ["did.jsonl", "keys/default.json", "dids/default.json", "dids/default.next.key.json"];
+    let before: Vec<_> = files.iter().map(|f| env.read(f)).collect();
+    let secret = env.run(&["key", "export", "other"], "");
+    let doc = env.file("did.json");
+    let doc = doc.to_str().unwrap();
+    let rotate = ["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log];
+    let runs: [(&[&str], &str); 5] = [
+        (&rotate, ""),
+        (&["did", "webvh", "create", "--domain", "example.org", "--force", "-o", log], ""),
+        (&["did", "web", "create", "--domain", "example.org", "--force", "-o", doc], ""),
+        (&["key", "new", "--force"], ""),
+        (&["key", "import", "--force"], &secret),
+    ];
+    for (args, stdin) in runs {
+        env.cmd()
+            .env("TRUST_LOCK_TIMEOUT", "1")
+            .args(args)
+            .write_stdin(stdin)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("is locked").and(predicate::str::contains("default.json.lock")));
+        let after: Vec<_> = files.iter().map(|f| env.read(f)).collect();
+        assert_eq!(after, before, "nothing is written without the lock: {args:?}");
+    }
+    assert!(!std::path::Path::new(doc).exists());
+    assert!(lock.exists(), "another run's lock is left alone");
+
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(env.json(&rotate, "")[0]["version"], 2);
+    assert!(!lock.exists(), "the rotation released its lock");
+}
+
+/// The key a `dids/` or `keys/` key file holds, and its pre-rotation hash.
+fn next_key_hash_of(text: &str) -> String {
+    let file: Json = serde_json::from_str(text).unwrap();
+    let key = trustgraph_core::Keypair::from_secret_multibase(file["secretKeyMultibase"].as_str().unwrap()).unwrap();
+    trustgraph_core::did::webvh::next_key_hash(&key.public())
+}
+
+/// #389 (S-2): two `did webvh rotate`s of one pre-rotated key started at
+/// once never interleave. Both are given the same version time, so the one
+/// that takes the lock second reads the first's log and refuses (its entry
+/// would not be later), writing nothing: exactly one of each pair rotates.
+/// After each pair the log commits to the next key on disk, no pending key
+/// is left, and the active key is an update key, so rotations go on.
+#[test]
+fn racing_rotations_keep_the_committed_next_key() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    for day in 2..10 {
+        let time = format!("2026-02-{day:02}T00:00:00Z");
+        let rotate =
+            || env.cmd().args(["did", "webvh", "rotate", "--version-time", &time, "-o", log]).output().unwrap();
+        let outputs = thread::scope(|s| {
+            let racing = [s.spawn(rotate), s.spawn(rotate)];
+            racing.map(|run| run.join().unwrap())
+        });
+        let rotated = outputs.iter().filter(|o| o.status.success()).count();
+        assert_eq!(rotated, 1, "exactly one rotates (day {day}): {outputs:?}");
+        let refused = outputs.iter().find(|o| !o.status.success()).unwrap();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("versionTime"), "the other reads the first's log: {stderr}");
+
+        let identity: Json = serde_json::from_str(&env.read("dids/default.json")).unwrap();
+        let entries: Vec<Json> =
+            identity["didLog"].as_str().unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(entries.len(), day, "the create's entry, and one per rotation (day {day})");
+        assert_eq!(env.read("did.jsonl"), identity["didLog"].as_str().unwrap(), "the published log is the saved one");
+        let parameters = &entries.last().unwrap()["parameters"];
+        let committed = next_key_hash_of(&env.read("dids/default.next.key.json"));
+        assert_eq!(parameters["nextKeyHashes"], serde_json::json!([committed]), "day {day}");
+        assert!(!env.file("dids/default.next.pending.key.json").exists());
+    }
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log], "");
+}
+
+/// #389 (S-3): `key new NAME --force` and `key import NAME --force` refuse
+/// to replace a key that the key's did:webvh log lists in `updateKeys`
+/// (here before and after a rotation): it may be the only key that can
+/// update the DID. The error says to rotate; the key is kept, and `rotate`
+/// still works. A did:web identity's key (the did:web advice), a key with
+/// no identity, and a key whose did:webvh identity was moved aside are
+/// replaced as before.
+#[test]
+fn key_force_refuses_to_replace_a_did_webvh_update_key() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    env.run(&["key", "new", "other"], "");
+    let secret = env.run(&["key", "export", "other"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    let refuses = |version: &str| {
+        let key = env.read("keys/default.json");
+        for (args, stdin) in [(&["key", "new", "default", "--force"][..], ""), (&["key", "import", "--force"], &secret)]
+        {
+            env.cmd()
+                .args(args)
+                .write_stdin(stdin)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("key `default` is an update key of did:webvh:"))
+                .stderr(predicate::str::contains("trust did webvh rotate --key default"));
+            assert_eq!(env.read("keys/default.json"), key, "the update key is kept ({version}): {args:?}");
+        }
+    };
+    refuses("version 1");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+    refuses("version 2");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log], "");
+
+    // A did:web identity's key is replaced, as docs/identity.md says.
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--domain", "example.org", "--key", "other", "-o", doc.to_str().unwrap()], "");
+    let old = env.read("keys/other.json");
+    env.run(&["key", "new", "other", "--force"], "");
+    assert_ne!(env.read("keys/other.json"), old);
+
+    // No identity, or one moved aside: replaced.
+    env.run(&["key", "new", "third"], "");
+    env.run(&["key", "new", "third", "--force"], "");
+    std::fs::rename(env.file("dids/default.json"), env.file("aside.json")).unwrap();
+    let old = env.read("keys/default.json");
+    env.run(&["key", "import", "--force"], &secret);
+    assert_ne!(env.read("keys/default.json"), old);
+}
+
+/// #394: `create --force` copies aside everything it replaces before it
+/// writes `-o`. A copy whose name is taken (here a file in another case,
+/// `dids/default.REPLACED-1.json`, which the name scan does not match and a
+/// file system that ignores case opens as `default.replaced-1.json`) stops
+/// the `create` with the `-o` file byte-identical, the identity and its
+/// keys as they were, no next-key marker, the file in the way unchanged and
+/// the copies it made removed. So for `did webvh create --force`
+/// (`--prerotate` or not, the replaced identity's keys copied first), `did
+/// web create --force`, and a stray next key. Skipped, saying so, where the
+/// file system keeps case.
+#[test]
+fn create_force_with_a_taken_copy_name_leaves_the_log_unchanged() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+    let in_the_way = env.file("dids/default.REPLACED-1.json");
+    std::fs::write(&in_the_way, "in the way\n").unwrap();
+    if !env.file("dids/default.replaced-1.json").exists() {
+        eprintln!("skipped: this file system keeps case");
+        return;
+    }
+    let dids = || {
+        let mut files: Vec<_> = std::fs::read_dir(env.file("dids"))
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    std::fs::write(env.file("did.json"), "an older did.json\n").unwrap();
+    let (before, published, doc) = (dids(), std::fs::read(log).unwrap(), env.read("did.json"));
+    let doc_path = env.file("did.json");
+    let doc_path = doc_path.to_str().unwrap();
+    let webvh = ["did", "webvh", "create", "--domain", "example.org", "--force", "-o", log];
+    let runs = [
+        [&webvh[..], &[]].concat(),
+        [&webvh[..], &["--prerotate"]].concat(),
+        vec!["did", "web", "create", "--domain", "example.org", "--force", "-o", doc_path],
+    ];
+    for args in runs {
+        env.cmd()
+            .args(&args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("dids/default.replaced-1.json already exists"));
+        assert_eq!(std::fs::read(log).unwrap(), published, "did.jsonl is byte-identical: {args:?}");
+        assert_eq!(env.read("did.json"), doc, "did.json is unchanged: {args:?}");
+        assert_eq!(dids(), before, "dids/ is as it was, copies removed: {args:?}");
+    }
+
+    // A stray next key, for a key with no identity.
+    env.run(&["key", "new", "k"], "");
+    env.run(&["key", "new", "other"], "");
+    std::fs::copy(env.file("keys/other.json"), env.file("dids/k.next.key.json")).unwrap();
+    std::fs::write(env.file("dids/k.REPLACED-1.next.key.json"), "in the way\n").unwrap();
+    let before = dids();
+    for prerotate in [false, true] {
+        let mut args = vec!["did", "webvh", "create", "--domain", "example.net", "--key", "k", "--force", "-o", log];
+        if prerotate {
+            args.push("--prerotate");
+        }
+        env.cmd().args(&args).assert().failure().stderr(predicate::str::contains("k.replaced-1.next.key.json"));
+        assert_eq!(std::fs::read(log).unwrap(), published, "did.jsonl is byte-identical (prerotate {prerotate})");
+        assert_eq!(dids(), before, "dids/ is as it was (prerotate {prerotate})");
+    }
+}

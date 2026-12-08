@@ -9,7 +9,7 @@ use serde_json::Value as Json;
 use trustgraph_core::{Did, Keypair};
 
 use crate::contacts::Contacts;
-use crate::store::Store;
+use crate::store::{Store, StoreLock};
 
 /// Paths under the home directory.
 #[derive(Debug, Clone)]
@@ -126,8 +126,19 @@ impl Home {
         self.dir.join("cache")
     }
 
-    fn identity_path(&self, name: &str) -> PathBuf {
+    pub(crate) fn identity_path(&self, name: &str) -> PathBuf {
         self.dids_dir().join(format!("{name}.json"))
+    }
+
+    /// Takes the lock on the identity of key `name` (`dids/NAME.json.lock`,
+    /// see [`crate::store::lock`]), making `dids/` first (#389). Each run
+    /// that changes the identity or its keys holds it throughout (`trust did
+    /// webvh create`, `did webvh rotate`, `did web create`, `key new --force`,
+    /// `key import --force`), so two never interleave their writes: one waits
+    /// for the other, and reads what it left.
+    pub(crate) fn lock_identity(&self, name: &str) -> Result<StoreLock> {
+        create_private_dir(&self.dids_dir())?;
+        crate::store::lock(&self.identity_path(name))
     }
 
     /// The did:web / did:webvh identity of key `name`, if it has one. Read
