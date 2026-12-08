@@ -1590,6 +1590,14 @@ fn key_force_refuses_to_replace_an_update_key_of_a_replaced_identity() {
         assert_eq!(env.read("keys/default.json"), key, "the update key is kept: {args:?}");
     }
 
+    // NAME and the `.replaced-` infix in another case: still read.
+    let (replaced, recased) = (env.file("dids/default.replaced-1.json"), env.file("dids/DEFAULT.Replaced-1.json"));
+    std::fs::rename(&replaced, &recased).unwrap();
+    let refused = env.cmd().args(["key", "new", "default", "--force"]).assert().failure();
+    refused.stderr(predicate::str::contains("move dids/DEFAULT.Replaced-1.json aside"));
+    assert_eq!(env.read("keys/default.json"), key, "the update key is kept (another case)");
+    std::fs::rename(&recased, &replaced).unwrap();
+
     // The key file not there: saved.
     std::fs::rename(env.file("keys/default.json"), env.file("default.key.json")).unwrap();
     env.run(&["key", "new", "default", "--force"], "");
