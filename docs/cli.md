@@ -28,7 +28,7 @@ A flag always wins over its environment variable: `--home` over
 | `TRUST_KEY` | The default for `--key`, on every command that takes it (see below). Unset, the key is `default` |
 | `TRUST_OFFLINE` | `true` is the same as `--offline`; `false` is the default. Any other value (`1`, `yes`) is an error |
 | `TRUST_HTTP_TIMEOUT` | How long a fetch may stall, in whole seconds, at least 1 (default 30). Applies to feed and DID fetches ([feeds](feeds.md)) |
-| `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
+| `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store or `following.json` lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
 | `HTTPS_PROXY`, `NO_PROXY` | The usual proxy settings, for feed and DID fetches |
 | `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback `http://` origin instead of the DID's domain |
 
@@ -111,10 +111,11 @@ at least 1, to wait longer or shorter; any other value fails every command
 that opens the store.
 
 `trust follow`, `trust unfollow` and `trust pull` hold `following.json.lock`
-the same way while each updates `following.json`, only for the moment of the
-update, not while a feed downloads. A pull writes back only the feeds it
-pulled, and only those still listed as it found them, so a feed unfollowed
-or followed while a slow pull runs stays that way.
+the same way (the same wait, `TRUST_LOCK_TIMEOUT` and `the store is locked: …`
+error, naming `following.json.lock`) while each updates `following.json`, only
+for the moment of the update, not while a feed downloads. A pull writes back
+only the feeds it pulled, and only those still listed as it found them, so a
+feed unfollowed or followed while a slow pull runs stays that way.
 
 `trust` never deletes a lock it did not make: it cannot tell for sure on
 every platform whether that process is still running, and a reused process
