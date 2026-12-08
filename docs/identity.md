@@ -76,8 +76,10 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   kept in the trust home (`dids/NAME.json`).
 - `--force` replaces the key's identity. Once the log is written, the old
   identity and its kept keys move to `dids/NAME.replaced-N.*`: its next key
-  may be the only copy of the key its published log commits to.
-  `--prerotate` stops, and writes nothing, while
+  may be the only copy of the key its published log commits to. Each kept
+  key is loaded before anything is written: one that will not load (another
+  user owns it, or it is not a key file) stops the `create` with nothing
+  written. `--prerotate` stops, and writes nothing, while
   `dids/NAME.next.created.key.json` (left by a `create` that stopped) is
   there; the error says whether the key's identity commits to it. Rename it
   to `NAME.next.key.json` if the current log commits to it, else move it
@@ -331,8 +333,13 @@ away. An existing `keys/` or `dids/` that another user owns is refused on
 Unix, with an error naming it, and left as it is: in a shared `--home`,
 that user could have made it to read the keys written there. So is a key
 file in `keys/` or `dids/` that another user owns: they may have chosen
-its secret key. Commands that use it stop with an error naming it, and
-`trust key list` skips it with a warning; have it removed. A key file
+its secret key. So is an identity record (`dids/NAME.json`) that another
+user owns: they may have chosen the DID it names. Commands that use it stop
+with an error naming it, and `trust key list` skips a key file with a
+warning; have it removed. A key file or identity record that is not a
+regular file (a FIFO, a device, a directory) is refused, with an error
+naming it, by `trust key list` too: `trust` never waits on a FIFO there.
+A key file
 is written whole: `trust` writes a temporary file (`.NAME.json.*.tmp`)
 beside it, syncs it, and renames it over the old one,
 so a crash or a full disk during `--force` leaves the old key as it was.
