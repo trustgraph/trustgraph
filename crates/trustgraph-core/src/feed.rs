@@ -975,4 +975,19 @@ mod tests {
         assert!(err.contains("atoms.ndjson line 1") && err.contains("duplicate key `kkk"), "{err}");
         assert_bounded(&err, &long);
     }
+
+    /// A long `did:key` issuer whose parse error quotes only its multibase
+    /// (`z…`, without `did:key:`): the error is cut to the bound as a whole,
+    /// not echoed in full (#477).
+    #[test]
+    fn index_parse_errors_bound_a_did_key_whose_error_quotes_part_of_it() {
+        let multibase = format!("z{}", "o".repeat(10_000));
+        let long = format!("did:key:{multibase}");
+        let whole = long.parse::<Did>().unwrap_err().to_string();
+        assert!(whole.contains(&format!("`{multibase}`")) && !whole.contains(&long), "{whole}");
+        let err = owner(&owned_by(&long)).unwrap_err().to_string();
+        assert!(err.contains("`issuer`: "), "{err}");
+        assert!(!err.contains(&multibase), "echoed whole: {} chars", err.len());
+        assert_bounded(&err, &whole);
+    }
 }
