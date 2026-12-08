@@ -786,11 +786,11 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     Ok(Outcome::Success)
 }
 
-/// Writes a published feed file whole (see [`crate::io::write_atomic`]), so
-/// readers never see half of it.
+/// Writes a published feed file whole, so readers never see half of it,
+/// keeping a symbolic link and the file's mode as every `-o` output does
+/// (see [`crate::io::write_atomic_keeping`], #332).
 fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
-    crate::io::write_atomic(path, bytes, crate::io::FileMode::Default)
-        .with_context(|| format!("writing {}", path.display()))
+    crate::io::write_atomic_keeping(path, bytes).with_context(|| format!("writing {}", path.display()))
 }
 
 fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {
