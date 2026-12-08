@@ -224,11 +224,12 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   kept for an hour; a `did:webvh` for its `ttl` (default an hour), but
   never longer than a day. The cache is re-verified every time it is read.
   An entry dated in the future (cached while the clock ran ahead) is stale.
-  On Unix, an entry another user owns or a symbolic link, or any entry in a
-  `cache/did/` that another user owns, is skipped with a warning and the DID is fetched
+  On Unix, an entry another user owns or a symbolic link, one others can write
+  or with another hard link, or any entry in a `cache/did/` that another user
+  owns or others can write, is skipped with a warning and the DID is fetched
   again: in a shared `--home`, they could have planted a `did:web` document
-  with their own key. So is every entry when another user owns `cache/` or
-  the trust home above it, or `cache/` is a symbolic link: they could swap
+  with their own key. So is every entry when another user owns, or others can
+  write, `cache/` or the trust home above it, or `cache/` is a symbolic link: they could swap
   in an older copy of `cache/did/`, and so an older `did:webvh` log. Such a
   cache gets one warning per DID per run, and nothing is written to it.
 - If a signature does not verify against a cached copy (the signer may have
