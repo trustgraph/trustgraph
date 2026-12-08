@@ -102,6 +102,13 @@ catch is that someone who stole a rotated-out key could backdate a
 signature. Pre-rotation and prompt rotation keep that window small. A
 signature dated after a deactivation is always rejected.
 
+A statement can't be dated past its key either. If the credential's
+`validFrom` is later than `created`, it is checked at `validFrom` instead,
+so a rotated-out key can't sign a statement dated after the rotation (one
+that would outrank everything you say later), and no key can sign one
+dated after a deactivation. Backdating `validFrom` (`trust atom
+--timestamp`) is fine: `created` still picks the version.
+
 ### What verifying checks
 
 For each entry: the SCID (first entry), the entry hash chain, version
@@ -173,7 +180,7 @@ in:
 const url = tg.didDocumentUrl(credential.issuer); // …/did.json or …/did.jsonl
 const text = await (await fetch(url)).text();
 const result = credential.issuer.startsWith("did:webvh:")
-  ? tg.verifyWith(credential, { didLog: text })   // checked as of proof.created
+  ? tg.verifyWith(credential, { didLog: text })   // checked as of proof.created (or a later validFrom)
   : tg.verifyWith(credential, JSON.parse(text));  // a did:web document
 tg.resolveDidWebvh(did, text, { versionNumber: 1 }); // {didDocument, didDocumentMetadata}
 tg.resolveDidKey(did);                                // no fetch needed

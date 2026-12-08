@@ -351,13 +351,17 @@ pub(crate) fn verify_with_key(secured: &Json, key: &dyn Fn(&str) -> Result<Publi
         Some(_) => return Err(bad("`proof` must be an object or an array of objects")),
         None => return Err(bad("document has no proof")),
     };
-    let mut ours = proofs
-        .into_iter()
-        .filter(|p| p.get("type") == Some(&json!(PROOF_TYPE)) && p.get("cryptosuite") == Some(&json!(CRYPTOSUITE)));
+    let mut ours = proofs.into_iter().filter(is_eddsa_jcs);
     let (Some(proof), None) = (ours.next(), ours.next()) else {
         return Err(bad("the document must have exactly one DataIntegrityProof using eddsa-jcs-2022"));
     };
     verify_proof(proof, &doc, key)
+}
+
+/// Whether `proof` is an `eddsa-jcs-2022` `DataIntegrityProof`: the kind
+/// of proof [`verify_with_key`] checks.
+pub(crate) fn is_eddsa_jcs(proof: &Map<String, Json>) -> bool {
+    proof.get("type") == Some(&json!(PROOF_TYPE)) && proof.get("cryptosuite") == Some(&json!(CRYPTOSUITE))
 }
 
 fn verify_proof(
