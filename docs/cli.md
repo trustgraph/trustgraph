@@ -152,7 +152,10 @@ that is not replaced when there is one, so a follower's lens matches yours.
 The store keeps at most 16 credentials per atom besides the record's own: a
 later one is reported as not added (and a line past it in `atoms.ndjson` is
 skipped when the store is read), with one warning per atom per command, so
-many signings of one atom cannot slow every later command.
+many signings of one atom cannot slow every later command. Withdrawn
+credentials never keep a live one out: when the atom is full, a new
+credential takes the place of one of its others that a stored `replaces`
+withdraws. The file is not rewritten; every read drops that one again.
 
 A credential counts as its issuer's signature (the `proofValue` of its
 `eddsa-jcs-2022` proof), not as its bytes. Anyone can add other members to a
