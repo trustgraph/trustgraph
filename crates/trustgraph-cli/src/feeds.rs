@@ -454,12 +454,23 @@ impl Following {
             .with_context(|| format!("writing {}", path.display()))
     }
 
-    pub fn get(&self, feed: &str) -> Option<&Followed> {
-        self.feeds.iter().find(|f| f.feed == feed)
+    /// Loads the list under its lock (`following.json.lock`, see
+    /// [`crate::store::lock`]), lets `change` edit it, and saves it, so a
+    /// `follow`, `unfollow` or `pull` in another process is never lost
+    /// (#275). Nothing is saved when `change` fails.
+    pub fn update<T>(path: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let _lock = crate::store::lock(path)?;
+        let mut following = Self::load(path)?;
+        let value = change(&mut following)?;
+        following.save(path)?;
+        Ok(value)
     }
 
-    pub fn get_mut(&mut self, feed: &str) -> Option<&mut Followed> {
-        self.feeds.iter_mut().find(|f| f.feed == feed)
+    pub fn get(&self, feed: &str) -> Option<&Followed> {
+        self.feeds.iter().find(|f| f.feed == feed)
     }
 }
 

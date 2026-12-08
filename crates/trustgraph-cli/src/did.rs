@@ -292,7 +292,10 @@ fn publish<W: Write>(path: &Path, contents: &str, out: &mut Output<W>) -> Result
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
+    // Whole or not at all: a half-written log would break resolution for
+    // everyone until the next publish (#289).
+    crate::io::write_atomic(path, contents.as_bytes(), crate::io::FileMode::Default)
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(false)
 }
 
