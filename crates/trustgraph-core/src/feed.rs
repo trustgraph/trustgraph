@@ -46,6 +46,7 @@
 //! Like the rest of the core, nothing here does I/O: callers fetch and write
 //! the files, and pass in the time.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
@@ -147,7 +148,7 @@ impl FeedIndex {
         match Method::of(owner).map_err(|e| bad(&format!("`issuer`: {e}")))? {
             // The parse error quotes the issuer whole: cut it (#477).
             Method::Key => {
-                _ = owner.parse::<Did>().map_err(|e| bad(&format!("`issuer`: {}", did::bounded(&e.to_string()))))?;
+                _ = owner.parse::<Did>().map_err(|e| bad(&format!("`issuer`: {}", bound_echo(&e, owner))))?;
             }
             Method::Web | Method::WebVh => {}
             _ => {
@@ -182,14 +183,25 @@ impl FeedIndex {
         if atom_count > MAX_ATOM_COUNT {
             return Err(bad(&format!("`atomCount` is {atom_count}; a feed holds at most {MAX_ATOM_COUNT} atoms")));
         }
-        let atoms_digest = subject
-            .get("atomsDigest")
-            .and_then(Json::as_str)
-            .ok_or_else(|| bad("`atomsDigest` must be a string"))?
-            .parse()
-            // The parse error quotes the digest whole: cut it (#477).
-            .map_err(|e: Error| bad(&format!("`atomsDigest`: {}", did::bounded(&e.to_string()))))?;
+        let atoms_digest =
+            subject.get("atomsDigest").and_then(Json::as_str).ok_or_else(|| bad("`atomsDigest` must be a string"))?;
+        // The parse error quotes the digest whole: cut it (#477).
+        let atoms_digest =
+            atoms_digest.parse().map_err(|e| bad(&format!("`atomsDigest`: {}", bound_echo(&e, atoms_digest))))?;
         Ok(Self { owner, updated, atom_count, atoms_digest })
+    }
+}
+
+/// `e`, an error from parsing `input`, as a message whose echo of `input` is
+/// cut to the bound (#477). Only the echo is cut: an input within the bound
+/// leaves the message whole, and a longer one keeps the reason after it.
+fn bound_echo(e: &Error, input: &str) -> String {
+    let msg = e.to_string();
+    match did::bounded(input) {
+        Cow::Borrowed(_) => msg,
+        Cow::Owned(cut) if msg.contains(input) => msg.replace(input, &cut),
+        // The message quotes only a part of the input: cut it whole.
+        Cow::Owned(_) => did::bounded(&msg).into_owned(),
     }
 }
 
@@ -838,6 +850,40 @@ mod tests {
         let long = long_did("web");
         let err = verify(&owned_by(&long), &feed().atoms).unwrap_err().to_string();
         assert!(err.contains("is not a did:key: resolve it"), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// An ordinary bad `issuer` or `atomsDigest` is echoed whole with its
+    /// reason: only an echo past the bound is cut, never the reason (#477).
+    #[test]
+    fn index_parse_errors_keep_an_ordinary_input_and_its_reason_whole() {
+        let issuer = format!("{}#key-1", alice().did());
+        let err = owner(&owned_by(&issuer)).unwrap_err().to_string();
+        assert!(err.ends_with(&format!("`issuer`: invalid key: `{issuer}` has an unexpected fragment")), "{err}");
+
+        // A dag-cbor CIDv1 (`bafyrei…`), not the raw codec a feed digest uses.
+        let digest = "bafyreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
+        let mut index = feed().index;
+        index["credentialSubject"]["atomsDigest"] = json!(digest);
+        let err = owner(&index).unwrap_err().to_string();
+        let reason = "is not a CIDv1 (bafkrei…) or SHA2-256 multihash (Qm…)";
+        assert!(err.ends_with(&format!("`atomsDigest`: invalid content ID: `{digest}` {reason}")), "{err}");
+    }
+
+    /// A long bad `issuer` or `atomsDigest` is cut in the echo only: the
+    /// reason after it is kept (#477).
+    #[test]
+    fn index_parse_errors_keep_the_reason_after_a_cut_echo() {
+        let long = format!("did:key:z6Mk#{}", "k".repeat(10_000));
+        let err = owner(&owned_by(&long)).unwrap_err().to_string();
+        assert!(err.ends_with("…` has an unexpected fragment"), "{err}");
+        assert_bounded(&err, &long);
+
+        let long = format!("bafkrei{}", "a".repeat(10_000));
+        let mut index = feed().index;
+        index["credentialSubject"]["atomsDigest"] = json!(long);
+        let err = owner(&index).unwrap_err().to_string();
+        assert!(err.ends_with("…` is not a CIDv1 (bafkrei…) or SHA2-256 multihash (Qm…)"), "{err}");
         assert_bounded(&err, &long);
     }
 
