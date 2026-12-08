@@ -77,9 +77,9 @@ followed at the stray next key (S-5, #415). Nothing here blocks a release.
 
 - **Found by:** B1 only. The merge seat re-read the code: no length check comes before `bs58::decode` at
   `keys.rs:247` or `credential.rs:403`, or before `PublicKey::from_multibase` at `did/webvh.rs:444`.
-- **Where:** `crates/trustgraph-core/src/did/webvh.rs:444` (each `updateKeys` string), `crates/trustgraph-core/src/keys.rs:244-250`
-  (`decode_multibase`, behind `did:key` parsing at `:209-218`), `crates/trustgraph-core/src/credential.rs:401-405`
-  (`proofValue`).
+- **Where:** `crates/trustgraph-core/src/did/webvh.rs:444` (each `updateKeys` string),
+  `crates/trustgraph-core/src/keys.rs:244-250` (`decode_multibase`, behind `did:key` parsing at `:209-218`),
+  `crates/trustgraph-core/src/credential.rs:401-405` (`proofValue`).
 - **Impact:** a cost an attacker can run up. A did:webvh host serves a log, under the 8 MiB body limit, whose first
   entry holds one very long `updateKeys` string. Every lookup decodes it before the entry is rejected, and the 20 s
   HTTP timeout does not bound CPU. The failed log is not cached, so every later `pull` pays again and the feeds after
