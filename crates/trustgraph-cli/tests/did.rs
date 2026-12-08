@@ -474,6 +474,9 @@ fn did_webvh_rotate_finishes_a_rotation_that_stopped_before_the_log() {
     // The stopped rotation's state: the committed key is active, the log is not rotated.
     std::fs::write(env.file("keys/default.json"), &committed).unwrap();
     rotate().failure().stderr(predicate::str::contains("dids/default.retired-1.key.json"));
+    // A retired key that is not an update key of the log is not used.
+    std::fs::write(env.file("dids/default.retired-1.key.json"), &committed).unwrap();
+    rotate().failure().stderr(predicate::str::contains("dids/default.retired-1.key.json"));
 
     std::fs::write(env.file("dids/default.retired-1.key.json"), &old).unwrap();
     assert_eq!(
@@ -528,6 +531,13 @@ fn did_webvh_rotate_finishes_a_rotation_that_stopped_after_the_log() {
     // The stopped rotation's state: the fresh next key is still pending, and
     // the committed next key file still holds the now active key.
     let fresh = env.read("dids/default.next.key.json");
+    // A pending key that the log did not commit to is never installed.
+    let active = env.read("keys/default.json");
+    std::fs::write(env.file("dids/default.next.key.json"), &active).unwrap();
+    std::fs::write(env.file("dids/default.next.pending.key.json"), env.read("dids/default.retired-1.key.json"))
+        .unwrap();
+    env.cmd().args(["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log]).assert().failure();
+    assert_eq!(env.read("dids/default.next.key.json"), active, "an uncommitted pending key is not installed");
     std::fs::write(env.file("dids/default.next.pending.key.json"), &fresh).unwrap();
     std::fs::write(env.file("dids/default.next.key.json"), env.read("keys/default.json")).unwrap();
 
