@@ -82,7 +82,18 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: "Suite: cargo test"
+        if: matrix.os != 'ubuntu-latest'
         run: cargo test --workspace --locked
+      # Ubuntu runs the tests under umask 002, so a test whose setup makes a
+      # home file or directory group-writable fails here, not only for a
+      # developer on umask 002 (#472). The umask 022 runs stay: macOS here,
+      # and the msrv and coverage jobs. Windows has no umask.
+      - name: "Suite: cargo test (umask 002)"
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          umask 002
+          echo "umask $(umask)"
+          cargo test --workspace --locked
 
   deny:
     name: deny
