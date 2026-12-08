@@ -433,9 +433,8 @@ impl Following {
         }
         let mut json = serde_json::to_string_pretty(self)?;
         json.push('\n');
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
-        fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+        crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     pub fn get(&self, feed: &str) -> Option<&Followed> {

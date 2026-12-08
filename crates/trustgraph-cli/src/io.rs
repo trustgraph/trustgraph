@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, IsTerminal, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -65,6 +65,74 @@ pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
+/// Who may read a file [`write_atomic`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileMode {
+    /// Only its owner: exactly `0600` on Unix (keys and other secrets).
+    Private,
+    /// As a plain new file: `0666` less the umask on Unix.
+    Default,
+}
+
+/// Writes a file whole or not at all. The bytes go to a new temporary file
+/// in the same directory (see [`create_temp`]), which is synced and then
+/// renamed over `path`. A crash or a full disk leaves the old file
+/// as it was, and a reader that already has the old file open keeps reading
+/// the old bytes. The temporary file is removed on any error, but a crash
+/// between its creation and the rename leaves it behind.
+pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    let (temp, mut file) = create_temp(path, mode)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Creates a new, empty temporary file next to `path`, with `mode` on Unix.
+/// Its name, `.<file name>.<pid>.<n>.tmp`, is unique, starts with a dot and
+/// does not end in `.json`, so no key list or key load ever reads it.
+fn create_temp(path: &Path, mode: FileMode) -> io::Result<(PathBuf, File)> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if mode == FileMode::Private {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&temp) {
+            // A leftover from a crashed run with the same process id: try the next name.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 100 => {}
+            Err(e) => return Err(e),
+            Ok(file) => {
+                // The mode given at open is narrowed by the umask; set it exactly.
+                #[cfg(unix)]
+                if mode == FileMode::Private {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+                        drop(file);
+                        let _ = fs::remove_file(&temp);
+                        return Err(e);
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = mode;
+                return Ok((temp, file));
+            }
+        }
+    }
+}
+
 /// Writes JSON values, one per line (or pretty-printed).
 pub struct Output<W: Write> {
     out: W,
@@ -100,5 +168,51 @@ impl<W: Write> Output<W> {
     pub fn flush(&mut self) -> Result<()> {
         self.out.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    // The one writer behind key, feed and `following.json` writes (#248):
+    // it replaces the file whole and leaves no temporary file, and a rename
+    // that fails (the target is a directory) removes its temporary file.
+    #[test]
+    fn write_atomic_replaces_whole_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        write_atomic(&path, b"old", FileMode::Default).unwrap();
+        write_atomic(&path, b"new", FileMode::Default).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(names_in(dir.path()), ["index.json"]);
+
+        fs::create_dir_all(dir.path().join("atoms.ndjson").join("in-the-way")).unwrap();
+        assert!(write_atomic(&dir.path().join("atoms.ndjson"), b"x", FileMode::Default).is_err());
+        assert_eq!(names_in(dir.path()), ["atoms.ndjson", "index.json"]);
+    }
+
+    // `Private` is exactly `0600`; `Default` is what a plain new file gets,
+    // as `fs::write` made it before (#248).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_sets_the_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let (private, default, plain) =
+            (dir.path().join("a.json"), dir.path().join("b.json"), dir.path().join("c.json"));
+        write_atomic(&private, b"{}", FileMode::Private).unwrap();
+        write_atomic(&default, b"{}", FileMode::Default).unwrap();
+        fs::write(&plain, b"{}").unwrap();
+        assert_eq!(mode(&private), 0o600);
+        assert_eq!(mode(&default), mode(&plain));
     }
 }
