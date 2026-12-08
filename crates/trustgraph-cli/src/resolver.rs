@@ -655,6 +655,16 @@ impl Resolver {
             // An entry that does not parse (or is not UTF-8) is only stale.
             Err(e) if unparsable(&e) => return Ok(None),
             Err(e) if is_webvh(did) && refused_in_place(fs::symlink_metadata(&path)) => {
+                // `lstat` fails when it cannot search `cache/did`: the cause
+                // is the directory, not the entry (#468, S-4).
+                if let Err(cause) = fs::symlink_metadata(&path) {
+                    let dir = self.cache_dir.display();
+                    return Err(e.context(format!(
+                        "{did}: its cached log was refused, and it is the log any new one must extend, so it is not \
+                         replaced; the cause is the cache directory {dir}, which cannot be read ({cause}): make it \
+                         a directory you own and can read, and the entry in it is read again"
+                    )));
+                }
                 return Err(e.context(format!(
                     "{did}: its cached log was refused, and it is the log any new one must extend, so it is not \
                      replaced; fix what the refusal names and restore the entry as one file you own (move it \
@@ -2559,5 +2569,33 @@ mod tests {
         assert!(err.contains(&format!("{did}: not resolved: its log is")), "{err}");
         assert!(err.contains("passes the limit of 16384 bytes per run"), "{err}");
         assert_eq!(resolver.memo_bytes.get(), 0, "the refused log is not counted");
+    }
+
+    /// #468, S-4: when `cache/did` itself cannot be read, a `did:webvh`
+    /// lookup's read and `lstat` of its entry both fail: the lookup fails
+    /// closed rather than read the entry as a miss, and names the directory
+    /// as the cause, not the entry. Not meaningful as root, which reads the
+    /// directory anyway.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_did_cache_fails_a_webvh_lookup_and_names_the_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, h) = (tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
+        let resolver = Resolver::new(&home, true).unwrap();
+        let (dir, entry) = (resolver.cache_dir.clone(), resolver.cache_path(&h.did));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).unwrap();
+        if fs::read(&entry).is_ok() {
+            // Running as root: the mode does not stop it.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let outcome = Resolver::new(&home, true).unwrap().resolve(&h.did).map(|_| ()).map_err(|e| format!("{e:#}"));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let err = outcome.unwrap_err();
+        assert!(err.contains("its cached log was refused"), "{err}");
+        assert!(err.contains(&format!("the cause is the cache directory {}", dir.display())), "{err}");
+        assert!(!err.contains("restore the entry"), "the entry is not the cause: {err}");
     }
 }
