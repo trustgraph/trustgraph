@@ -281,15 +281,24 @@ fn replace(path: &Path, bytes: &[u8], mode: FileMode, keep: Option<fs::Permissio
 /// warning on stderr, and the write succeeds. Any other error says that the
 /// file was replaced (each caller names the file).
 fn synced(path: &Path, sync: io::Result<()>) -> io::Result<()> {
+    synced_as(path, sync, "the file was replaced")
+}
+
+/// [`synced`] for a new file ([`write_new`]): any other error says that the
+/// file was written, as no file was there to replace.
+fn synced_new(path: &Path, sync: io::Result<()>) -> io::Result<()> {
+    synced_as(path, sync, "the file was written")
+}
+
+/// [`synced`], whose error starts with `done`.
+fn synced_as(path: &Path, sync: io::Result<()>, done: &str) -> io::Result<()> {
     match sync {
         Ok(()) => Ok(()),
         Err(e) if sync_unsupported(&e) => {
             eprintln!("warning: wrote {}, but could not sync its directory: {e}", path.display());
             Ok(())
         }
-        Err(e) => {
-            Err(io::Error::new(e.kind(), format!("the file was replaced, but its directory could not be synced: {e}")))
-        }
+        Err(e) => Err(io::Error::new(e.kind(), format!("{done}, but its directory could not be synced: {e}"))),
     }
 }
 
@@ -317,7 +326,7 @@ fn sync_unsupported(e: &io::Error) -> bool {
 /// link; then `path` is created with `create_new`, which never replaces a
 /// file either, but a crash mid-write there can leave part of the file.
 /// As for [`write_atomic`], a directory sync the file system cannot do only
-/// warns ([`synced`]).
+/// warns ([`synced_new`]).
 pub fn write_new(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
     let (temp, mut file) = create_temp(path, mode)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -325,7 +334,7 @@ pub fn write_new(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
     let linked = written.map(|()| fs::hard_link(&temp, path));
     let _ = fs::remove_file(&temp);
     match linked? {
-        Ok(()) => synced(path, sync_parent(path)),
+        Ok(()) => synced_new(path, sync_parent(path)),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         Err(_) => write_new_in_place(path, bytes, mode),
     }
@@ -350,7 +359,7 @@ fn write_new_in_place(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<(
         let _ = fs::remove_file(path);
     }
     written?;
-    synced(path, sync_parent(path))
+    synced_new(path, sync_parent(path))
 }
 
 /// Syncs the directory holding `path`, so a rename into it is durable.
@@ -722,6 +731,21 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         }
         assert_eq!(names_in(dir.path()), ["0-other.json", "0.json", "1-other.json", "1.json"]);
+    }
+
+    // #344: `write_new` makes a new file, so its sync error says the file
+    // was written, not that a file was replaced.
+    #[test]
+    fn write_new_says_a_failed_sync_wrote_a_new_file() {
+        type Write = fn(&Path, &[u8], FileMode) -> io::Result<()>;
+        let dir = tempfile::tempdir().unwrap();
+        for (n, write) in [write_new as Write, write_new_in_place].into_iter().enumerate() {
+            SYNC_ERROR.with(|e| e.set(Some(io::ErrorKind::PermissionDenied.into())));
+            let e = write(&dir.path().join(format!("{n}.json")), b"key", FileMode::Private).unwrap_err();
+            assert!(e.to_string().starts_with("the file was written, but its directory could not be synced"), "{e}");
+        }
+        let e = synced_new(Path::new("keys/a.json"), Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     }
 
     // `write_new` never replaces a file (#275): an existing one is kept and
