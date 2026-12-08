@@ -268,6 +268,24 @@ T="an anchor or tag with a quote in it"
 line "quote in a tag" 2 "$T" "      - !a:'x b: \"c'$HID"
 line "quote in a tag in a flow sequence" 2 "$T" "      - with: [!a,'x \"y']$HID"
 line "quote in an anchor" 2 "$T" "      - name: &a'x \"y'$HID"
+# A tag in a flow collection holding `,`, `[`, `]`, `{` or `}` fails:
+# libyaml (0.2.1, and 0.2.5 for a verbatim `!<...>` tag) keeps them in the
+# tag, so a quote after it opens a scalar that hides the steps after it.
+TF="a tag in a flow collection with"
+HS='\nx: |\n  "]\n      - uses: actions/setup-node@v7'
+HM='\nx: |\n  "}\n      - uses: actions/setup-node@v7'
+line "tag holding ] in a flow sequence" 2 "$TF" "      - with: [x, !!str] \"y$HS"
+line "tag holding , in a flow sequence" 2 "$TF" "      - with: [!a,b] \"x$HS"
+line "verbatim tag holding , and ]" 2 "$TF" "      - with: [!<a,]> \"x$HS"
+line "verbatim tag in a flow mapping" 2 "$TF" "      - with: {a: b, k: !<a,]> \"x,$HM"
+line "tag holding ] then text" 2 "$TF" "      - with: [!a]b \"x$HS"
+line "tag holding ] before a single quote" 2 "$TF" "      - with: [!a] 'x\nx: |\n  ']\n      - uses: actions/setup-node@v7"
+line "tag holding { in a flow mapping" 2 "$TF" "      - with: {k: !a{b c}"
+line "tag holding } in a flow mapping" 2 "$TF" "      - with: {k: !a}"
+line "tag holding only , in a flow mapping" 2 "$TF" "      - with: {k: !a,b \"x$HM"
+line "tag holding only [ in a flow mapping" 2 "$TF" "      - with: {k: !a[b \"x$HM"
+line "tag before a flow collection" 0 "all 1 uses: lines" "      - with: !t [a, b]"
+line "verbatim tag holding , and ] outside a flow collection" 0 "all 1 uses: lines" '      - name: !<a,]> "x"'
 line "flow mapping over two lines" 2 "a flow collection" "      - with: {a: foo,\n          'x, \"y'}$HID"
 line "flow sequence over two lines" 2 "a flow collection" "      - with: [a,\n          b]"
 # Quotes inside plain values, after a tag, and closed flow collections pass.
@@ -276,6 +294,7 @@ line "quote after a tab in a plain value" 0 "all 1 uses: lines" '      - name: a
 line "quoted value after a tag" 0 "all 1 uses: lines" "      - name: !!str 'x'"
 line "closed flow collections" 0 "all 1 uses: lines" "      - with: {a: \"b\", c: [d, 'e'], f: {}}"
 line "anchor at a flow sequence's end" 0 "all 1 uses: lines" '      - with: [x, &a]'
+line "anchor at a flow mapping's end" 0 "all 1 uses: lines" '      - with: {a: &x}'
 # shellcheck disable=SC2016 # the `$` is the fixture's text, not ours
 line "expression in a plain value" 0 "all 1 uses: lines" '      - if: ${{ a }}'
 # A header comment needs no blank before its `#` (Ruby Psych reads it).
