@@ -106,6 +106,7 @@ trust add friends-atoms.ndjson
 # What does the sushi world look like from where you stand?
 trust lens --topic sushi
 # {"target":"https://sushi.example","score":0.9,"confidence":1.0,"hops":1,"raters":1}
+# {"target":"did:key:z6MkFriend…","score":0.8,"confidence":1.0,"hops":1,"raters":1}
 # {"target":"https://other-sushi.example","score":0.75,"confidence":0.4,"hops":2,"raters":1}
 
 # Why? Show who rated what, and how much trust each hop passed along.
@@ -151,7 +152,7 @@ at a time, for scripts that want the pieces.
 | `trust following [--format]` / `trust unfollow FEED` | List or stop following feeds |
 | `trust did resolve DID` | Resolve a `did:key`, `did:web` or `did:webvh` to its DID document |
 | `trust did webvh create --domain D [--path P]` / `rotate` | Sign as a `did:webvh` on your domain, and rotate its key ([identity](docs/identity.md)) |
-| `trust did web create --domain D` / `trust did show` | Sign as a `did:web`; show which DID a key signs as |
+| `trust did web create --domain D` / `trust did show [NAME]` | Sign as a `did:web`; show which DID a key signs as |
 | `trust did forget DID` | Drop a DID from the DID cache, so it is fetched again ([identity](docs/identity.md)) |
 | `trust info` | Show where keys and data live |
 | `trust completions SHELL` | Shell completions |
