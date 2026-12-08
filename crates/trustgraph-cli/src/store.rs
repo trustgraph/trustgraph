@@ -605,8 +605,10 @@ impl Store {
         self.others.get(id).map_or(&[], Vec::as_slice)
     }
 
-    /// The warnings for lines skipped when the store was opened, each naming
-    /// the file and line (`path:line: problem`). Callers see them on stderr.
+    /// The warnings this store gave: one per line skipped when it was opened,
+    /// naming the file and line (`path:line: problem`), and at most one per
+    /// command for copy notes past [`MAX_COPIES_PER_SIGNATURE`], naming the
+    /// file (`path: problem`), at open or later. Callers see them on stderr.
     #[cfg(test)]
     fn warnings(&self) -> &[String] {
         &self.warnings
@@ -1336,5 +1338,28 @@ mod tests {
         let reread = Store::open(&path).unwrap();
         assert!(reread.warnings().is_empty(), "{:?}", reread.warnings());
         assert_eq!(reread.held_copy(&copy_id(&copy_of(&second, 0))), second.credential.as_ref());
+    }
+
+    /// #370: a write of the copies file keeps one note per copy: a note the
+    /// file holds twice is written once.
+    #[test]
+    fn a_copies_write_drops_a_duplicate_note() {
+        let alice = Alice::new();
+        let first = alice.signing(0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let notes = || fs::read_to_string(copies_path(&path)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(first.clone()).unwrap());
+        assert!(!store.add(copy_of(&first, 0)).unwrap());
+        let note = notes();
+        assert_eq!(note.lines().count(), 1, "{note}");
+        fs::write(copies_path(&path), format!("{note}{note}")).unwrap();
+        let mut reopened = Store::open(&path).unwrap();
+        assert!(!reopened.add(copy_of(&first, 1)).unwrap());
+        let lines: Vec<String> = notes().lines().map(str::to_owned).collect();
+        assert_eq!(lines.len(), 2, "{}", notes());
+        assert_eq!(lines[0], note.trim_end());
+        assert_ne!(lines[1], lines[0]);
     }
 }

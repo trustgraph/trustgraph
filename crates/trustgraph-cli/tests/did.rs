@@ -1039,6 +1039,7 @@ fn did_webvh_create_names_the_state_of_a_created_next_key() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("commits to"))
+        .stderr(predicate::str::contains("Rename it to"))
         .stderr(predicate::str::contains("has no identity").not());
 
     std::fs::remove_file(env.file("dids/default.json")).unwrap();
@@ -1080,6 +1081,27 @@ fn did_webvh_create_refuses_a_stray_next_key_without_force() {
     assert_ne!(env.read("dids/default.next.key.json"), stray_text, "--force replaces it");
     let rotate = ["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log.to_str().unwrap()];
     env.run(&rotate, "");
+}
+
+/// #363: the error for a `NAME.next.created` marker names an identity whose
+/// log does not commit to the key (it was made without `--prerotate`), and
+/// keeps the marker.
+#[test]
+fn did_webvh_create_names_an_identity_that_does_not_commit_to_a_created_next_key() {
+    let env = Env::new();
+    let created = stopped_create(&env);
+    std::fs::remove_file(env.file("dids/default.json")).unwrap();
+    let log = env.file("other.jsonl");
+    env.run(&["did", "webvh", "create", "--domain", "example.org", "-o", log.to_str().unwrap()], "");
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--force", "--prerotate", "-o", "-"];
+    env.cmd()
+        .args(args)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("the identity of key `default`, does not commit to it"))
+        .stderr(predicate::str::contains("move it aside"))
+        .stderr(predicate::str::contains("Rename it to").not());
+    assert_eq!(env.read("dids/default.next.created.key.json"), created, "the marker is kept");
 }
 
 /// #363: a `create --prerotate` whose `-o` write fails keeps its marker when
