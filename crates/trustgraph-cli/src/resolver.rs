@@ -1316,4 +1316,26 @@ mod tests {
         drop(other);
         assert!(online.fetched.borrow().contains(did), "fetched again");
     }
+
+    /// #391, S-5: a cache entry that is not a regular file (here a
+    /// directory, in the caller's own cache directory) is skipped with a
+    /// warning naming the DID, not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_entry_that_is_not_a_regular_file_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let did = "did:web:example.com";
+        let resolver = Resolver::new(&home, true).unwrap();
+        fs::create_dir_all(resolver.cache_path(did)).unwrap();
+        take_warnings();
+        assert!(resolver.read_cache(did).is_none());
+        let warnings = take_warnings();
+        assert!(
+            warnings.len() == 1
+                && warnings[0].contains(&format!("not using the cached copy of {did}"))
+                && warnings[0].contains("not a regular file"),
+            "{warnings:?}"
+        );
+    }
 }
