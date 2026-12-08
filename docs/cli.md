@@ -184,7 +184,11 @@ copy's signature, in any later command. A copy that was not added is not
 written to `atoms.ndjson`: its ID, its atom's ID and its issuer's signature
 go on one line of `atoms.ndjson.copies` next to it, which every command
 that opens the store reads. A skipped line in `atoms.ndjson` is read the
-same way.
+same way. At most 16 copies are noted for one signature of an atom, so a
+feed of copies cannot grow that file without end: a later copy is not
+noted (a `replaces` naming it withdraws nothing through it), with one
+warning per command. A file that holds more (from an older `trust`) is
+read up to 16 per signature, and the next write keeps those first 16.
 
 ### Reading the store
 
