@@ -1255,3 +1255,36 @@ fn did_webvh_create_force_stops_at_a_stray_next_key_it_cannot_copy() {
     assert!(!env.file("dids/default.next.created.key.json").exists());
     assert!(!env.file("dids/default.replaced-1.next.key.json").exists());
 }
+
+/// #374: a `create --force` (no `--prerotate`) whose copy of a stray next
+/// key fails keeps the stray where it was: it is never removed before its
+/// copy exists. `dids/` is made mode 0300 (write and search, no read), so
+/// the copy fails when it lists `dids/` for a free `NAME.replaced-N`, while
+/// a removal there would still succeed. Skipped, saying so, where the
+/// caller lists it anyway (root).
+#[cfg(unix)]
+#[test]
+fn did_webvh_create_force_keeps_a_stray_next_key_its_copy_failed_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let stray = stray_next_key(&env);
+    let log = env.file("did.jsonl");
+    let dids = env.file("dids");
+    std::fs::set_permissions(&dids, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let unlock = || std::fs::set_permissions(&dids, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if std::fs::read_dir(&dids).is_ok() {
+        unlock();
+        eprintln!("skipped: this caller lists a mode-0300 directory");
+        return;
+    }
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--force", "-o", log.to_str().unwrap()];
+    let assert = env.cmd().args(create).assert();
+    unlock();
+    assert.failure().stderr(predicate::str::contains(format!("listing {}", dids.display())));
+    assert_eq!(std::fs::read(env.file("dids/default.next.key.json")).unwrap(), stray, "the stray key is kept");
+    let replaced = std::fs::read_dir(&dids)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("default.replaced-"));
+    assert_eq!(replaced.count(), 0, "no copy is written");
+    assert!(!env.file("dids/default.json").exists());
+}
