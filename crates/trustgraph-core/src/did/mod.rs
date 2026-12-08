@@ -906,4 +906,26 @@ mod tests {
             "verification failed: `did:web:example.com#k` is not an assertionMethod of `did:web:example.com`"
         );
     }
+
+    /// A reference that is not a fragment (`/path#k`, `?q#k`, `x#k`, the
+    /// empty string) is its own index key, even when the document `id` with
+    /// it prepended names a key the document defines: the scan never made it
+    /// absolute, so it never matched that key (#441).
+    #[test]
+    fn the_key_index_keeps_non_fragment_references_apart_from_the_id() {
+        let mb = Keypair::from_seed(&[1; 32]).public().to_multibase();
+        for suffix in ["/path#k", "?q#k", "x#k", ""] {
+            let id = format!("did:web:example.com{suffix}");
+            let doc = DidDocument::from_json(&json!({
+                "id": "did:web:example.com",
+                "verificationMethod": [{ "id": id, "type": "Multikey", "publicKeyMultibase": mb }],
+                "assertionMethod": [suffix]
+            }))
+            .unwrap();
+            let scanned = format!("{:?}", scanned_assertion_key(&doc, &id));
+            assert!(scanned.starts_with("Err("), "{suffix:?}: {scanned}");
+            assert_eq!(format!("{:?}", doc.assertion_key(&id)), scanned, "{suffix:?}");
+            assert_eq!(format!("{:?}", IndexedDocument::new(doc.clone()).assertion_key(&id)), scanned, "{suffix:?}");
+        }
+    }
 }
