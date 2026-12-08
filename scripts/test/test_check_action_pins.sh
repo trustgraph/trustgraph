@@ -164,6 +164,38 @@ line "apostrophe in a word" 0 "all 1 uses: lines" "      - name: it's done"
 line "doubled single quote" 0 "all 1 uses: lines" "      - name: 'it''s'"
 line "escaped backslash ends it" 0 "all 1 uses: lines" '      - name: "a\\\\"'
 line "quote in a comment" 0 "all 1 uses: lines" '      - name: x # "y'
+# A backslash in a `uses` value fails closed: in double quotes it can
+# escape the closing quote, so the scalar stays open and a `key: |` line
+# after it would hide the steps after that.
+line "escaped quote in a uses value" 2 "a shape this does not read" '      - if: false\n        uses: "./x\\"\nx: |\n  "\n      - uses: actions/setup-node@v7'
+line "backslash in a double-quoted uses value" 2 "a shape this does not read" '      - uses: "./x\\\\y"'
+line "backslash in a single-quoted uses value" 2 "a shape this does not read" "      - uses: './x\\y'"
+line "backslash in a plain uses value" 2 "a shape this does not read" '      - uses: ./x\\y'
+# A line break bash `read` does not split on fails closed anywhere: a YAML
+# parser may start a new line there, so a block-scalar line could hide a step.
+L="a line break inside a line"
+line "CR inside a run block" 2 "$L" "$RUN"'echo hi\r      - uses: actions/setup-node@v7'
+line "NEL inside a run block" 2 "$L" "$RUN"'echo hi\302\205      - uses: actions/setup-node@v7'
+line "LS inside a run block" 2 "$L" "$RUN"'echo hi\342\200\250      - uses: actions/setup-node@v7'
+line "PS inside a run block" 2 "$L" "$RUN"'echo hi\342\200\251      - uses: actions/setup-node@v7'
+line "CR inside a whole-line comment" 2 "$L" '      # c\r      - uses: actions/setup-node@v7'
+line "NEL inside a trailing comment" 2 "$L" '      - name: x # c\302\205      - uses: actions/setup-node@v7'
+line "CR before a CRLF line end" 2 "$L" '      - name: x\r\r'
+# CRLF line ends still read as LF, in a block too, and other characters
+# that share a byte with NEL, LS or PS pass.
+line "CRLF lines in a run block" 0 "all 1 uses: lines" '      - run: |\r\n          echo hi\r\n      - name: x\r'
+line "A with a ring (C3 85)" 0 "all 1 uses: lines" '      - name: \303\205ngstr\303\266m'
+line "ellipsis (E2 80 A6)" 0 "all 1 uses: lines" '      - name: wait\342\200\246'
+# Bytes in any locale: a UTF-8 space (U+3000) after a `:` is no space, so
+# no header.
+LC_ALL=C.UTF-8 line "ideographic space after a colon" 0 "all 1 uses: lines" '      - name: a:\343\200\200| b'
+# A `: |` or `: >` inside a closed quoted value or a trailing comment is no
+# header; a header with a quote in its comment still is.
+line "pipe after a colon in a quoted value" 0 "all 1 uses: lines" '      - run: "grep -c x: | wc -l"'
+line "pipe after a colon in a single-quoted value" 0 "all 1 uses: lines" "      - run: 'a: | b'"
+line "folded header shape in a trailing comment" 0 "all 1 uses: lines" '      - run: echo # note: > here'
+line "header with a quote in its comment" 0 "all 1 uses: lines" '      - run: | # "x\n          uses: a/b@v1'
+line "anchor before a header with a quote in its comment" 2 "$B" '        run: &a | # "x"\n          uses: a/b@v1'
 
 # A parse error wins over an unpinned line elsewhere: exit 2.
 printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n      - {uses: c/d@v2}\n' > "$WF"
