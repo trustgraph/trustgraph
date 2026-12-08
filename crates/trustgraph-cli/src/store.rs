@@ -613,7 +613,7 @@ impl Store {
                 path.display()
             ));
         }
-        crate::io::write_atomic(&path, &text, crate::io::FileMode::Default)
+        crate::io::write_atomic(&path, &text, crate::io::FileMode::Home)
             .with_context(|| format!("writing {}", path.display()))
     }
 
@@ -731,7 +731,12 @@ impl Store {
         // Checked on the handle before it is written to (#410): a link (live
         // or dangling) is not followed, and a FIFO, another user's file or
         // anything but a regular file is refused, each naming the file.
-        let mut file = crate::io::open_home_file_with(&self.path, OpenOptions::new().create(true).append(true))
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        // Never group- or world-writable, which the checks refuse (#417).
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        let mut file = crate::io::open_home_file_with(&self.path, &mut options)
             .and_then(|file| file.context("its directory is gone"))
             .with_context(|| format!("writing {}", self.path.display()))?;
         let before = file.metadata().with_context(|| format!("reading {}", self.path.display()))?.len();

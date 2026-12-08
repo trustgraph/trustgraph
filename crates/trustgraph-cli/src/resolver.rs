@@ -596,7 +596,7 @@ impl Resolver {
             if let Some(fields) = file.as_object_mut().filter(|_| is_webvh(&entry.did)) {
                 fields.entry("served").or_insert(Json::Null);
             }
-            crate::io::write_atomic(&path, &serde_json::to_vec(&file).unwrap_or_default(), crate::io::FileMode::Default)
+            crate::io::write_atomic(&path, &serde_json::to_vec(&file).unwrap_or_default(), crate::io::FileMode::Home)
         });
         if let Err(e) = written {
             warn(&format!("could not cache {}: {e}", entry.did));

@@ -465,7 +465,7 @@ impl Following {
         }
         let mut json = serde_json::to_string_pretty(self)?;
         json.push('\n');
-        crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Default)
+        crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Home)
             .with_context(|| format!("writing {}", path.display()))
     }
 

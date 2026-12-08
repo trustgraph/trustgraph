@@ -59,6 +59,13 @@ impl Home {
         &self.dir
     }
 
+    /// Refuses a home someone else could rename or replace, or change what
+    /// is in it ([`crate::io::check_home`], #405, #417): every command that
+    /// uses the home checks it first.
+    pub fn check(&self) -> Result<()> {
+        Ok(crate::io::check_home(&self.dir)?)
+    }
+
     pub fn keys_dir(&self) -> PathBuf {
         self.dir.join("keys")
     }
@@ -174,8 +181,7 @@ impl Home {
             Install::Replace => crate::io::write_atomic,
             Install::New => crate::io::write_new,
         };
-        write(&path, json.as_bytes(), crate::io::FileMode::Default)
-            .with_context(|| format!("writing {}", path.display()))
+        write(&path, json.as_bytes(), crate::io::FileMode::Home).with_context(|| format!("writing {}", path.display()))
     }
 
     /// A key kept for an identity (a pre-rotation key, or a retired one):
@@ -211,7 +217,8 @@ impl Home {
     }
 
     /// Names and DIDs of all keys, sorted by name. On Unix, a key file
-    /// another user owns (#381), or one that is a symbolic link (#390), is
+    /// another user owns (#381), one others can write (#417), one with
+    /// another hard link (#415), or one that is a symbolic link (#390), is
     /// skipped, with a warning naming it: [`Home::load_key`] refuses it.
     pub fn list_keys(&self) -> Result<Vec<(String, Did)>> {
         let entries = match fs::read_dir(self.keys_dir()) {
@@ -227,7 +234,7 @@ impl Home {
                 // A missing file is left to `load_key`.
                 #[cfg(unix)]
                 if let Some(Err(e)) = fs::symlink_metadata(&path).ok().map(|meta| {
-                    crate::io::check_not_link(&path, &meta).and_then(|()| crate::io::check_owner(&path, &meta))
+                    crate::io::check_not_link(&path, &meta).and_then(|()| crate::io::check_home_file(&path, &meta))
                 }) {
                     eprintln!("{}", crate::io::escape_controls(&format!("warning: skipped key `{name}`: {e}")));
                     continue;
@@ -297,7 +304,8 @@ fn read_keystore_file(path: &Path) -> Result<Option<String>> {
 /// tightened to owner-only: it holds secret keys. Each symbolic link on the
 /// way to `dir`, `dir` too, is checked first ([`crate::io::check_path`],
 /// #372). On Unix, a `dir` another user owns is refused, and left as it
-/// is ([`crate::io::check_owner`], #378); so is a `dir` that is a symbolic
+/// is ([`crate::io::check_uid`], #378), while one of the caller's that
+/// others can write is made private, not refused; so is a `dir` that is a symbolic
 /// link, which the readers would refuse too ([`crate::io::check_not_link`],
 /// #390).
 fn create_private_dir(dir: &Path) -> Result<()> {
@@ -308,7 +316,7 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         crate::io::check_not_link(dir, &meta).with_context(creating)?;
     }
     if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent).with_context(creating)?;
+        crate::io::create_dir_all(parent).with_context(creating)?;
     }
     #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is Unix-only.
     let mut builder = fs::DirBuilder::new();
@@ -327,7 +335,7 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let meta = fs::metadata(dir).with_context(creating)?;
-        crate::io::check_owner(dir, &meta).with_context(creating)?;
+        crate::io::check_uid(dir, &meta).with_context(creating)?;
         let mut permissions = meta.permissions();
         if permissions.mode() & 0o077 != 0 {
             permissions.set_mode(permissions.mode() & 0o700);
