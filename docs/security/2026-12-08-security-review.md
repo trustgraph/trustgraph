@@ -46,7 +46,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
   `credential.rs:271-273` (the credential ID hashes the whole document, proof set included) and `:317-361` (proofs of
   other suites are ignored, as `docs/protocol.md:181-183` requires)
 - **Impact:** anyone who has a copy of a credential its issuer later withdrew (feeds are public) sends C1′, which is C1
-  with `"proof": [C1.proof, {"type":"Junk"}]`. No key is needed; it verifies, has the same atom ID and a new credential
+  with its proof turned into a proof set holding one extra, foreign member. No key is needed; it verifies, has the same atom ID and a new credential
   ID that no `replaces` names. Second condition: the victim runs `trust add` on the file (the README invites it, as in
   2026-12-07 S-5). Since #299 the store keeps C1′ as another signed credential and the lens keeps the atom while any
   credential is unreplaced: the withdrawn rating is current again, with or without `--signed-only`, for good. If the
@@ -55,7 +55,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
   the same property. Breaks protocol §6 ("A replaced credential is ignored whatever its timestamp") and
   `docs/cli.md:144-152`.
 - **Evidence:** both reviewers, offline: C1 rated, C2 `--replaces` C1, the lens shows only the correction;
-  `jq '.proof = [.proof, {"type":"Junk"}]' c1.json | trust add` gives `added: true`, same `id`, new `credentialId`;
+  adding C1′ gives `added: true`, the same `id` and a new `credentialId`;
   the lens shows the withdrawn rating again; `publish` writes the two-proof C1 into `atoms.ndjson`; a fresh follower
   sees it (A: `https://wrong.example score 0.9 hops 2`). B: a 70,000-byte junk member gives `error: invalid feed: atom
 1: it is longer than 65536 bytes` on `publish`.
@@ -125,7 +125,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
   allows up to `1 << 31`)
 - **Where:** `crates/trustgraph-cli/src/resolver.rs:209-212, 234-241, 334`; `crates/trustgraph-core/src/did/webvh.rs:458-465`
 - **Impact:** Mallory builds her own log for `did:webvh:<her SCID>:bigbank.com` with `"ttl": 2147483648`; the victim
-  runs `trust did resolve <DID> --log mallory.jsonl` (`docs/identity.md:183, 197`). Every online `verify`, `add` or
+  resolves it with `--log` on her file (`docs/identity.md:183, 197`). Every online `verify`, `add` or
   `pull` then uses it for about 68 years, and bigbank.com is never asked, so atoms under a DID naming bigbank.com verify
   although that host never served the log. Social engineering for a naming spoof (bigbank's real DID is untouched); it
   breaks "Tied to a domain: Yes" (`docs/identity.md:28`). An honest issuer's large `ttl` also delays when a rotation or
@@ -150,7 +150,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
   bidi part is #327 (closed since).
 - **S-9 (A9):** feed agents are built with `https_only(false)` (`feeds.rs:315`), so a feed host can redirect a fetch
   to `http://192.168.0.1/…`: a blind GET without credentials. The feed version of 2026-12-07 S-20; `docs/feeds.md`
-  does not mention it. Report only (a docs note).
+  covers the https → http warning but not redirects to internal hosts. Report only (a docs note).
 - **S-10 (B4):** the rollback warning (`resolver.rs:293-301`) advises `trust did forget` even when the host served a
   strict prefix of the cached log; a user who follows it accepts the rolled-back log. When the cached log extends the
   fetched one, leave out the advice. One condition, in #344.
@@ -175,7 +175,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
   folded in.
 - A3 (S-3), A4 (S-5), A5, A7, A8, A9, B4, B5: one reviewer each. The merge seat re-read the cited lines at `6a91ce2`
   for all of them and confirmed each (`feed.rs:392`, `did/mod.rs:201-202, 331-334`, `webvh.rs:339, 463`,
-  `resolver.rs:210-212, 239, 293-301`, `io.rs:86-92, 236, 261`, `feeds.rs:315`, `commands.rs:940-942`). None dropped.
+  `resolver.rs:210-212, 238, 293-301`, `io.rs:86-92, 236, 261`, `feeds.rs:315`, `commands.rs:940-942`). None dropped.
 - B's two notes without an attacker path (`--signed-only` judges only the record's own credential, `commands.rs:381-395`;
   `rotate` takes no lock, `did.rs:162-237`) are not counted; the first is a correctness note for #341's fix to cover.
 
