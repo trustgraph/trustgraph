@@ -868,13 +868,48 @@ fn create_dir_keeping_as(dir: &Path, uid: u32) -> io::Result<()> {
 
 /// [`fs::create_dir_all`], making each directory `0755` less the umask on
 /// Unix: never group- or world-writable, as [`check_owner`] and
-/// [`check_home`] would refuse (#417).
+/// [`check_home`] would refuse (#417). A path on the way that is not a
+/// directory (a file, or a symbolic link to nothing) fails naming it
+/// ([`in_the_way`], #462), so every caller of [`create_dir_keeping`] does.
 pub fn create_dir_all(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
-    builder.create(dir)
+    builder.create(dir).map_err(|e| in_the_way(dir, e))
+}
+
+/// `e`, from making the directory `dir`, as an error naming the path on
+/// the way that is not a directory, when `e` says
+/// [`io::ErrorKind::AlreadyExists`]: a file there, or a symbolic link
+/// to nothing, which making a directory over fails with too. Its kind is
+/// [`io::ErrorKind::NotADirectory`], so no caller takes it for a file
+/// of its own already there: `trust key new` under a home path through a
+/// dangling link said the key already existed (#455). A link whose target
+/// cannot be reached for another reason (a loop of links, no permission)
+/// says what failed, not that the target does not exist (#462). Any other
+/// `e` is returned as it is.
+pub fn in_the_way(dir: &Path, e: io::Error) -> io::Error {
+    use io::{Error, ErrorKind};
+    if e.kind() != ErrorKind::AlreadyExists {
+        return e;
+    }
+    let mut on_the_way: Vec<&Path> = dir.ancestors().collect();
+    on_the_way.reverse();
+    let Some(blocker) = on_the_way.into_iter().find(|path| fs::symlink_metadata(path).is_ok() && !path.is_dir()) else {
+        return Error::new(ErrorKind::NotADirectory, format!("{} is not a directory: {e}", dir.display()));
+    };
+    let why = match fs::read_link(blocker) {
+        Ok(target) => match fs::metadata(blocker) {
+            Err(reach) if reach.kind() == ErrorKind::NotFound => {
+                format!("it is a symbolic link to {}, which does not exist", target.display())
+            }
+            Err(reach) => format!("it is a symbolic link to {}, which cannot be followed: {reach}", target.display()),
+            Ok(_) => format!("it is a symbolic link to {}, which is not a directory", target.display()),
+        },
+        Err(_) => "it is not a directory".to_owned(),
+    };
+    Error::new(ErrorKind::NotADirectory, format!("cannot make a directory at {}: {why}", blocker.display()))
 }
 
 /// [`create_keeping`] for the user `uid` (see [`link_target_as`]).
@@ -2158,5 +2193,34 @@ mod tests {
         fs::create_dir(&inside).unwrap();
         let err = check_home(&inside).unwrap_err().to_string();
         assert!(err.contains(&format!("{}: it is on the volume {}", inside.display(), volume.display())), "{err}");
+    }
+
+    /// #462: making a directory over a link that cannot be followed for a
+    /// reason other than a missing target (here a loop of links) names the
+    /// link and what failed, never that its target does not exist; one
+    /// over a link to nothing says that. A directory already there is made
+    /// as before.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_way_says_why_its_target_cannot_be_reached() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("loop-a"), dir.path().join("loop-b"));
+        symlink("loop-b", &a).unwrap();
+        symlink("loop-a", &b).unwrap();
+        let err = create_dir_all(&a).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotADirectory);
+        let err = err.to_string();
+        assert!(err.contains(&format!("cannot make a directory at {}", a.display())), "{err}");
+        assert!(err.contains("which cannot be followed"), "{err}");
+        assert!(!err.contains("does not exist"), "{err}");
+
+        let dangling = dir.path().join("dangling");
+        symlink(dir.path().join("nowhere"), &dangling).unwrap();
+        let err = create_dir_all(&dangling.join("sub")).unwrap_err().to_string();
+        assert!(err.contains(&format!("cannot make a directory at {}", dangling.display())), "{err}");
+        assert!(err.contains("which does not exist"), "{err}");
+
+        create_dir_all(dir.path()).unwrap();
     }
 }

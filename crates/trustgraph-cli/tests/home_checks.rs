@@ -363,3 +363,23 @@ fn only_a_key_files_hard_link_refusal_names_a_leftover_temporary_file() {
     let list = String::from_utf8(list).unwrap();
     assert!(list.contains("skipped key `default`") && list.contains("`.default.json.*.tmp`"), "{list}");
 }
+
+/// #462: a command that makes the home itself (here `contact add`) through
+/// a dangling symbolic link fails naming the link, not with the bare
+/// "File exists" of the system call; nothing is made through the link.
+#[test]
+fn contact_add_through_a_dangling_link_names_the_link() {
+    let env = Env::new();
+    let link = env.root.path().join("link");
+    let nowhere = env.root.path().join("nowhere");
+    symlink(&nowhere, &link).unwrap();
+    let env = Env { home: link.join("home"), root: env.root };
+    let alice = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    let says = format!(
+        "cannot make a directory at {}: it is a symbolic link to {}, which does not exist",
+        link.display(),
+        nowhere.display()
+    );
+    env.fails(&["contact", "add", "alice", alice], "", &says);
+    assert!(!nowhere.exists(), "nothing is made through the link");
+}
