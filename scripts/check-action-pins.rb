@@ -21,9 +21,11 @@ BREAKS = /\r(?!\n)|[\u0085\u2028\u2029]/.freeze
 ENCODING = 'an encoding this does not read (save the file as UTF-8)'
 SHAPE = 'a shape this does not read'
 # An anchor or alias, and a tag: names every YAML parser ends at the same
-# place. libyaml ends a name at the first other character (`&a?x`, `*a:x`,
-# and keeps `,` and `]` in a tag), where other parsers read on, so the
-# text after it could be a value to one and part of a name to another.
+# place. libyaml ends a name at the first other character (`&a?x`, `*a:x`)
+# and keeps `,` and `]` in a tag (before 0.2.5 in every tag, from 0.2.5 in
+# a verbatim `!<...>` one: libyaml commit f41d360, PR #179), where other
+# parsers read on, so the text after it could be a value to one and part
+# of a name to another.
 ANCHOR = /\A[&*][A-Za-z0-9_-]+(?=[\s,\]}]|\z)/.freeze
 TAG = %r{\A!(?:!|[A-Za-z0-9-]+!)?[A-Za-z0-9_./-]*(?=\s|\z)}.freeze
 
