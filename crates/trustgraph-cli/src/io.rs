@@ -117,7 +117,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()>
 /// already replaced (see #287). A file system that cannot sync a directory
 /// (`EINVAL` or `ENOTSUP`, as on some FUSE, SMB or vboxsf mounts) gets one
 /// warning on stderr, and the write succeeds. Any other error says that the
-/// file was written.
+/// file was replaced (each caller names the file).
 fn synced(path: &Path, sync: io::Result<()>) -> io::Result<()> {
     match sync {
         Ok(()) => Ok(()),
@@ -126,7 +126,7 @@ fn synced(path: &Path, sync: io::Result<()>) -> io::Result<()> {
             Ok(())
         }
         Err(e) => {
-            Err(io::Error::new(e.kind(), format!("wrote {}, but could not sync its directory: {e}", path.display())))
+            Err(io::Error::new(e.kind(), format!("the file was replaced, but its directory could not be synced: {e}")))
         }
     }
 }
@@ -263,7 +263,7 @@ mod tests {
 
     // A directory sync that the file system does not support is not an
     // error: the file was already replaced (#287). Other errors are kept,
-    // and say that the file was written.
+    // and say that the file was replaced.
     #[test]
     fn a_directory_sync_is_best_effort_where_unsupported() {
         let path = Path::new("keys/a.json");
@@ -278,7 +278,7 @@ mod tests {
         assert!(synced(path, Err(io::Error::from_raw_os_error(45))).is_ok(), "ENOTSUP");
         let e = synced(path, Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-        assert!(e.to_string().contains("wrote keys/a.json, but could not sync its directory"), "{e}");
+        assert!(e.to_string().starts_with("the file was replaced, but its directory could not be synced"), "{e}");
     }
 
     // `Private` is exactly `0600`; `Default` is what a plain new file gets,
