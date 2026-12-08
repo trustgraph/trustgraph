@@ -549,4 +549,27 @@ mod tests {
         assert_eq!(supersession.filter(&[&set, &other]).unwrap(), [&other]);
         assert_eq!(supersession.filter(&[&signed, &set, &other]).unwrap(), [&other]);
     }
+
+    /// #355: a `replaces` naming the credential written as a proof set of
+    /// one, `[P]`, withdraws a held copy `[P, Junk]` when `[P]` itself is not
+    /// held: the copy is named by its issuer's proof alone in that form too.
+    #[test]
+    fn a_replaces_naming_a_proof_set_of_one_withdraws_a_larger_copy() {
+        let alice = Keypair::from_seed(&[1; 32]);
+        let sushi = atom(alice.did().as_str(), "https://sushi.example", "sushi");
+        let signed = credential::sign_atom(&sushi, &alice, Timestamp::UNIX_EPOCH).unwrap();
+        let other = credential::sign_atom(&sushi, &alice, Timestamp::from_second(1).unwrap()).unwrap();
+        let with = |proof: Json| {
+            let mut copy = signed.clone();
+            copy["proof"] = proof;
+            copy
+        };
+        let (one, set) = (
+            with(serde_json::json!([signed["proof"]])),
+            with(serde_json::json!([signed["proof"], { "type": "Junk" }])),
+        );
+        let supersession = Supersession::new([&sushi.clone().with_replaces(credential::credential_id(&one).unwrap())]);
+        assert_eq!(supersession.live(&[(&sushi, &set), (&sushi, &other)]).unwrap(), [false, true]);
+        assert!(!supersession.keeps(&sushi, [&set], |_| true).unwrap());
+    }
 }

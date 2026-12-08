@@ -74,6 +74,13 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
 - `--portable` lets the DID move to another domain later, keeping its SCID.
 - The log is written to `./did.jsonl` (`-o FILE`, or `-o -` for stdout) and
   kept in the trust home (`dids/NAME.json`).
+- `--force` replaces the key's identity. Once the log is written, the old
+  identity and its kept keys move to `dids/NAME.replaced-N.*`: its next key
+  may be the only copy of the key its published log commits to.
+  `--prerotate` stops, and writes nothing, while
+  `dids/NAME.next.created.key.json` (left by a `create` that stopped) is
+  there: move it aside, or rename it to `NAME.next.key.json` if the
+  current log commits to it.
 
 `trust did show` prints the DID and where to publish the log:
 
@@ -110,7 +117,10 @@ of the DID in force at its proof's `created` time (*historical
 resolution*), so atoms you signed before the rotation still verify. The
 catch is that someone who stole a rotated-out key could backdate a
 signature. Pre-rotation and prompt rotation keep that window small. A
-signature dated after a deactivation is always rejected.
+signature dated after a deactivation is rejected by a log that holds the
+deactivation. A log cached before it is used online until the cache
+expires (at most a day) and offline whatever its age, so until then such a
+signature can still verify.
 
 ### What verifying checks
 
@@ -166,8 +176,8 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
 - They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit on the
   body after any gzip `Content-Encoding` is decoded.
 - They cache what they fetch in `<trust home>/cache/did/`. A `did:web` is
-  kept for an hour; a `did:webvh` for its `ttl` (default an hour). The
-  cache is re-verified every time it is read.
+  kept for an hour; a `did:webvh` for its `ttl` (default an hour), but
+  never longer than a day. The cache is re-verified every time it is read.
 - If a signature does not verify against a cached copy (the signer may have
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
@@ -176,7 +186,9 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   that keeps every cached version, with the same `versionId`s. A shorter
   or rewritten log, from the host or from `trust did resolve --log`, could
   bring back a key that was rotated out, so the cached log is kept and
-  used, and a warning on stderr says what was refused.
+  used, and a warning on stderr says what was refused. When the refused
+  log is an older copy of the cached one (the host still serves a log from
+  before a rotation), the warning says so.
 - If the log cached first was itself a fork (so the honest log is refused
   with that warning), `trust did forget DID` drops the cache entry
   (`<trust home>/cache/did/<CID of the DID>.json`); the next lookup fetches
@@ -199,7 +211,10 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   feeds.
 - To verify offline without ever fetching, load a log you were given:
   `trust did resolve DID --log did.jsonl [--witness did-witness.json]`
-  verifies it and caches it.
+  verifies it and caches it. Such a log proves the DID's history, not that
+  its domain serves it: anyone can write a valid log for a DID that names
+  any domain. So online, the first lookup still fetches the log from the
+  domain, and fails if the domain serves no valid log for that DID.
 
 `trust did resolve DID` prints a DID resolution result
 (`{didDocument, didDocumentMetadata}`). For `did:webvh` it adds the implicit
@@ -285,8 +300,9 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `keys/NAME.json` | The key `NAME` (current signing and update key) |
 | `dids/NAME.json` | `NAME`'s did:webvh log or did:web document |
 | `dids/NAME.next.key.json` | The committed next key (pre-rotation) |
-| `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway: the next `trust did webvh rotate` finishes it |
+| `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway: the next `trust did webvh rotate` finishes it (`NAME.next.created.key.json`: the same for `create --prerotate`) |
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
+| `dids/NAME.replaced-N.*` | An identity that `create --force` replaced, with its kept keys |
 | `cache/did/*.json` | Fetched DID documents and logs |
 
 Key files are written `0600` on Unix, also when `--force` replaces a looser

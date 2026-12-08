@@ -24,15 +24,19 @@
 //! twice) are both stored. The first stays the atom's record; the others are
 //! kept beside it ([`Store::other_credentials`]). A `replaces` withdraws only
 //! the credential it names (protocol §6), so the atom stays current until
-//! every one of its credentials is replaced (#296).
+//! every one of its stored credentials is replaced (#296, #342).
 //!
 //! A credential is its issuer's signature ([`record::signature`]), not its
 //! bytes: a copy with other members added to its proof set has another
 //! credential ID but the same signature, so it is not stored (`added:
 //! false`), and a line holding one (from before #341) is skipped when the
 //! store is read. The first credential with a signature is the one kept.
+//!
+//! Each atom's signatures are kept in a hash set, each worked out once, and
+//! at most [`MAX_OTHER_CREDENTIALS`] other credentials per atom (#342).
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -59,6 +63,12 @@ pub struct Store {
     /// For an ID held by a signed record, the other signed credentials
     /// stored for the same atom.
     others: HashMap<ContentId, Vec<Json>>,
+    /// For an ID another record came in for, what is held for it, made on
+    /// first need ([`Store::held`]).
+    held: HashMap<ContentId, Held>,
+    /// The atoms already warned about this command for holding
+    /// [`MAX_OTHER_CREDENTIALS`] other credentials.
+    full: HashSet<ContentId>,
     /// One message per skipped line, as printed on stderr.
     warnings: Vec<String>,
     /// The file ends without a newline, so the next append must add one first.
@@ -72,6 +82,13 @@ pub struct Store {
     #[cfg(test)]
     fail_write_after: Option<usize>,
 }
+
+/// The most signed credentials the store keeps for one atom besides its
+/// record's own (#342). Only the atom's source can sign one, so this is
+/// room for re-signing an atom. Past it a credential is not stored (a line
+/// is skipped when the store is read), with a warning once per atom per
+/// command, so one feed cannot make every later command slow.
+pub(crate) const MAX_OTHER_CREDENTIALS: usize = 16;
 
 /// How long [`Store::add`] waits for the lock file before giving up.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -214,6 +231,8 @@ impl Store {
             records: Vec::new(),
             ids: HashMap::new(),
             others: HashMap::new(),
+            held: HashMap::new(),
+            full: HashSet::new(),
             warnings: Vec::new(),
             unterminated: false,
             loaded: 0,
@@ -231,7 +250,7 @@ impl Store {
         let line_count = bytes.split(|&b| b == b'\n').count();
         for (n, line) in bytes.split(|&b| b == b'\n').enumerate() {
             let last_unterminated = store.unterminated && n + 1 == line_count;
-            if let Err(problem) = store.load_line(line) {
+            if let Err(problem) = store.load_line(line, true) {
                 let problem =
                     if last_unterminated { format!("{problem} (incomplete final line, no newline)") } else { problem };
                 let warning = format!("{}:{}: {problem}; line skipped", store.path.display(), n + 1);
@@ -261,15 +280,16 @@ impl Store {
         // `complete` ends in a newline, so the split's last piece is empty.
         let complete_bytes = usize::try_from(complete).context("store tail too large")?;
         for line in tail[..complete_bytes].split(|&b| b == b'\n') {
-            let _ = self.load_line(line);
+            let _ = self.load_line(line, false);
         }
         self.loaded += complete;
         self.unterminated = complete_bytes < tail.len();
         Ok(())
     }
 
-    /// Parses one line and keeps its record. Blank lines are fine.
-    fn load_line(&mut self, line: &[u8]) -> std::result::Result<(), String> {
+    /// Parses one line and keeps its record. Blank lines are fine. With
+    /// `warn_full`, an atom's first line past [`MAX_OTHER_CREDENTIALS`] is an error.
+    fn load_line(&mut self, line: &[u8], warn_full: bool) -> std::result::Result<(), String> {
         let line = std::str::from_utf8(line).map_err(|_| "not valid UTF-8".to_owned())?;
         if line.trim().is_empty() {
             return Ok(());
@@ -277,31 +297,46 @@ impl Store {
         // Strict: a duplicate key in the untyped `credential` is an error too.
         let record: Record =
             trustgraph_core::json::from_str_as(line).map_err(|e| format!("not a valid record: {e}"))?;
-        self.keep(record);
+        let id = record.id;
+        if let Entry::Vacant(entry) = self.ids.entry(id) {
+            // A new ID: nothing to tell it from, so no signature is needed.
+            entry.insert(self.records.len());
+            self.records.push(record);
+            return Ok(());
+        }
+        let signature = signature(&record);
+        if self.keep(record, signature) == Adds::Full && warn_full && self.full.insert(id) {
+            return Err(format!(
+                "atom {id} already has {MAX_OTHER_CREDENTIALS} other signed credentials, the most the store keeps \
+                 (later lines for it are skipped too)"
+            ));
+        }
         Ok(())
     }
 
-    /// True if `record` is new to the store: its ID is not stored, or only
-    /// an unsigned record holds it and `record` is signed, or `record` is a
-    /// signed credential whose signature is not yet stored for its atom
-    /// (a copy with another proof set adds nothing, #341).
-    fn is_new(&self, record: &Record) -> bool {
-        let Some(&i) = self.ids.get(&record.id) else { return true };
-        let held = &self.records[i];
-        adds_to(record, held)
-            && record
-                .credential
-                .as_ref()
-                .is_some_and(|own| self.other_credentials(&record.id).iter().all(|c| !same_signature(c, own)))
+    /// What is held for `id`, `None` when it is not stored. Made on first
+    /// need from the record's signature (others are only kept through
+    /// [`Store::keep`], which keeps it up to date) and worked out once.
+    fn held(&mut self, id: &ContentId) -> Option<&Held> {
+        let &i = self.ids.get(id)?;
+        let records = &self.records;
+        Some(self.held.entry(*id).or_insert_with(|| {
+            let mut held = Held::default();
+            held.take(signature(&records[i]));
+            held
+        }))
     }
 
-    /// Keeps `record` in memory if it is new ([`Store::is_new`]); a signed
-    /// record takes the place of the unsigned one with its ID, and another
-    /// signed credential for a signed record's atom is kept beside it.
-    fn keep(&mut self, record: Record) {
-        if !self.is_new(&record) {
-            return;
+    /// Keeps `record`, whose signature is `signature`, in memory if it adds
+    /// to the store ([`Held::adds`]); a signed record takes the place of the
+    /// unsigned one with its ID, and another signed credential for a signed
+    /// record's atom is kept beside it.
+    fn keep(&mut self, record: Record, signature: Option<Signature>) -> Adds {
+        let adds = Held::adds(self.held(&record.id), signature.as_ref());
+        if adds != Adds::Yes {
+            return adds;
         }
+        self.held.entry(record.id).or_default().take(signature);
         if let Some(&i) = self.ids.get(&record.id) {
             match record.credential {
                 Some(credential) if self.records[i].is_signed() => {
@@ -312,6 +347,47 @@ impl Store {
         } else {
             self.ids.insert(record.id, self.records.len());
             self.records.push(record);
+        }
+        Adds::Yes
+    }
+
+    /// For each record of a batch, with its signature, whether it adds to
+    /// the store and to the batch's records before it that add.
+    fn adds(&mut self, records: &[Record], signatures: &[Option<Signature>]) -> Vec<Adds> {
+        // What the store and the batch so far hold, for each ID the batch adds to.
+        let mut batch: HashMap<ContentId, Held> = HashMap::new();
+        let mut adds = Vec::with_capacity(records.len());
+        for (record, signature) in records.iter().zip(signatures) {
+            let verdict = match batch.get(&record.id) {
+                Some(held) => Held::adds(Some(held), signature.as_ref()),
+                None => Held::adds(self.held(&record.id), signature.as_ref()),
+            };
+            if verdict == Adds::Yes {
+                let held = match batch.entry(record.id) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(self.held(&record.id).cloned().unwrap_or_default()),
+                };
+                held.take(signature.clone());
+            }
+            adds.push(verdict);
+        }
+        adds
+    }
+
+    /// Warns, once per atom per command, of each record of a batch not
+    /// added because its atom already holds [`MAX_OTHER_CREDENTIALS`] other
+    /// credentials.
+    fn warn_full(&mut self, records: &[Record], adds: &[Adds]) {
+        for (record, _) in records.iter().zip(adds).filter(|(_, adds)| **adds == Adds::Full) {
+            if self.full.insert(record.id) {
+                let warning = format!(
+                    "{}: atom {} already has {MAX_OTHER_CREDENTIALS} other signed credentials, the most the store \
+                     keeps; another was not added",
+                    self.path.display(),
+                    record.id
+                );
+                eprintln!("warning: {}", crate::io::escape_controls(&warning));
+            }
         }
     }
 
@@ -331,7 +407,8 @@ impl Store {
     /// Adds a record. Returns `false` (and writes nothing) if an atom with
     /// the same ID is already stored, by this process or another, unless the
     /// stored one is unsigned and `record` is signed (that upgrade is added),
-    /// or `record` is a signed credential not yet stored for that atom.
+    /// or `record` is a signed credential whose signature is not yet stored
+    /// for that atom (and the atom has room for it, [`MAX_OTHER_CREDENTIALS`]).
     ///
     /// Holds the store's lock file while it reads other processes' appends,
     /// checks and writes, waiting up to [`LOCK_TIMEOUT`] (or [`LOCK_TIMEOUT_ENV`]) for another process's lock.
@@ -342,13 +419,18 @@ impl Store {
     /// Adds a batch of records, all or none: one locked append of the whole
     /// batch. Returns, for each record in order, whether it was added
     /// (`false` for one already stored, by this process or another, or
-    /// earlier in the batch; a signed record over an unsigned one is added).
+    /// earlier in the batch, or past [`MAX_OTHER_CREDENTIALS`] for its atom,
+    /// with a warning; a signed record over an unsigned one is added).
     ///
     /// When the write fails partway, the file is cut back to its length
     /// before the write, so nothing of the batch stays stored. If even that
     /// fails, the error says so and names the bytes that may remain.
     pub fn add_all(&mut self, records: Vec<Record>) -> Result<Vec<bool>> {
-        if !records.iter().any(|r| self.is_new(r)) {
+        // Worked out once per record, not once per stored credential (#342).
+        let signatures: Vec<Option<Signature>> = records.iter().map(signature).collect();
+        let adds = self.adds(&records, &signatures);
+        if !adds.contains(&Adds::Yes) {
+            self.warn_full(&records, &adds);
             return Ok(vec![false; records.len()]);
         }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -356,19 +438,10 @@ impl Store {
         }
         let _lock = StoreLock::acquire(lock_path(&self.path), self.lock_timeout)?;
         self.refresh()?;
-        // Each ID this batch adds, and the records it adds for it.
-        let mut batch: HashMap<ContentId, Vec<&Record>> = HashMap::new();
-        let added: Vec<bool> = records
-            .iter()
-            .map(|r| {
-                let new = self.is_new(r) && batch.get(&r.id).is_none_or(|held| held.iter().all(|h| adds_to(r, h)));
-                if new {
-                    batch.entry(r.id).or_default().push(r);
-                }
-                new
-            })
-            .collect();
-        if batch.is_empty() {
+        let adds = self.adds(&records, &signatures);
+        self.warn_full(&records, &adds);
+        let added: Vec<bool> = adds.iter().map(|adds| *adds == Adds::Yes).collect();
+        if !added.contains(&true) {
             return Ok(added);
         }
         // After a crash mid-append the file ends in a partial line: start
@@ -408,8 +481,8 @@ impl Store {
         // Under the lock nobody else writes, so the file now ends with this batch.
         self.loaded = before + text.len() as u64;
         self.unterminated = false;
-        for (record, _) in records.into_iter().zip(&added).filter(|(_, added)| **added) {
-            self.keep(record);
+        for ((record, signature), _) in records.into_iter().zip(signatures).zip(&added).filter(|(_, added)| **added) {
+            self.keep(record, signature);
         }
         Ok(added)
     }
@@ -436,24 +509,73 @@ fn write_batch(file: &mut File, bytes: &[u8], fail_after: Option<usize>) -> std:
     file.flush()
 }
 
-/// The one rule between two records with the same ID: a signed record adds
-/// to an unsigned one held for that ID (it outranks it) or to a signed one
-/// with a different signature (#296, #341); nothing else adds.
-fn adds_to(record: &Record, held: &Record) -> bool {
-    record
-        .credential
-        .as_ref()
-        .is_some_and(|credential| held.credential.as_ref().is_none_or(|held| !same_signature(held, credential)))
+/// What tells one signed credential of an atom from another: its issuer's
+/// `eddsa-jcs-2022` signature ([`record::signature`]), however its proof set
+/// is written (#341). A stored credential with no such proof (only a hand
+/// edit makes one) is the same only as itself, as written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Signature {
+    /// The issuer proof's `proofValue`.
+    Issuer(String),
+    /// The whole credential, for one with no issuer proof.
+    Whole(String),
 }
 
-/// True if two signed credentials of one atom are one signature: they carry
-/// the same issuer `eddsa-jcs-2022` proof ([`record::signature`]), however
-/// their proof sets are written. A stored credential with no such proof
-/// (only a hand edit makes one) is the same only as itself.
-fn same_signature(a: &Json, b: &Json) -> bool {
-    match (record::signature(a), record::signature(b)) {
-        (Some(a), Some(b)) => a == b,
-        _ => a == b,
+/// The signature of `record`'s credential, `None` for an unsigned record.
+fn signature(record: &Record) -> Option<Signature> {
+    let credential = record.credential.as_ref()?;
+    #[cfg(test)]
+    tests::SIGNATURES.with(|n| n.set(n.get() + 1));
+    Some(match record::signature(credential) {
+        Some(signature) => Signature::Issuer(signature.to_owned()),
+        None => Signature::Whole(credential.to_string()),
+    })
+}
+
+/// What the store holds for one atom ID: whether its record is signed, and
+/// the signature of each signed credential it keeps for it, the record's
+/// own and the others. A hash set, so telling whether another record adds
+/// takes no scan of the atom's credentials (#342).
+#[derive(Debug, Clone, Default)]
+struct Held {
+    signed: bool,
+    signatures: HashSet<Signature>,
+}
+
+/// Whether a record adds to what is held for its ID ([`Held::adds`]);
+/// `Full` for a new signature when the atom has no room left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adds {
+    No,
+    Yes,
+    Full,
+}
+
+impl Held {
+    /// The one rule between records with one ID: with nothing `held` any
+    /// record adds; a signed record adds to an unsigned one (it outranks
+    /// it), or to a signed one when its signature is new (#296, #341) and
+    /// the atom has room for it (#342). Nothing else adds.
+    fn adds(held: Option<&Self>, signature: Option<&Signature>) -> Adds {
+        let Some(held) = held else { return Adds::Yes };
+        let Some(signature) = signature else { return Adds::No };
+        if !held.signed {
+            Adds::Yes
+        } else if held.signatures.contains(signature) {
+            Adds::No
+        } else if held.signatures.len() > MAX_OTHER_CREDENTIALS {
+            Adds::Full
+        } else {
+            Adds::Yes
+        }
+    }
+
+    /// Takes a record that adds ([`Held::adds`]), with its signature.
+    fn take(&mut self, signature: Option<Signature>) {
+        if let Some(signature) = signature {
+            self.signed = true;
+            self.signatures.insert(signature);
+        }
     }
 }
 
@@ -472,7 +594,75 @@ fn complete_len(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use trustgraph_core::TrustAtom;
+
+    thread_local! {
+        /// How many signatures this thread's stores worked out ([`signature`]).
+        pub(super) static SIGNATURES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Alice's credentials for one atom: `n` signings, each followed by a
+    /// copy with a junk member added to its proof set (#341).
+    fn signings_and_copies(n: i64) -> Vec<Record> {
+        let alice = trustgraph_core::Keypair::from_seed(&[9; 32]);
+        let atom = TrustAtom::new(alice.did().as_str(), "urn:b")
+            .with_value("0.5".parse().unwrap())
+            .with_timestamp(jiff::Timestamp::UNIX_EPOCH);
+        let mut records = Vec::new();
+        for second in 0..n {
+            let created = jiff::Timestamp::from_second(second).unwrap();
+            let signed = trustgraph_core::credential::sign_atom(&atom, &alice, created).unwrap();
+            let mut copy = signed.clone();
+            copy["proof"] = serde_json::json!([signed["proof"], { "type": "Junk" }]);
+            records.extend([signed, copy].map(|c| Record::from_json(c).unwrap()));
+        }
+        records
+    }
+
+    /// #342: each line's signature is worked out once, so many credentials
+    /// for one atom cost one lookup each, not a scan of the atom's others;
+    /// past the cap the rest are skipped, with one warning per atom.
+    #[test]
+    fn many_credentials_for_one_atom_stay_linear_and_capped() {
+        let records = signings_and_copies(40);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let lines: String = records.iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
+        fs::write(&path, lines).unwrap();
+
+        SIGNATURES.with(|n| n.set(0));
+        let mut store = Store::open(&path).unwrap();
+        // The first line's signature only when the second line needs it.
+        assert_eq!(SIGNATURES.with(Cell::get), records.len(), "one signature per line");
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.other_credentials(&records[0].id).len(), MAX_OTHER_CREDENTIALS);
+        assert_eq!(store.warnings().len(), 1, "{:?}", store.warnings());
+        assert!(store.warnings()[0].contains("already has 16 other signed credentials"), "{:?}", store.warnings());
+        // The kept credentials are the first signings, never a copy.
+        let kept: Vec<&Json> = store.other_credentials(&records[0].id).iter().collect();
+        let firsts: Vec<&Json> =
+            records.iter().step_by(2).skip(1).take(16).filter_map(|r| r.credential.as_ref()).collect();
+        assert_eq!(kept, firsts);
+
+        // A batch of the same: nothing new, one signature per record.
+        SIGNATURES.with(|n| n.set(0));
+        assert_eq!(store.add_all(records.clone()).unwrap(), vec![false; records.len()]);
+        assert_eq!(SIGNATURES.with(Cell::get), records.len());
+
+        // Into an empty store in one batch: the first 17 signings, once each.
+        let path = dir.path().join("batch.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        SIGNATURES.with(|n| n.set(0));
+        let added = store.add_all(records.clone()).unwrap();
+        assert_eq!(SIGNATURES.with(Cell::get), records.len(), "one signature per record");
+        let expected: Vec<bool> = (0..records.len()).map(|i| i % 2 == 0 && i / 2 <= MAX_OTHER_CREDENTIALS).collect();
+        assert_eq!(added, expected);
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), MAX_OTHER_CREDENTIALS + 1);
+        let reopened = Store::open(&path).unwrap();
+        assert!(reopened.warnings().is_empty(), "{:?}", reopened.warnings());
+        assert_eq!(reopened.other_credentials(&records[0].id), store.other_credentials(&records[0].id));
+    }
 
     fn record(source: &str, target: &str) -> Record {
         let atom = TrustAtom::new(source, target).with_value("0.5".parse().unwrap());

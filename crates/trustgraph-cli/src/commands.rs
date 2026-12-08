@@ -939,7 +939,7 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
                 let message = format!("{}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
                 eprintln!("error: {}", crate::io::escape_controls(&message));
                 out.json(
-                    &json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "error": format!("{err:#}") }),
+                    &json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "error": crate::io::escape_controls(&format!("{err:#}")) }),
                 )?;
             }
         }
