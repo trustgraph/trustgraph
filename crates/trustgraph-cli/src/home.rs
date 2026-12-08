@@ -1,7 +1,6 @@
 //! The `trust` home directory: keys, contacts and the local store.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -119,12 +118,7 @@ impl Home {
 
     /// The did:web / did:webvh identity of key `name`, if it has one.
     pub fn load_identity(&self, name: &str) -> Result<Option<Identity>> {
-        let path = self.identity_path(name);
-        match fs::read_to_string(&path) {
-            Ok(json) => Ok(Some(serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display()))?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        crate::io::read_json_file(&self.identity_path(name))
     }
 
     pub fn save_identity(&self, name: &str, identity: &Identity) -> Result<()> {
@@ -132,7 +126,8 @@ impl Home {
         let path = self.identity_path(name);
         let mut json = serde_json::to_string_pretty(identity)?;
         json.push('\n');
-        fs::write(&path, json).with_context(|| format!("writing {}", path.display()))
+        crate::io::write_atomic(&path, json.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     /// A key kept for an identity (a pre-rotation key, or a retired one):
@@ -187,16 +182,12 @@ fn save_key_file(path: &Path, name: &str, keypair: &Keypair) -> Result<()> {
         KeyFile { name: name.to_owned(), did: keypair.did(), secret_key_multibase: keypair.to_secret_multibase() };
     let mut json = serde_json::to_string_pretty(&file)?;
     json.push('\n');
-    write_private(path, json.as_bytes()).with_context(|| format!("writing {}", path.display()))
+    crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Private)
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
-    let json = match fs::read_to_string(path) {
-        Ok(json) => json,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    let file: KeyFile = serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display()))?;
+    let Some(file) = crate::io::read_json_file::<KeyFile>(path)? else { return Ok(None) };
     let keypair = Keypair::from_secret_multibase(&file.secret_key_multibase)?;
     if keypair.did() != file.did {
         bail!("{} is corrupt: its DID does not match its secret key", path.display());
@@ -235,63 +226,6 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Writes a file readable only by its owner (on Unix), whole or not at all.
-/// The bytes go to a new temporary file in the same directory, made `0600`
-/// on Unix, which is synced and then renamed over `path`. A crash or a full
-/// disk leaves the old file as it was, and a reader that already has the old
-/// file open keeps reading the old bytes. The temporary file is removed on
-/// any error.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let (temp, mut file) = create_temp(path)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
-/// Creates a new, empty temporary file next to `path`, made `0600` on Unix.
-/// Its name, `.<file name>.<pid>.<n>.tmp`, starts with a dot and does not
-/// end in `.json`, so no key list or key load ever reads it.
-fn create_temp(path: &Path) -> std::io::Result<(PathBuf, fs::File)> {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut tries = 0;
-    loop {
-        tries += 1;
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&temp) {
-            // A leftover from a crashed run with the same process id: try the next name.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => {}
-            Err(e) => return Err(e),
-            Ok(file) => {
-                // The mode given at open is narrowed by the umask; set it exactly.
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
-                        drop(file);
-                        let _ = fs::remove_file(&temp);
-                        return Err(e);
-                    }
-                }
-                return Ok((temp, file));
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -374,6 +308,63 @@ mod tests {
             fs::read_to_string(&path).unwrap().replace(Keypair::from_seed(&[1; 32]).did().as_str(), other.as_str());
         fs::write(&path, json).unwrap();
         assert!(home.load_key("a").unwrap_err().to_string().contains("corrupt"));
+    }
+
+    // See #245, #231: key and identity files are read like any local JSON
+    // file: a leading BOM (an editor's) is dropped, and a key twice is refused.
+    #[test]
+    fn key_and_identity_files_drop_a_bom_and_refuse_duplicate_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let keypair = Keypair::from_seed(&[1; 32]);
+        home.save_key("a", &keypair, false).unwrap();
+        let path = home.key_path("a");
+        let json = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("\u{feff}{json}")).unwrap();
+        assert_eq!(home.load_key("a").unwrap().did(), keypair.did());
+
+        let twice = json.replacen('{', "{\"name\": \"b\",", 1);
+        fs::write(&path, twice).unwrap();
+        let err = format!("{:#}", home.load_key("a").unwrap_err());
+        assert!(err.contains("duplicate key `name`"), "{err}");
+
+        let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
+        home.save_identity("a", &identity).unwrap();
+        let path = home.identity_path("a");
+        let json = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("\u{feff}{json}")).unwrap();
+        assert_eq!(home.load_identity("a").unwrap().unwrap().did, "did:web:example.com");
+        fs::write(&path, json.replacen('{', "{\"did\": \"did:web:evil.example\",", 1)).unwrap();
+        let err = format!("{:#}", home.load_identity("a").unwrap_err());
+        assert!(err.contains("duplicate key `did`"), "{err}");
+
+        // Inside the untyped `didDocument`, where plain serde_json kept the last value.
+        let document = Some(serde_json::json!({"id": "did:web:example.com"}));
+        home.save_identity("a", &Identity { did_document: document, ..identity }).unwrap();
+        let twice =
+            fs::read_to_string(&path).unwrap().replacen("\"id\":", "\"id\": \"did:web:evil.example\", \"id\":", 1);
+        fs::write(&path, twice).unwrap();
+        let err = format!("{:#}", home.load_identity("a").unwrap_err());
+        assert!(err.contains("duplicate key `id`"), "{err}");
+    }
+
+    // `save_identity` replaces `dids/NAME.json` whole (see #248): a reader
+    // that has the old file open keeps the old identity, and no temporary
+    // file is left.
+    #[test]
+    fn saving_an_identity_replaces_the_file_whole() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let identity = |did: &str| Identity { did: did.into(), did_log: None, did_document: None };
+        home.save_identity("a", &identity("did:web:old.example")).unwrap();
+        let mut held = fs::File::open(home.identity_path("a")).unwrap();
+        home.save_identity("a", &identity("did:web:new.example")).unwrap();
+        let mut text = String::new();
+        held.read_to_string(&mut text).unwrap();
+        assert!(text.contains("did:web:old.example"), "{text}");
+        assert_eq!(home.load_identity("a").unwrap().unwrap().did, "did:web:new.example");
+        assert_eq!(names_in(&home.dids_dir()), ["a.json"]);
     }
 
     /// The names in `dir`, sorted.

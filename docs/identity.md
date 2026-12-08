@@ -153,7 +153,7 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   home signs for it), the error says so: it is most likely not published
   yet. `trust lens --signed-only` and `trust query --signed-only` skip
   your own ratings until it is.
-- `--offline` (or `TRUST_OFFLINE=1`) never touches the network and uses the
+- `--offline` (or `TRUST_OFFLINE=true`) never touches the network and uses the
   cache, however old. `trust follow` and `trust pull` then only read local
   feeds.
 - To verify offline without ever fetching, load a log you were given:
@@ -252,7 +252,15 @@ key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. A key file is written whole: `trust` writes a temporary file
 (`.NAME.json.*.tmp`) beside it, syncs it, and renames it over the old one,
-so a crash or a full disk during `--force` leaves the old key as it was. Key names, like contact names, are 1 to 64 letters, digits, `-` and
+so a crash or a full disk during `--force` leaves the old key as it was.
+On Unix `trust` then syncs the directory, so the new key survives a power
+loss once the command succeeds. A crash between creating the temporary file
+and the rename can leave `.NAME.json.*.tmp` behind in `keys/` or `dids/`:
+it is `0600` and holds the new secret, no `trust` command reads it, and it
+is safe to delete. If a key file is a symbolic link, `--force` replaces the
+link with a regular file and leaves the file it pointed to unchanged.
+
+Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;
 such a key (`-x`, or one made only of dashes, like `-`) is refused too, and
 the error says to rename `keys/-x.json` (and any `dids/-x.*` files) to a

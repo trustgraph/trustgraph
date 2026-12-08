@@ -131,10 +131,15 @@ fn authority(input: &str) -> (usize, &str) {
 /// when exactly `/` comes between it and that last `@`:
 /// `https://first.last:/pw@host/`, `https://first.last:/pw/@host/` and
 /// `https://first.last:#pw/@host/` are a user name and password. On Windows,
-/// a `file://` URL's drive (`file://C:/x/@y`) is no user name either, when
-/// that last `@` comes right after a `/`.
+/// a `file://` URL's drive (`file://C:/x/@y`, or `file://C:\x\@y`, where
+/// the drive ends at its `\`) is no user name either, when that last `@`
+/// comes right after a `/` or `\`.
 fn userinfo(input: &str) -> Option<(usize, usize)> {
-    let (start, authority) = authority(input);
+    let (start, mut authority) = authority(input);
+    let scheme = &input[..start];
+    if let Some(drive) = authority.get(..2).filter(|d| is_drive(scheme, d) && authority[2..].starts_with('\\')) {
+        authority = drive;
+    }
     if let Some(at) = authority.rfind('@') {
         return Some((start, start + at));
     }
@@ -143,8 +148,8 @@ fn userinfo(input: &str) -> Option<(usize, usize)> {
         input[..last].contains(':')
     } else {
         let just_slash = &input[start + authority.len()..last] == "/";
-        let after_slash = input[..last].ends_with('/');
-        !(is_host_and_port(authority, just_slash) || after_slash && is_drive(&input[..start], authority))
+        let after_slash = input[..last].ends_with(['/', '\\']);
+        !(is_host_and_port(authority, just_slash) || after_slash && is_drive(scheme, authority))
     };
     shaped.then_some((start, last))
 }
@@ -173,8 +178,9 @@ fn is_host_and_port(authority: &str, empty_port: bool) -> bool {
 }
 
 /// True if `authority`, after `scheme` (`file://`), is a Windows drive
-/// (`C:`), as in `file://C:/x/@y`. Only on Windows: elsewhere there are no
-/// drives, and `file://u:/pw/@host/x` is a user name and password.
+/// (`C:`), as in `file://C:/x/@y` or `file://C:\x\@y`. Only on Windows:
+/// elsewhere there are no drives, and `file://u:/pw/@host/x` is a user name
+/// and password.
 fn is_drive(scheme: &str, authority: &str) -> bool {
     cfg!(windows)
         && scheme.eq_ignore_ascii_case("file://")
@@ -427,9 +433,8 @@ impl Following {
         }
         let mut json = serde_json::to_string_pretty(self)?;
         json.push('\n');
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
-        fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+        crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     pub fn get(&self, feed: &str) -> Option<&Followed> {
@@ -692,6 +697,48 @@ mod tests {
         let url = format!("file://{}", feed.display().to_string().replace('\\', "/"));
         let expected = Location::Local(fs::canonicalize(&feed).unwrap().join(INDEX_FILE));
         assert_eq!(Location::parse(&url).unwrap(), expected, "{url}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_url_with_a_drive_and_backslashes_has_no_user_name() {
+        // `file://C:\x\@y`, as a Windows user pastes it, is the path
+        // `C:\x\@y`, not user `C:\x\` (see #249).
+        let dir = tempfile::tempdir().unwrap();
+        let feed = dir.path().join("@y");
+        fs::create_dir(&feed).unwrap();
+        let url = format!("file://{}", feed.display());
+        assert!(url.contains('\\'), "{url}");
+        let expected = Location::Local(fs::canonicalize(&feed).unwrap().join(INDEX_FILE));
+        assert_eq!(Location::parse(&url).unwrap(), expected, "{url}");
+        for input in [r"file://C:\x\@y", r"FILE://c:\x\a@b\@y", r"file://C:\x/@y"] {
+            assert_eq!(redact_userinfo(input), input);
+            assert_eq!(redact_userinfo_in_message(input), input);
+            assert_eq!(strip_userinfo(input), input);
+            if let Err(err) = Location::parse(input) {
+                assert!(!err.to_string().contains("user name or password"), "{input}: {err}");
+            }
+        }
+        // As with `/`: a drive then a password is still refused and hidden.
+        for (input, shown) in
+            [(r"file://C:\x\pw@host", "file://***@host"), (r"file://C:\x/pw@host/y", "file://***@host/y")]
+        {
+            let err = format!("{:#}", Location::parse(input).expect_err(input));
+            assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
+            assert!(!err.contains("pw"), "{input}: {err}");
+            assert_eq!(redact_userinfo_in_message(input), shown);
+        }
+    }
+
+    #[test]
+    fn a_file_url_with_a_user_name_is_refused_everywhere() {
+        // The drive fix for #249 leaves a real user name refused on every platform.
+        for (input, shown) in [("file://u:p@host/x", "file://***@host/x"), (r"file://u:p@host\x", r"file://***@host\x")]
+        {
+            let err = format!("{:#}", Location::parse(input).expect_err(input));
+            assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
+            assert!(!err.contains("u:p"), "{input}: {err}");
+        }
     }
 
     #[test]
