@@ -108,12 +108,18 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
         DidCommand::Web(DidWebCommand::Create { location, key, output, force }) => {
             let name = key.key;
             let replaced = refuse_to_replace(home, &name, force)?;
+            // Before the `-o` write, so a kept key that will not load
+            // stops the `create` with nothing written (#386).
+            let kept = replaced.as_ref().map(|_| KeptKeys::load(home, &name, None)).transpose()?;
             let keypair = home.load_key(&name)?;
             let (host, port, path) = parse_location(&location)?;
             let did = WebDid::new(None, &host, port, &path)?;
             let document = webvh::identity_document(&did.to_string(), &keypair.public(), 1);
             let to_stdout = publish(&output, &(serde_json::to_string_pretty(&document)? + "\n"), out)?;
-            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, None)).transpose()?;
+            let moved = replaced
+                .zip(kept)
+                .map(|(old, kept)| ReplacedIdentity::copy_kept(home, &name, &old, kept))
+                .transpose()?;
             home.save_identity(&name, &Identity { did: did.to_string(), did_log: None, did_document: Some(document) })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
             if !to_stdout {
@@ -144,6 +150,10 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             if let Some(next) = &next {
                 hashes.push(webvh::next_key_hash(&next.public()));
             }
+            // Before anything is written (the new next key, the `-o`
+            // write), so a kept key that will not load stops the `create`
+            // with nothing written (#386).
+            let kept = replaced.as_ref().map(|_| KeptKeys::load(home, &name, next.as_ref())).transpose()?;
             let (did, log) =
                 webvh::create_identity(location, &keypair, &hashes, portable, version_time.unwrap_or_else(now))?;
             // The keys of an identity `--force` replaces stay on disk if a
@@ -166,7 +176,10 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
                 Err(e) => return Err(e),
             };
             let stray = stray.map(|bytes| keep_a_stray_next_key(home, &name, &bytes)).transpose()?.is_some();
-            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, next.as_ref())).transpose()?;
+            let moved = replaced
+                .zip(kept)
+                .map(|(old, kept)| ReplacedIdentity::copy_kept(home, &name, &old, kept))
+                .transpose()?;
             home.save_identity(&name, &Identity { did: did.clone(), did_log: Some(log), did_document: None })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
             // A stray next key copied aside goes only now; with `--prerotate`
@@ -412,7 +425,7 @@ fn strip_key_name<'a>(file: &'a str, name: &str) -> Option<&'a str> {
 /// it replaces. An `N` holding only part of an earlier copy (that run
 /// failed before it removed anything) is not reused, so no copy is ever
 /// written beside files that are not its own. Each copy is still written
-/// only as a new file, never over one ([`ReplacedIdentity::copy`],
+/// only as a new file, never over one ([`ReplacedIdentity::copy_kept`],
 /// [`keep_a_stray_next_key`]).
 fn free_replaced_stem(home: &Home, name: &str) -> Result<String> {
     let mut taken = std::collections::BTreeSet::new();
@@ -527,16 +540,47 @@ struct ReplacedIdentity {
     stems: Vec<String>,
 }
 
+/// The keys kept for an identity that `create --force` replaces
+/// ([`kept_key_suffixes`]), each loaded and checked as any key file is
+/// ([`Home::load_identity_key`]: its owner, its DID). Loaded before the
+/// `create` writes anything (#386): a kept key that will not load then
+/// stops it with nothing written, not after the new log is published.
+struct KeptKeys {
+    /// Each key's suffix (`next`, `retired-N`, ...) and the key.
+    keys: Vec<(String, Keypair)>,
+}
+
+impl KeptKeys {
+    /// Loads the kept keys of the identity of key `name`. `fresh` is the
+    /// next key the new identity commits to: it is not the old identity's,
+    /// so it is not one of them.
+    fn load(home: &Home, name: &str, fresh: Option<&Keypair>) -> Result<Self> {
+        let is_fresh = |key: &Keypair| fresh.is_some_and(|f| f.public().to_multibase() == key.public().to_multibase());
+        let mut keys = Vec::new();
+        for suffix in kept_key_suffixes(home, name)? {
+            if let Some(key) = home.load_identity_key(&format!("{name}.{suffix}"))?.filter(|key| !is_fresh(key)) {
+                keys.push((suffix, key));
+            }
+        }
+        Ok(Self { keys })
+    }
+}
+
 impl ReplacedIdentity {
-    /// Copies `identity`, the identity of key `name`, and its keys aside.
-    /// The identity is copied last, so an `N` with key copies and no
-    /// identity holds a partial copy (or a stray next key, #374), never a
-    /// whole one. `fresh` is the next key the new identity commits to,
-    /// already saved: it is not the old identity's, so it is neither copied
-    /// nor removed. Each copy is written only as a new file: one already
-    /// there (a file system that names it in a way [`free_replaced_stem`]
-    /// did not match) stops the copy, and is left as it was (#382).
+    /// [`KeptKeys::load`], then [`ReplacedIdentity::copy_kept`].
+    #[cfg(test)]
     fn copy(home: &Home, name: &str, identity: &Identity, fresh: Option<&Keypair>) -> Result<Self> {
+        Self::copy_kept(home, name, identity, KeptKeys::load(home, name, fresh)?)
+    }
+
+    /// Copies `identity`, the identity of key `name`, and its keys `kept`
+    /// ([`KeptKeys::load`]) aside. The identity is copied last, so an `N`
+    /// with key copies and no identity holds a partial copy (or a stray
+    /// next key, #374), never a whole one. Each copy is written only as a
+    /// new file: one already there (a file system that names it in a way
+    /// [`free_replaced_stem`] did not match) stops the copy, and is left as
+    /// it was (#382).
+    fn copy_kept(home: &Home, name: &str, identity: &Identity, kept: KeptKeys) -> Result<Self> {
         let aside = free_replaced_stem(home, name)?;
         let taken = |file: String| {
             move |e: anyhow::Error| match e.downcast_ref::<std::io::Error>() {
@@ -547,16 +591,10 @@ impl ReplacedIdentity {
             }
         };
         let mut stems = Vec::new();
-        for suffix in kept_key_suffixes(home, name)? {
-            let stem = format!("{name}.{suffix}");
-            let key = home.load_identity_key(&stem)?;
-            let is_fresh =
-                |key: &Keypair| fresh.is_some_and(|f| f.public().to_multibase() == key.public().to_multibase());
-            if let Some(key) = key.filter(|key| !is_fresh(key)) {
-                let to = format!("{aside}.{suffix}");
-                home.save_new_identity_key(&to, &key).map_err(taken(format!("{to}.key.json")))?;
-                stems.push(stem);
-            }
+        for (suffix, key) in kept.keys {
+            let to = format!("{aside}.{suffix}");
+            home.save_new_identity_key(&to, &key).map_err(taken(format!("{to}.key.json")))?;
+            stems.push(format!("{name}.{suffix}"));
         }
         home.save_new_identity(&aside, identity).map_err(taken(format!("{aside}.json")))?;
         Ok(Self { stems })
@@ -783,6 +821,23 @@ mod tests {
         assert!(!unwritten(&file, log), "the marker is kept");
         fs::write(&file, "older log\n").unwrap();
         assert!(!unwritten(&file, log), "whatever the file holds");
+    }
+
+    /// #386 (from #382): `kept_key_suffixes` names each suffix once. On a
+    /// file system that keeps case, `dids/alice.retired-2.key.json` and
+    /// `dids/Alice.retired-2.key.json` are two files that both match key
+    /// `alice` ([`strip_key_name`]): `retired-2` is still listed once, so
+    /// `create --force` neither loads nor copies it twice. (Where case is
+    /// ignored they are one file, and the list is the same.)
+    #[test]
+    fn kept_key_suffixes_names_each_suffix_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_identity_key("alice.retired-2", &Keypair::from_seed(&[12; 32])).unwrap();
+        home.save_identity_key("Alice.retired-2", &Keypair::from_seed(&[13; 32])).unwrap();
+        // Named like a fixed suffix: `next` is listed once too.
+        home.save_identity_key("Alice.next", &Keypair::from_seed(&[14; 32])).unwrap();
+        assert_eq!(kept_key_suffixes(&home, "alice").unwrap(), ["next", "next.pending", "next.created", "retired-2"]);
     }
 
     #[test]
