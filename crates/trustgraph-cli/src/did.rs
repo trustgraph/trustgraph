@@ -133,6 +133,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
         }) => {
             let name = key.key;
             let replaced = refuse_to_replace(home, &name, force)?;
+            refuse_a_stray_next_key(home, &name, replaced.is_some(), force)?;
             let keypair = home.load_key(&name)?;
             let (host, port, path) = parse_location(&location)?;
             let web = WebDid::new(None, &host, port, &path)?.to_string();
@@ -153,16 +154,32 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             // a published log commits to, and `rotate` finishes from it.
             let created_stem = format!("{name}.next.created");
             if let Some(next) = &next {
-                if home.load_identity_key(&created_stem)?.is_some() {
-                    bail!(
-                        "dids/{created_stem}.key.json holds the next key of a `create` that stopped; if the log of \
-                         key `{name}`'s identity commits to it, rename it to dids/{name}.next.key.json, else move \
-                         it aside, to create"
-                    );
+                if let Some(left) = home.load_identity_key(&created_stem)? {
+                    bail!("{}", left_by_a_create(home, &name, &left)?);
                 }
                 home.save_identity_key(&created_stem, next)?;
             }
-            let to_stdout = publish(&output, &log, out)?;
+            let to_stdout = match publish(&output, &log, out) {
+                Ok(to_stdout) => to_stdout,
+                // A failed `-o` write that left the file without this log
+                // published nothing that commits to the marker this create
+                // just saved, so it goes (#363). The write can fail after
+                // the file is replaced (its directory's sync), and stdout
+                // may hold part of the log: then the marker stays.
+                Err(e) if next.is_some() && output.as_os_str() != "-" => {
+                    if fs::read_to_string(&output).ok().as_deref() == Some(log.as_str()) {
+                        return Err(e);
+                    }
+                    return Err(match home.remove_identity_key(&created_stem) {
+                        Ok(()) => e,
+                        Err(r) => anyhow::anyhow!(
+                            "{e:#}; dids/{created_stem}.key.json, the next key of that unwritten log, is left \
+                             ({r:#}): move it aside before the next `create --prerotate`"
+                        ),
+                    });
+                }
+                Err(e) => return Err(e),
+            };
             let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, next.as_ref())).transpose()?;
             home.save_identity(&name, &Identity { did: did.clone(), did_log: Some(log), did_document: None })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
@@ -305,6 +322,54 @@ fn refuse_to_replace(home: &Home, name: &str, force: bool) -> Result<Option<Iden
         }
     }
     Ok(identity)
+}
+
+/// Refuses, without `force`, a `create` for key `name` when it has no
+/// identity to replace (`replacing` is false) but `dids/NAME.next.key.json`
+/// holds a key (#364): a next key is key material, and the `create` would
+/// overwrite it (`--prerotate`), or leave it beside an identity that does
+/// not commit to it. An identity `--force` replaces has its keys moved
+/// aside instead ([`ReplacedIdentity`]).
+fn refuse_a_stray_next_key(home: &Home, name: &str, replacing: bool, force: bool) -> Result<()> {
+    let stray = home.dids_dir().join(format!("{name}.next.key.json"));
+    if !replacing && !force && fs::symlink_metadata(&stray).is_ok() {
+        bail!(
+            "dids/{name}.next.key.json holds a next key, but key `{name}` has no identity; move it aside to keep it \
+             (use --force to replace it)"
+        );
+    }
+    Ok(())
+}
+
+/// The error for a `create --prerotate` of key `name` that finds `left`,
+/// the next key in `dids/NAME.next.created.key.json`: a `create` stopped
+/// after it saved that key and before it renamed it (#344). It names what
+/// the identity of key `name` holds (#363): one whose log commits to the
+/// key (the `create` stopped after saving it), or none, or one that does
+/// not (the `create` stopped before).
+fn left_by_a_create(home: &Home, name: &str, left: &Keypair) -> Result<String> {
+    let file = format!("dids/{name}.next.created.key.json");
+    let identity = home.load_identity(name)?;
+    let commits = |did: &str, log: &str| {
+        webvh::verify_log(did, log, None, None)
+            .is_ok_and(|log| log.parameters().next_key_hashes.contains(&webvh::next_key_hash(&left.public())))
+    };
+    let state = match &identity {
+        Some(Identity { did, did_log: Some(log), .. }) if commits(did, log) => {
+            return Ok(format!(
+                "{file} holds the next key that {did}, the identity of key `{name}`, commits to: a `create` stopped \
+                 before it moved the key to dids/{name}.next.key.json. Rename it to that (`trust did webvh rotate` \
+                 also finishes from it), then create again"
+            ));
+        }
+        Some(Identity { did, .. }) => format!("{did}, the identity of key `{name}`, does not commit to it"),
+        None => format!("key `{name}` has no identity"),
+    };
+    Ok(format!(
+        "{file} holds the next key of a log that a `create` wrote and then stopped before it saved the identity \
+         ({state}). If that log was published, the file is the only copy of the key it commits to: move it aside \
+         to keep it, then create again"
+    ))
 }
 
 /// An identity that `create --force` replaces, moved aside with its kept

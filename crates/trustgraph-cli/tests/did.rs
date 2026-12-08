@@ -1005,3 +1005,79 @@ fn control_characters_in_a_vc_jwt_never_reach_verify_stdout() {
     assert!(result["error"].as_str().unwrap().contains(r"\u{9b}2K\u{202e}"), "{result}");
     assert!(!stdout.contains('\u{9b}') && !stdout.contains('\u{202e}'), "{stdout:?}");
 }
+
+/// #363: a `create --prerotate` whose `-o` write fails removes the
+/// `NAME.next.created` marker it saved (no log commits to that key), so a
+/// later `create --prerotate` of the same key goes through.
+#[test]
+fn did_webvh_create_that_fails_its_write_leaves_no_created_next_key() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let dir = env.file("adir");
+    std::fs::create_dir(&dir).unwrap();
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "-o"];
+    env.cmd().args([&create[..], &[dir.to_str().unwrap()]].concat()).assert().failure();
+    assert!(!env.file("dids/default.next.created.key.json").exists(), "the marker of the failed create goes");
+    assert!(!env.file("dids/default.json").exists());
+    let log = env.file("did.jsonl");
+    env.run(&[&create[..], &[log.to_str().unwrap()]].concat(), "");
+    assert!(env.file("dids/default.json").exists());
+    assert!(env.file("dids/default.next.key.json").exists());
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+}
+
+/// #363: the error for a `NAME.next.created` marker names what the
+/// identity holds: none (a `create` stopped after it wrote its log and
+/// before it saved the identity), or one whose log commits to the key.
+#[test]
+fn did_webvh_create_names_the_state_of_a_created_next_key() {
+    let env = Env::new();
+    let created = stopped_create(&env);
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--force", "--prerotate", "-o", "-"];
+    env.cmd()
+        .args(args)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("commits to"))
+        .stderr(predicate::str::contains("has no identity").not());
+
+    std::fs::remove_file(env.file("dids/default.json")).unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--prerotate", "-o", "-"];
+    env.cmd()
+        .args(args)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("key `default` has no identity"))
+        .stderr(predicate::str::contains("move it aside"));
+    assert_eq!(env.read("dids/default.next.created.key.json"), created, "the marker is kept");
+}
+
+/// #364: `create` refuses to overwrite a stray `NAME.next.key.json` (key
+/// material, with no identity to replace) without `--force`, as it refuses
+/// to replace an identity; `--force` replaces it.
+#[test]
+fn did_webvh_create_refuses_a_stray_next_key_without_force() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let stray = env.file("dids/default.next.key.json");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, env.read("keys/default.json")).unwrap();
+    let stray_text = env.read("dids/default.next.key.json");
+    let log = env.file("did.jsonl");
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
+    let create = [&create[..], &[log.to_str().unwrap()]].concat();
+    for extra in [&["--prerotate"][..], &[]] {
+        env.cmd()
+            .args([&create[..], extra].concat())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("dids/default.next.key.json holds a next key"));
+        assert_eq!(env.read("dids/default.next.key.json"), stray_text, "the stray key is kept");
+        assert!(!env.file("dids/default.json").exists());
+        assert!(!env.file("dids/default.next.created.key.json").exists());
+    }
+    env.run(&[&create[..], &["--prerotate", "--force"]].concat(), "");
+    assert_ne!(env.read("dids/default.next.key.json"), stray_text, "--force replaces it");
+    let rotate = ["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log.to_str().unwrap()];
+    env.run(&rotate, "");
+}

@@ -79,8 +79,14 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   may be the only copy of the key its published log commits to.
   `--prerotate` stops, and writes nothing, while
   `dids/NAME.next.created.key.json` (left by a `create` that stopped) is
-  there: move it aside, or rename it to `NAME.next.key.json` if the
-  current log commits to it.
+  there; the error says whether the key's identity commits to it. Rename it
+  to `NAME.next.key.json` if the current log commits to it, else move it
+  aside: if the stopped `create` published its log, it is the only copy of
+  the key that log commits to. A `create` whose `-o` file write fails
+  removes the one it saved, as no log commits to it.
+- Without `--force`, `create` also refuses a `dids/NAME.next.key.json` left
+  where the key has no identity: it is key material. Move it aside, or use
+  `--force` to replace it.
 
 `trust did show` prints the DID and where to publish the log:
 
