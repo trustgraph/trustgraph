@@ -44,8 +44,8 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 
 | command | flags |
 | :--- | :--- |
-| `key new [NAME]` | `--force`: replace an existing key with the same name, but not an update key of the name's `did:webvh` identity ([identity](identity.md#rotate)). Without it, of two runs creating the same name at once, one fails and the other's key is kept |
-| `key import [NAME]` | `--force`: replace an existing key with the same name, but not an update key of the name's `did:webvh` identity ([identity](identity.md#rotate)). Without it, of two runs importing to the same name at once, one fails and the other's key is kept |
+| `key new [NAME]` | `--force`: replace an existing key with the same name, but not an update key of a `did:webvh` identity of the name, current or replaced ([identity](identity.md#rotate)). Without it, of two runs creating the same name at once, one fails and the other's key is kept |
+| `key import [NAME]` | `--force`: replace an existing key with the same name, but not an update key of a `did:webvh` identity of the name, current or replaced ([identity](identity.md#rotate)). Without it, of two runs importing to the same name at once, one fails and the other's key is kept |
 | `contact add NAME DID` | `--force`: replace an existing contact with the same name |
 | `contact list` | `--format json\|table` (default `json`) |
 
