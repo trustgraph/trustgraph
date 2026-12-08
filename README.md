@@ -184,7 +184,8 @@ for each directory one sits in; a link in a sticky world-writable directory
 must be yours or that directory's owner's, as its owner could make it again
 to name another directory. On macOS, a home on a volume that ignores
 ownership ("Ignore ownership on this volume", common on external drives) is
-refused too: every user reads every file there as their own.
+refused too, and so is a home with any directory on its path on such a
+volume: every user reads every file there as their own.
 `trust` makes the store, `contacts.json`, `following.json`, the DID cache, its
 keys and identities, and its directories there without group or world write,
 whatever the umask. A home an older `trust` made with a umask of `002` is
