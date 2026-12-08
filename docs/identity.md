@@ -244,7 +244,10 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   domain, and fails if the domain serves no valid log for that DID. The
   domain's log replaces the given one even when it does not extend it, with
   a warning naming the dropped log: a log the domain never served never
-  outranks the domain's.
+  outranks the domain's. But an older copy of the given log (one it
+  extends) never replaces it, as for a log the domain served. And giving
+  the cached log again with `--log` changes nothing: a log the domain
+  served stays the domain's.
 
 `trust did resolve DID` prints a DID resolution result
 (`{didDocument, didDocumentMetadata}`). For `did:webvh` it adds the implicit
