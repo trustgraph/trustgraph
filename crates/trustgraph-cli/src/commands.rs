@@ -861,8 +861,9 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
         Fetch::Fetched(fetched) => fetched,
     };
     let Some(atoms) = fetched.atoms else {
-        // Same digest as last time: nothing new to verify or store.
-        entry.etag = fetched.etag;
+        // Same digest as last time: nothing new to verify or store. The
+        // index was not verified, so nothing from it is kept either, not
+        // even its ETag: a forged stub could pin a stale copy (#272).
         return Ok(unchanged(entry));
     };
     // Check the pinned owner first, so a changed owner is never resolved.
@@ -872,6 +873,16 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     }
     let verified =
         resolver.with_resolved(&owner, |resolved| Ok(feed::verify_with(&fetched.index, &atoms, resolved)?))?;
+    // A forward-dated index would become the rollback floor below and lock
+    // out every honest index until that date, so refuse it before any state
+    // is stored. The same skew as a did:webvh `versionTime`.
+    let clock = now();
+    if verified.index.updated > clock.saturating_add(did::webvh::CLOCK_SKEW).unwrap_or(clock) {
+        bail!(
+            "feed is dated {}, in the future (it is now {clock}); refusing it so it can't block later updates",
+            verified.index.updated
+        );
+    }
     if let Some(last) = entry.updated.filter(|last| verified.index.updated < *last) {
         bail!("feed was updated {}, before the copy already pulled ({last})", verified.index.updated);
     }
