@@ -183,6 +183,10 @@ group-writable directory of yours, such as a umask of `002` makes).
 keys and identities, and its directories there without group or world write,
 whatever the umask. A home an older `trust` made with a umask of `002` is
 refused one path at a time: run `chmod -R go-w` on the home once.
+These checks read the owner and mode bits only. On macOS (interim, until #439
+lands), an access control list on the home or a file in it is not checked
+and can let others read or change it: `ls -le` shows one, and `chmod -R -N`
+on the home clears them ([identity](docs/identity.md#files-in-the-trust-home)).
 `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
 so an atom is stored once. A run's new atoms go in as one append: if the
