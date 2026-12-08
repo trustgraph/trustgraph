@@ -93,7 +93,8 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   `dids/NAME.replaced-N.next.key.json` (stderr names the file), and the
   stray file is removed, or replaced by the new next key, only after the
   new identity is saved. A stray file `trust` cannot copy (not a regular
-  file) stops the `create` before it writes anything. A `NAME.replaced-N`
+  file, over 1 MiB, or reached through a link the checks refuse) stops the
+  `create` before it writes anything. A `NAME.replaced-N`
   number is taken while any `dids/NAME.replaced-N.*` file is there.
 
 `trust did show` prints the DID and where to publish the log:
