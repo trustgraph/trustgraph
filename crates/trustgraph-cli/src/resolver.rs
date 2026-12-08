@@ -286,7 +286,7 @@ impl Resolver {
     ) -> Result<DidLog> {
         let did = &entry.did;
         let path = self.cache_path(did);
-        let locked = fs::create_dir_all(&self.cache_dir)
+        let locked = crate::io::create_dir_keeping(&self.cache_dir)
             .with_context(|| format!("creating {}", self.cache_dir.display()))
             .and_then(|()| crate::store::lock(&path));
         let lock = match locked {
@@ -383,7 +383,7 @@ impl Resolver {
     /// Caching is best effort: a failure only costs a fetch next time.
     fn store(&self, entry: &Cached) {
         let path = self.cache_path(&entry.did);
-        let written = fs::create_dir_all(&self.cache_dir).and_then(|()| {
+        let written = crate::io::create_dir_keeping(&self.cache_dir).and_then(|()| {
             // Whole or not at all: a crash never leaves half an entry (#289).
             crate::io::write_atomic(&path, &serde_json::to_vec(entry).unwrap_or_default(), crate::io::FileMode::Default)
         });
@@ -1087,5 +1087,30 @@ mod tests {
         let resolver = via(origin);
         resolver.resolve(&did).unwrap();
         assert!(resolver.fetched.borrow().contains(&did), "a ttl of 2^31 s is capped at a day");
+    }
+
+    /// #372: the DID cache's directory in the trust home is made only after
+    /// the links on its path pass the `-o` check (#333, #350): through
+    /// another user's link in `/tmp` nothing is cached (caching is best
+    /// effort, so the run goes on).
+    #[cfg(unix)]
+    #[test]
+    fn the_cache_dir_is_not_made_through_another_users_link() {
+        let Some(tmp) = crate::io::TmpLink::new("cache-link-test") else { return };
+        let home = Home::new(Some(tmp.link.join("home"))).unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+        let entry = Cached {
+            did: "did:web:example.com".to_owned(),
+            fetched: Timestamp::now(),
+            body: "{}".to_owned(),
+            witness: None,
+        };
+        {
+            let _other = crate::io::AsUser::other();
+            resolver.store(&entry);
+        }
+        assert_eq!(tmp.made(), Vec::<String>::new(), "nothing was made through the link");
+        resolver.store(&entry);
+        assert!(resolver.cache_path(&entry.did).exists(), "the caller's own link is followed");
     }
 }

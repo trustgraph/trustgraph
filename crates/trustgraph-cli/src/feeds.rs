@@ -449,7 +449,7 @@ impl Following {
     /// Saves the list, replacing the file atomically.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let mut json = serde_json::to_string_pretty(self)?;
         json.push('\n');
@@ -463,7 +463,7 @@ impl Following {
     /// (#275). Nothing is saved when `change` fails.
     pub fn update<T>(path: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let _lock = crate::store::lock(path)?;
         let mut following = Self::load(path)?;

@@ -11,7 +11,7 @@ These work with every command, before or after its name
 
 | flag | env var | what it does |
 | :--- | :--- | :--- |
-| `--home <DIR>` | `TRUST_HOME` | Directory for keys, contacts and the local store. Default: the platform data directory (`trust info` shows it) |
+| `--home <DIR>` | `TRUST_HOME` | Directory for keys, contacts and the local store. Default: the platform data directory (`trust info` shows it). A directory `trust` makes in it, or the home itself, is made only after the links on its path pass the `-o` link check (see [Identity](#identity-trust-did), the `-o` files) |
 | `--pretty` | | Pretty-print JSON output |
 | `--offline` | `TRUST_OFFLINE` | Never use the network: resolve `did:web` and `did:webvh` DIDs from the cache only, and follow or pull local feeds only |
 | `-h`, `--help` | | Print help (`--help` is longer than `-h` where a command has long help) |
