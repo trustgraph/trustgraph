@@ -225,7 +225,8 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   never longer than a day. The cache is re-verified every time it is read.
   An entry dated in the future (cached while the clock ran ahead) is stale.
   A cached `did:webvh` log dated ahead of the local clock (the clock was
-  set back) is not used, but a new log must still extend it (see below).
+  set back) is fetched again (offline, it is not used), but the new log
+  must still extend it, or the cached log is kept and used (see below).
   On Unix, an entry another user owns or a symbolic link, or any entry in a
   `cache/did/` that another user owns, is skipped with a warning and the DID is fetched
   again: in a shared `--home`, they could have planted a `did:web` document
