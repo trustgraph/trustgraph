@@ -407,23 +407,24 @@ fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> 
     not_replaced(store, &Supersession::new(replacing), records)
 }
 
-/// The records `supersession` has not replaced. A record is replaced when
-/// its own credential is, or another signed credential the store holds for
-/// its atom ([`Store::other_credentials`], #296).
+/// The records `supersession` has not replaced, as the core lens
+/// (`api::graph`) reads them: a `replaces` withdraws only the credential it
+/// names (protocol §6), so an atom stays while any of its credentials is
+/// live: its record's own, or another the store holds for it
+/// ([`Store::other_credentials`], #296).
 fn not_replaced<'a>(store: &Store, supersession: &Supersession, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
-    let mut current = supersession.filter(records)?;
-    if !supersession.is_empty() {
-        let mut kept = Vec::with_capacity(current.len());
-        for record in current {
-            let mut replaced = false;
-            for other in store.other_credentials(&record.id) {
-                replaced |= supersession.is_replaced(&record.atom, credential::credential_id(other)?);
+    let mut current = Vec::with_capacity(records.len());
+    for &record in records {
+        let mut live = supersession.filter(&[record])?.len() == 1;
+        for other in store.other_credentials(&record.id) {
+            if live {
+                break;
             }
-            if !replaced {
-                kept.push(record);
-            }
+            live = !supersession.is_replaced(&record.atom, credential::credential_id(other)?);
         }
-        current = kept;
+        if live {
+            current.push(record);
+        }
     }
     Ok(current)
 }

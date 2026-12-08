@@ -167,38 +167,52 @@ fn a_batch_adds_one_signed_copy_and_no_unsigned_copy_after_it() {
     assert_eq!(dave.targets(&["query", "--signed-only"]), [FIXED]);
 }
 
-/// #296: Alice signs one atom twice (two credentials, one atom ID), then
-/// withdraws the second credential. Bob, who stored both, must see the
-/// withdrawal, though his store's record for the atom holds the first.
+/// #296: Alice signs one atom twice (two credentials, one atom ID). Under
+/// protocol §6 a `replaces` withdraws only the credential it names, so the
+/// atom stays current while either credential is live, and is withdrawn once
+/// both are replaced, whichever one Bob's store holds as the atom's record.
 #[test]
-fn a_replaces_naming_the_second_signed_copy_withdraws_the_atom() {
+fn a_signed_twice_atom_stays_until_every_credential_is_replaced() {
     let (alice, bob) = (User::new(), User::new());
     let atom = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9"], "");
     let first = alice.run(&["sign", "--created", "2026-01-01T00:00:00Z"], &atom);
     let second = alice.run(&["sign", "--created", "2026-01-02T00:00:00Z"], &atom);
     assert_ne!(first, second);
-    let second_id = alice.run(&["id", "--credential"], &second);
-    let fixed =
-        alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", second_id.trim(), "--sign"], "");
+    let replacing = |target: &str, credential: &str| {
+        let id = alice.run(&["id", "--credential"], credential);
+        alice.run(&["atom", "-t", target, "-c", "sushi", "-v", "0.9", "--replaces", id.trim(), "--sign"], "")
+    };
+    let (drops_first, drops_second) = (replacing(FIXED, &first), replacing("https://sushi.example/2", &second));
+    let lenses: [&[&str]; 2] = [&["lens", "--topic", "sushi"], &["lens", "--topic", "sushi", "--signed-only"]];
+    let typo_current = |user: &User| {
+        lenses.map(|args| {
+            let lens = user.targets(args);
+            assert!(lens.contains(&FIXED.to_owned()), "{lens:?}");
+            lens.contains(&TYPO.to_owned())
+        })
+    };
 
     bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
     assert_eq!(bob.json_lines(&["add"], &first)[0]["added"], true);
     assert_eq!(bob.json_lines(&["add"], &second)[0]["added"], true, "a second signed credential is stored");
     assert_eq!(bob.json_lines(&["add"], &second)[0]["added"], false, "once");
-    // Still one record per atom.
+    // Still one record per atom: the first credential's.
     assert_eq!(bob.targets(&["query", "--source", &alice.did]), [TYPO]);
-    bob.run(&["add"], &fixed);
 
-    for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
-        let lens = bob.targets(args);
-        assert!(lens.contains(&FIXED.to_owned()), "{lens:?}");
-        assert!(!lens.contains(&TYPO.to_owned()), "the withdrawn rating is still current: {lens:?}");
-    }
+    // Withdrawing the record's own credential leaves the second one live.
+    bob.run(&["add"], &drops_first);
+    assert_eq!(typo_current(&bob), [true, true], "the second credential is still live");
+    bob.run(&["add"], &drops_second);
+    assert_eq!(typo_current(&bob), [false, false], "every credential is replaced");
 
-    // The same, with both copies in one batch.
+    // The other way round, with both copies in one batch.
     let carol = User::new();
     carol.run(&["add"], &carol.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
-    let added = carol.json_lines(&["add"], &format!("{first}{second}{second}{fixed}"));
+    let added = carol.json_lines(&["add"], &format!("{first}{second}{second}{drops_second}"));
     assert_eq!(added.iter().map(|a| a["added"].clone()).collect::<Vec<_>>(), [true, true, false, true]);
-    assert!(!carol.targets(&["lens", "--topic", "sushi"]).contains(&TYPO.to_owned()));
+    for args in lenses {
+        assert!(carol.targets(args).contains(&TYPO.to_owned()), "the first credential is still live");
+    }
+    carol.run(&["add"], &drops_first);
+    assert_eq!(typo_current(&carol), [false, false], "every credential is replaced");
 }

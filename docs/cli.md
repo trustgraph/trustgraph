@@ -128,8 +128,9 @@ added and changes nothing. The store is never rewritten: both lines stay in
 
 When one atom was signed twice (two different credentials, one atom ID),
 the second is stored too and reported as added, but the atom keeps one
-record, the first. A signed `replaces` that names either credential
-withdraws the atom from the lens.
+record, the first. A signed `replaces` withdraws only the credential it
+names ([protocol](protocol.md) §6), so the lens keeps the atom until every
+one of its credentials is replaced.
 
 ### Reading the store
 

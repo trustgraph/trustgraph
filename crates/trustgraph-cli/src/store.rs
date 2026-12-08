@@ -22,8 +22,9 @@
 //!
 //! Two different signed credentials for one atom (the same author signed it
 //! twice) are both stored. The first stays the atom's record; the others are
-//! kept beside it ([`Store::other_credentials`]), so a `replaces` that names
-//! any of them withdraws the atom (#296).
+//! kept beside it ([`Store::other_credentials`]). A `replaces` withdraws only
+//! the credential it names (protocol §6), so the atom stays current until
+//! every one of its credentials is replaced (#296).
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
