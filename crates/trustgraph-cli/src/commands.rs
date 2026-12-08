@@ -382,7 +382,7 @@ fn checked<'a>(
             match check.problem(stored) {
                 None => true,
                 Some(problem) => {
-                    eprintln!("warning: skipped stored atom {}: {problem}", stored.id);
+                    eprintln!("warning: skipped stored atom {}: {}", stored.id, crate::io::escape_controls(&problem));
                     false
                 }
             }
@@ -401,7 +401,11 @@ fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a 
     for record in records.iter().filter(|r| r.is_signed() && r.atom.replaces.is_some()) {
         match check.problem(record) {
             None => replacing.push(&record.atom),
-            Some(problem) => eprintln!("warning: ignored the replaces of stored atom {}: {problem}", record.id),
+            Some(problem) => eprintln!(
+                "warning: ignored the replaces of stored atom {}: {}",
+                record.id,
+                crate::io::escape_controls(&problem)
+            ),
         }
     }
     Ok(Supersession::new(replacing).filter(records)?)
