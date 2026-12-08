@@ -104,16 +104,19 @@ line "escaped key" 2 "$H" "        \"\\\\x75ses\": actions/setup-node@v7"
 line "escaped key in a flow mapping" 2 "$H" "      - {\"u\\\\u0073es\": actions/setup-node@v7}"
 line "anchored escaped key" 2 "$H" "      - &a \"\\\\x75ses\": actions/setup-node@v7"
 line "tagged escaped key" 2 "$H" "      - !!str \"\\\\x75ses\": actions/setup-node@v7"
-# A key whose `:` is on a later line, as a flow mapping allows, fails
-# closed whatever the key says (#266).
-SPL="a key whose \`:\` is on another line"
-line "plain key, colon on the next line" 2 "$SPL" "      - {name: x, uses\n        : actions/setup-node@v7}"
-line "escaped key, colon on the next line" 2 "$SPL" "      - {name: x, \"\\\\x75ses\"\n        : actions/setup-node@v7}"
-line "alias key, colon on the next line" 2 "$SPL" "      - {name: x, *k\n        : actions/setup-node@v7}"
-line "colon with no space, next line" 2 "$SPL" "      - {\"uses\"\n        :actions/setup-node@v7}"
-line "quoted key split by an escaped line break" 2 "$SPL" "      - {name: x, \"u\\\\\n        ses\": actions/setup-node@v7}"
-# A workflow command in a run line is not a split key.
+# Shell and YAML lines with a quoted or line-leading `:` pass (a key split
+# from its `:` across lines is a YAML syntax error GitHub rejects, so it is
+# not read; #266).
 line "workflow command in a run line" 0 "all 1 uses: lines" "      - run: echo \"::error::bad tag\""
+RUN="      - run: |\n          "
+line "cut with a quoted colon" 0 "all 1 uses: lines" "$RUN"'cut -d":" -f1 f'
+line "IFS of a quoted colon" 0 "all 1 uses: lines" "$RUN"'IFS=":" read -r a b'
+line "awk with a quoted colon" 0 "all 1 uses: lines" "$RUN"'awk -F":" NF f'
+line "emoji shortcode" 0 "all 1 uses: lines" "$RUN"'echo ":rocket: done"'
+# shellcheck disable=SC2016 # the `$` is the fixture's text, not ours
+{ line "colon builtin with a default" 0 "all 1 uses: lines" "$RUN"': "${VAR:?unset}"'
+  line "colon builtin truncating a file" 0 "all 1 uses: lines" "$RUN"': > "$GITHUB_STEP_SUMMARY"'; }
+line "env value of a quoted colon" 0 "all 1 uses: lines" "      - env:\n          SEP: \":\"\n        run: echo"
 # An alias as a whole value, a glob and a quoted escape that is not a key
 # still read.
 line "alias step" 0 "all 1 uses: lines" "      - *step"

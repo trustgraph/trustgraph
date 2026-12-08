@@ -12,11 +12,14 @@
 # a key that could be `uses` without spelling it on its line (#261): an
 # explicit key (`? uses`), an alias key (`*k : x`) or a double-quoted key with
 # an escape (`"\x75ses": x`), also inside `{}` or `[]`, whatever the key
-# says. So does a key split from its `:` across lines, as a flow mapping
-# allows (`- {name: x, uses` then `  : actions/foo@v1}`): a line whose first
-# character after the indent is `:`, or whose first `"` closes a quoted key
-# opened on an earlier line (`"u\` then `ses": x`, an escaped line break;
-# `"::` passes, for `echo "::error::x"`).
+# says. The #261 rules read every line, block-scalar text included, so a
+# `run: |` or `script: |` line in one of these shapes fails though it is
+# text. The known case: a github-script ternary line that starts with `? `
+# (`? a : b`); end the line before with the `?` instead.
+# A key split from its `:` across lines (`- {name: x, uses` then
+# `  : actions/foo@v1}`, or a quoted key broken by an escaped line break) is
+# not read here: YAML allows an implicit key on one line only, and GitHub's
+# parser rejects the workflow as a syntax error.
 # Any 40-hex ref passes: text alone cannot tell a SHA from a branch
 # named with 40 hex digits.
 # Whole-line comments are skipped. A CRLF line end reads as LF.
@@ -48,10 +51,6 @@ at_key="(^[[:space:]]*(-[[:space:]]+)*|[{,[][[:space:]]*)"
 hidden_re=("$at_key\\?([[:space:]]|$)"
   "$at_key\\*[^[:space:]]+[[:space:]]*:([[:space:]]|$)"
   "$at_key([&!][^[:space:]]*[[:space:]]+)*\"[^\"]*\\\\[^\"]*\"[[:space:]]*:")
-# A key split from its `:` across lines (#266): a `:` first on its line, or a
-# line whose first `"` ends a quoted key begun on an earlier line (a `::`
-# there is a workflow command's text, `echo "::error::x"`, and passes).
-split_re=('^[[:space:]]*:' '^[^"]*"[[:space:]]*:([^:]|$)')
 # The one shape read: indent, optional `- `, `uses:`, a value, a comment.
 line_re="^ *(- +)?uses: +([A-Za-z0-9./][^[:space:]\"'#]*|\"[^\"]*\"|'[^']*')( +#.*)?$"
 pinned_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$'
@@ -71,13 +70,6 @@ for f in "$@"; do
     for re in "${hidden_re[@]}"; do
       if [[ $line =~ $re ]]; then
         echo "error: $f:$n: a key that may be \`uses\` spelled another way (an explicit \`?\` key, an alias key or an escaped quoted key; write the key plainly): $line" >&2
-        unparsed=1
-        continue 2
-      fi
-    done
-    for re in "${split_re[@]}"; do
-      if [[ $line =~ $re ]]; then
-        echo "error: $f:$n: a key whose \`:\` is on another line (a \`:\` first on its line, or a quoted key begun on an earlier line; write the key and its \`:\` on one line): $line" >&2
         unparsed=1
         continue 2
       fi
