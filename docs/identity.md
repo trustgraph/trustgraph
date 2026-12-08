@@ -95,6 +95,16 @@ pre-rotation, the committed one) becomes the update and signing key
 `dids/NAME.retired-N.key.json`. Republish `did.jsonl`; until you do,
 verifiers won't accept atoms signed with the new key.
 
+If a rotation stops partway (an error, or the process is killed), every key
+stays on disk, and running `trust did webvh rotate` again finishes it: it
+signs with the retired key if `keys/NAME.json` already holds the new one,
+and picks up the pending next key (`dids/NAME.next.pending.key.json`) if the
+log already commits to it. When it stopped after the log was saved, the
+log already holds version N+1, so the retry also rotates once more, to
+version N+2: republish `did.jsonl` after it. A rotation never replaces a
+`dids/NAME.retired-N.key.json` that holds a different key; it stops
+instead.
+
 **Old signatures stay valid.** A credential is checked against the version
 of the DID in force at its proof's `created` time (*historical
 resolution*), so atoms you signed before the rotation still verify. The
@@ -136,7 +146,8 @@ the old key then stop verifying, which is why `did:webvh` is preferred.
 feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
 `did:key`:
 
-- They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit.
+- They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit on the
+  body after any gzip `Content-Encoding` is decoded.
 - They cache what they fetch in `<trust home>/cache/did/`. A `did:web` is
   kept for an hour; a `did:webvh` for its `ttl` (default an hour). The
   cache is re-verified every time it is read.
@@ -248,6 +259,7 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `keys/NAME.json` | The key `NAME` (current signing and update key) |
 | `dids/NAME.json` | `NAME`'s did:webvh log or did:web document |
 | `dids/NAME.next.key.json` | The committed next key (pre-rotation) |
+| `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway: the next `trust did webvh rotate` finishes it |
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
 | `cache/did/*.json` | Fetched DID documents and logs |
 
@@ -258,11 +270,17 @@ away. A key file is written whole: `trust` writes a temporary file
 (`.NAME.json.*.tmp`) beside it, syncs it, and renames it over the old one,
 so a crash or a full disk during `--force` leaves the old key as it was.
 On Unix `trust` then syncs the directory, so the new key survives a power
-loss once the command succeeds. A crash between creating the temporary file
-and the rename can leave `.NAME.json.*.tmp` behind in `keys/` or `dids/`:
-it is `0600` and holds the new secret, no `trust` command reads it, and it
-is safe to delete. If a key file is a symbolic link, `--force` replaces the
-link with a regular file and leaves the file it pointed to unchanged.
+loss once the command succeeds. A file system that cannot sync a directory
+(some FUSE, SMB and VirtualBox shared-folder mounts) gets a warning instead
+of an error: the file was written. `contacts.json`, `following.json` and
+`dids/NAME.json` are written the same way. A crash between creating the
+temporary file and the rename can leave a `.FILE.*.tmp` beside the file:
+no `trust` command reads it, and it is safe to delete. Only a key file's
+temporary file (in `keys/`, or of a `dids/*.key.json`) is `0600` and holds
+a secret; the others hold none and get a plain new file's mode. If a key
+file, `contacts.json`, `following.json` or `dids/NAME.json` is a symbolic
+link, a save replaces the link with a regular file and leaves the file it
+pointed to unchanged.
 
 Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;

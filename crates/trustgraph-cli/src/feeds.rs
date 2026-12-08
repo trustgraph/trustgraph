@@ -393,13 +393,7 @@ fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result
         .and_then(|v| v.to_str().ok())
         .filter(|etag| is_entity_tag(etag))
         .map(str::to_owned);
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_string()
-        .map_err(crate::http::error)
-        .with_context(|| format!("reading {url}"))?;
+    let body = crate::http::read_body(&mut response, limit).with_context(|| format!("reading {url}"))?;
     Ok(Some((body, etag)))
 }
 

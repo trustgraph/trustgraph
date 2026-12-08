@@ -154,13 +154,45 @@ fn rotate<W: Write>(home: &Home, name: &str, at: Timestamp, output: &Path, out: 
     let Some(Identity { did, did_log: Some(log), .. }) = home.load_identity(name)? else {
         bail!("key `{name}` has no did:webvh identity; create one with `trust did webvh create --key {name}`");
     };
-    let old = home.load_key(name)?;
     let current = webvh::verify_log(&did, &log, None, None)?;
+    let retired = current.latest().version_number;
+    let retired_stem = format!("{name}.retired-{retired}");
+    let is_update_key = |key: &Keypair| current.parameters().update_keys.contains(&key.public().to_multibase());
+    let old = home.load_key(name)?;
+    let old = if is_update_key(&old) {
+        old
+    } else {
+        // A rotation that stopped after saving the new active key and before
+        // saving the log (see #276): the log's key was retired to
+        // `retired_stem`, so finish with that key.
+        match home.load_identity_key(&retired_stem)? {
+            Some(retired) if is_update_key(&retired) => retired,
+            _ => bail!(
+                "key `{name}` is not an update key of {did} (nor is dids/{retired_stem}.key.json); restore the \
+                 key that version {retired} of its log lists in updateKeys to keys/{name}.json"
+            ),
+        }
+    };
     let pre_rotation = !current.parameters().next_key_hashes.is_empty();
     let next_stem = format!("{name}.next");
+    let pending_stem = format!("{name}.next.pending");
     let (new, next) = if pre_rotation {
-        let committed = home
-            .load_identity_key(&next_stem)?
+        let committed_to =
+            |key: &Keypair| current.parameters().next_key_hashes.contains(&webvh::next_key_hash(&key.public()));
+        let committed = match home.load_identity_key(&next_stem)? {
+            Some(key) if committed_to(&key) => Some(key),
+            kept => match home.load_identity_key(&pending_stem)? {
+                // A rotation that stopped after saving the log and before
+                // replacing the committed next key (see #276): finish it.
+                Some(pending) if committed_to(&pending) => {
+                    home.save_identity_key(&next_stem, &pending)?;
+                    home.remove_identity_key(&pending_stem)?;
+                    Some(pending)
+                }
+                _ => kept,
+            },
+        };
+        let committed = committed
             .with_context(|| format!("pre-rotation is on, but the committed next key ({next_stem}) is missing"))?;
         (committed, Some(Keypair::generate()?))
     } else {
@@ -169,14 +201,31 @@ fn rotate<W: Write>(home: &Home, name: &str, at: Timestamp, output: &Path, out: 
     let hashes = next.as_ref().map(|k| vec![webvh::next_key_hash(&k.public())]);
     let new_log = webvh::rotate_identity(&did, &log, &old, &new, hashes.as_deref(), at)?;
 
-    let retired = current.latest().version_number;
-    home.save_identity_key(&format!("{name}.retired-{retired}"), &old)?;
-    match &next {
-        Some(next) => home.save_identity_key(&next_stem, next)?,
-        None => home.remove_identity_key(&next_stem)?,
+    // The order of the writes keeps every key on disk if one fails (see
+    // #276): the committed next key (`NAME.next`) is replaced only after it
+    // is saved as the active key and the new log is saved, and the fresh
+    // next key, which the new log commits to, is saved beside it first.
+    // Never replace a retired key with a different one: it may be the only
+    // copy of that secret.
+    match home.load_identity_key(&retired_stem)? {
+        Some(kept) if kept.public().to_multibase() != old.public().to_multibase() => {
+            bail!("dids/{retired_stem}.key.json holds a different key; move it aside to rotate")
+        }
+        Some(_) => {}
+        None => home.save_identity_key(&retired_stem, &old)?,
+    }
+    if let Some(next) = &next {
+        home.save_identity_key(&pending_stem, next)?;
     }
     home.save_key(name, &new, true)?;
     home.save_identity(name, &Identity { did: did.clone(), did_log: Some(new_log.clone()), did_document: None })?;
+    match &next {
+        Some(next) => {
+            home.save_identity_key(&next_stem, next)?;
+            home.remove_identity_key(&pending_stem)?;
+        }
+        None => home.remove_identity_key(&next_stem)?,
+    }
     if publish(output, &new_log, out)? {
         return Ok(());
     }

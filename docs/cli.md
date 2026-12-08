@@ -123,6 +123,16 @@ id would make a live lock look stale. If process `<pid>` is not running
 (`ps -p <pid>` on Linux and macOS, `tasklist /FI "PID eq <pid>"` on Windows),
 a crashed run left the file behind: delete it.
 
+### Signed and unsigned copies
+
+A signed credential and an unsigned copy of its atom have the same atom ID.
+The store keeps one record per ID, and a signed one wins: when only an
+unsigned copy is stored, `trust add`, `pull` and `follow` append the signed
+credential and report it as added, and `trust query --signed-only` and the
+lens use it from then on. An unsigned copy added after a signed one is not
+added and changes nothing. The store is never rewritten: both lines stay in
+`atoms.ndjson`.
+
 ### Reading the store
 
 **`trust query`**
