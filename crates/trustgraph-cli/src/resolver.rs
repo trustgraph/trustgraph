@@ -925,6 +925,9 @@ mod tests {
     #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
     use super::*;
+    #[cfg(unix)]
+    use crate::test_fs::create_dir;
+    use crate::test_fs::{create_dir_all, tempdir, write};
     use trustgraph_core::Keypair;
 
     thread_local! {
@@ -940,49 +943,6 @@ mod tests {
         pub(super) static INDEXED_DOCUMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Each warning this thread printed with [`warn`], as printed.
         pub(super) static WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    /// A new temporary directory only its owner can write, whatever the
-    /// umask (#452). [`tempfile::tempdir`] makes one `0777` less the umask,
-    /// so a umask of `002` makes it group-writable, and [`Home`] and the
-    /// cache checks refuse a directory others can write (#417).
-    fn tempdir() -> std::io::Result<tempfile::TempDir> {
-        #[cfg(unix)]
-        {
-            tempfile::Builder::new().permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir()
-        }
-        #[cfg(not(unix))]
-        {
-            tempfile::tempdir()
-        }
-    }
-
-    /// [`fs::create_dir`], making the directory `0755`, as a umask of `022`
-    /// would, whatever the umask (#452).
-    #[cfg(unix)]
-    fn create_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
-        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o755).create(path)
-    }
-
-    /// [`fs::create_dir_all`], making each directory `0755` on Unix, as a
-    /// umask of `022` would, whatever the umask (#452).
-    fn create_dir_all(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
-        builder.create(path)
-    }
-
-    /// [`fs::write`], making a new file `0644` on Unix, as a umask of `022`
-    /// would, whatever the umask (#452).
-    fn write(path: impl AsRef<std::path::Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-        use std::io::Write as _;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
-        options.open(path)?.write_all(contents.as_ref())
     }
 
     /// A fork of the cached log, the same length but with a different last
