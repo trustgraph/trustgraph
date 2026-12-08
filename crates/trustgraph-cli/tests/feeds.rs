@@ -856,5 +856,5 @@ fn a_gzip_index_is_capped_after_decoding() {
     fs::write(&index, padded).unwrap();
     let carol = User::new();
     carol.cmd().args(["follow", &url]).assert().failure().stderr(predicate::str::contains("larger than"));
-    assert!(carol.targets().is_empty());
+    assert_eq!(carol.targets(), Vec::<String>::new());
 }
