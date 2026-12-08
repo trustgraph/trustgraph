@@ -438,8 +438,11 @@ impl Server {
                     Ok(body) => {
                         let mut hasher = DefaultHasher::new();
                         body.hash(&mut hasher);
-                        let etag = format!("\"{:x}\"", hasher.finish());
-                        if if_none_match.as_deref() == Some(etag.as_str()) {
+                        // `<file>.etag`, when present, is the ETag to send instead.
+                        let etag = fs::read_to_string(root.join(format!("{}.etag", path.trim_start_matches('/'))))
+                            .unwrap_or_else(|_| format!("\"{:x}\"", hasher.finish()));
+                        // `If-None-Match: *` matches any current version (RFC 9110).
+                        if if_none_match.as_deref().is_some_and(|tag| tag == etag || tag == "*") {
                             (304, Some(etag), Vec::new())
                         } else {
                             (200, Some(etag), body)
@@ -525,6 +528,49 @@ fn follows_feeds_over_http_with_etags() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("HTTP 404"));
+}
+
+/// An unverified index takes nothing into `following.json`: a stub with the
+/// last digest and `ETag: *` would otherwise pin the old copy, as every later
+/// `If-None-Match: *` is answered 304 (#272).
+#[test]
+fn an_unverified_index_never_sets_the_etag() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &["--well-known"]);
+    let server = Server::serve(site.path().to_path_buf());
+    bob.json_lines(&["follow", &server.url]);
+    let state = bob.json_lines(&["following"]).remove(0);
+    let etag = state["etag"].as_str().unwrap().to_owned();
+    server.take();
+
+    // A forged, unsigned index with the last digest, served with `ETag: *`.
+    let index_path = site.path().join(".well-known/trust/index.json");
+    let index: Json = serde_json::from_str(&fs::read_to_string(&index_path).unwrap()).unwrap();
+    let stub = json!({ "credentialSubject": { "atomsDigest": index["credentialSubject"]["atomsDigest"] } });
+    fs::write(&index_path, stub.to_string()).unwrap();
+    fs::write(site.path().join(".well-known/trust/index.json.etag"), "*").unwrap();
+    assert_eq!(bob.json_lines(&["pull"])[0]["status"], "unchanged");
+    assert_eq!(bob.json_lines(&["following"])[0], state, "nothing from the stub is kept, its ETag included");
+
+    // The host is honest again, with new atoms: the next pull fetches them.
+    fs::remove_file(site.path().join(".well-known/trust/index.json.etag")).unwrap();
+    alice.rate("https://ramen.example", "0.5");
+    alice.publish(site.path(), &["--well-known"]);
+    server.take();
+    let pulled = &bob.json_lines(&["pull"])[0];
+    assert_eq!((pulled["status"].clone(), pulled["added"].clone()), (json!("updated"), json!(1)));
+    let seen = server.take();
+    assert_eq!(seen[0].if_none_match.as_deref(), Some(etag.as_str()), "the last verified ETag is sent");
+    assert_eq!(bob.targets().len(), 2);
+
+    // A `*` (or any other non entity-tag) from a verified index is not kept either.
+    fs::write(site.path().join(".well-known/trust/index.json.etag"), "*").unwrap();
+    alice.rate("https://udon.example", "0.7");
+    alice.publish(site.path(), &["--well-known"]);
+    assert_eq!(bob.json_lines(&["pull"])[0]["status"], "updated");
+    assert_eq!(bob.json_lines(&["following"])[0]["etag"], Json::Null);
 }
 
 /// Runs `trust ARGS` as `user`, resolving did:web and did:webvh DIDs from

@@ -304,7 +304,7 @@ pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
                 );
             }
             let agent = crate::http::agent(Duration::from_secs(300), false)?;
-            let etag = cached.and_then(|c| c.etag.as_deref());
+            let etag = cached.and_then(|c| c.etag.as_deref()).filter(|etag| is_entity_tag(etag));
             let Some((body, etag)) = get(&agent, url, etag, INDEX_LIMIT)? else {
                 return Ok(Fetch::NotModified);
             };
@@ -354,6 +354,18 @@ fn redirect_warning(requested: &str, landed: &ureq::http::Uri) -> Option<String>
     })
 }
 
+/// Whether `etag` is an RFC 9110 entity-tag: `"…"` or `W/"…"`, with only
+/// `etagc` characters between the quotes. Anything else, `*` above all
+/// (which matches every version in `If-None-Match`), is never stored or
+/// sent (#272).
+fn is_entity_tag(etag: &str) -> bool {
+    let opaque = etag.strip_prefix("W/").unwrap_or(etag);
+    opaque.len() >= 2
+        && opaque.starts_with('"')
+        && opaque.ends_with('"')
+        && opaque[1..opaque.len() - 1].bytes().all(|b| b == 0x21 || (0x23..=0x7e).contains(&b) || b >= 0x80)
+}
+
 /// GETs `url`. Returns `None` on `304 Not Modified`.
 fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result<Option<(String, Option<String>)>> {
     let mut request = agent.get(url);
@@ -369,7 +381,12 @@ fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result
         304 if etag.is_some() => return Ok(None),
         status => bail!("fetching {url}: HTTP {status}"),
     }
-    let etag = response.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .filter(|etag| is_entity_tag(etag))
+        .map(str::to_owned);
     let body = response
         .body_mut()
         .with_config()
@@ -450,6 +467,16 @@ impl Following {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_entity_tags_are_kept() {
+        for good in ["\"abc\"", "W/\"abc\"", "\"\""] {
+            assert!(is_entity_tag(good), "{good}");
+        }
+        for bad in ["*", "abc", "\"abc", "W/abc", "\"a\"b\"", "\"a b\"", "w/\"abc\"", ""] {
+            assert!(!is_entity_tag(bad), "{bad}");
+        }
+    }
 
     fn web_url(input: &str) -> String {
         match Location::parse(input).unwrap() {

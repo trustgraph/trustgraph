@@ -862,8 +862,9 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
         Fetch::Fetched(fetched) => fetched,
     };
     let Some(atoms) = fetched.atoms else {
-        // Same digest as last time: nothing new to verify or store.
-        entry.etag = fetched.etag;
+        // Same digest as last time: nothing new to verify or store. The
+        // index was not verified, so nothing from it is kept either, not
+        // even its ETag: a forged stub could pin a stale copy (#272).
         return Ok(unchanged(entry));
     };
     // Check the pinned owner first, so a changed owner is never resolved.

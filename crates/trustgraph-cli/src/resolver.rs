@@ -212,19 +212,55 @@ impl Resolver {
         let witness = if webvh::uses_witnesses(&body) { self.fetch(&web.file_url("did-witness.json"))? } else { None };
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness };
         let log = verify(&entry).with_context(|| format!("resolving {did} from {url}"))?;
-        self.store(&entry);
-        Ok(log)
+        Ok(self.store_webvh(&entry, log, &format!("{url} served")))
     }
 
     /// Verifies a `did:webvh` log given by the user (for example, from a
     /// file), and caches it so that later offline verification can use it.
     /// Later lookups of `did` in this run share the returned value.
+    ///
+    /// As with a fetched log, a log that does not extend the cached one is
+    /// not used: the cached log is kept, and returned ([`Self::store_webvh`]).
     pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<Rc<Resolved>> {
         let verified = webvh::verify_log(did, &log, witness.as_deref(), Some(Timestamp::now()))?;
-        self.store(&Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness });
+        let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness };
+        let verified = self.store_webvh(&entry, verified, "the given log is");
         let resolved = Rc::new(Resolved::Log(verified));
         self.resolved.borrow_mut().insert(did.to_owned(), Ok(Rc::clone(&resolved)));
         Ok(resolved)
+    }
+
+    /// Caches a verified `did:webvh` log, `log` (verified from `entry`), and
+    /// returns the log to use. When the cache already holds a log for the DID
+    /// that verifies, `log` replaces it only if it extends it: it holds every
+    /// cached version, with the same version ids (and so the same entry
+    /// hashes), in the same places. Otherwise the host (or the user) gave a
+    /// shorter or rewritten history, which could bring back a rotated-out
+    /// key: the cached log is kept and returned, and a warning names `source`.
+    fn store_webvh(&self, entry: &Cached, log: DidLog, source: &str) -> DidLog {
+        let did = &entry.did;
+        let prior = self
+            .read_cache(did)
+            .and_then(|c| webvh::verify_log(did, &c.body, c.witness.as_deref(), Some(Timestamp::now())).ok());
+        if let Some(prior) = prior.filter(|prior| !extends(&log, prior)) {
+            eprintln!(
+                "warning: {did}: {source} a log that does not extend the cached one (it is shorter, or its history \
+                 was rewritten: version {} instead of {}); keeping the cached log",
+                log.latest().version_id,
+                prior.latest().version_id,
+            );
+            return prior;
+        }
+        self.store(entry);
+        log
+    }
+
+    /// The cache entry for `did`, if there is one that parses. Not verified.
+    fn read_cache(&self, did: &str) -> Option<Cached> {
+        fs::read_to_string(self.cache_path(did))
+            .ok()
+            .and_then(|json| serde_json::from_str::<Cached>(&json).ok())
+            .filter(|c| c.did == did)
     }
 
     /// A usable cache entry: a fresh one, or (offline) any valid one.
@@ -235,10 +271,7 @@ impl Resolver {
         fresh: impl Fn(&Cached) -> bool,
         valid: impl Fn(&Cached) -> Result<()>,
     ) -> Result<Option<Cached>> {
-        let entry = fs::read_to_string(self.cache_path(did))
-            .ok()
-            .and_then(|json| serde_json::from_str::<Cached>(&json).ok())
-            .filter(|c| c.did == did && valid(c).is_ok());
+        let entry = self.read_cache(did).filter(|c| valid(c).is_ok());
         let bypass = self.bypass_cache.borrow_mut().remove(did);
         match entry {
             Some(_) if bypass && !self.offline => Ok(None),
@@ -379,6 +412,18 @@ impl Resolver {
             },
         }
     }
+}
+
+/// Whether `new` extends `old`: it holds every version of `old`, with the
+/// same version id (`<number>-<entryHash>`) at the same place. Each entry
+/// hash covers the one before it, so this pins the whole shared history.
+fn extends(new: &DidLog, old: &DidLog) -> bool {
+    new.versions.len() >= old.versions.len()
+        && old
+            .versions
+            .iter()
+            .zip(&new.versions)
+            .all(|(old, new)| old.version_number == new.version_number && old.version_id == new.version_id)
 }
 
 #[cfg(test)]
