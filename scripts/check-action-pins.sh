@@ -27,14 +27,24 @@
 # tag holding `,` or `]`: this reads anchor and alias names of letters,
 # digits, `_` and `-`, and `!`, `!!<name>` and `!<name>` tags), a NUL byte, a
 # UTF-16 or UTF-32 byte-order mark, bytes that are not UTF-8, a UTF-8
-# byte-order mark after the file's start, and a CR (not in a CRLF), NEL, LS or
-# PS anywhere: YAML parsers differ on whether those break a line.
+# byte-order mark after the file's start, a CR (not in a CRLF), NEL, LS or PS
+# anywhere (YAML parsers differ on whether those break a line), and
+# collections nested too deep to walk.
 #
 #   usage: scripts/check-action-pins.sh [<workflow>...]
 #   (default: .github/workflows/*.yml and *.yaml)
 #
+# Residual risk: this reads YAML as libyaml does, and GitHub's parser is
+# another implementation. Known differences it does not guard: libyaml reads
+# a quoted value whose later lines start at column 0 (YAML 1.2 wants them
+# indented), and `{uses:a/b@v1}` is a syntax error to libyaml 0.2.1 (exit 2)
+# and one plain key `uses:a/b@v1` to 0.2.5, as to YAML 1.2 (exit 0). A
+# known false fail: libyaml ends a tag at `}` but then wants a blank, so
+# `{k: !a}` is a syntax error (exit 2).
+#
 # Exit 0 when every `uses` value is pinned; 1 when one is not; 2 when a file
-# cannot be read or parsed as above, there are no files, or Ruby is missing.
+# cannot be read or parsed as above, there are no files, or Ruby or its Psych
+# library is missing.
 # Needs `ruby` (2.6 or newer) on PATH: GitHub's Ubuntu runners have it.
 #
 # Tests: scripts/test/test_check_action_pins.sh.
