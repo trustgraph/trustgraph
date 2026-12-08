@@ -301,6 +301,13 @@ impl Resolver {
             return Ok(prior);
         }
         if lock.is_some() {
+            // Tests check the lock is still held at the write (#320).
+            #[cfg(test)]
+            tests::LOCKED_AT_WRITE.with(|seen| {
+                let mut lock_file = path.clone().into_os_string();
+                lock_file.push(".lock");
+                seen.borrow_mut().push(std::path::Path::new(&lock_file).exists());
+            });
             self.store(entry);
         }
         Ok(log)
@@ -518,6 +525,10 @@ mod tests {
         /// How many times this thread verified a `did:webvh` log in
         /// [`Resolver::resolve_webvh`].
         pub(super) static VERIFIED_LOGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// For each `did:webvh` log this thread cached in
+        /// [`Resolver::store_webvh`], whether the DID's lock file existed
+        /// at the write.
+        pub(super) static LOCKED_AT_WRITE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// A fork of the cached log, the same length but with a different last
@@ -590,6 +601,37 @@ mod tests {
 
         assert_eq!(racer.join().unwrap(), v2_id, "the racing run uses the log cached meanwhile");
         assert_eq!(resolver.read_cache(&did).unwrap().body, v2, "and the cache keeps it");
+    }
+
+    /// The DID's cache lock is still held when [`Resolver::store_webvh`]
+    /// writes the log it checked (#320): a lock taken and dropped before
+    /// the write would let another run cache a log in between that the
+    /// written one does not extend.
+    #[test]
+    fn the_webvh_cache_lock_is_held_at_the_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[13; 32]), Keypair::from_seed(&[14; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let v2 = webvh::rotate_identity(
+            &did,
+            &v1,
+            &first,
+            &second,
+            None,
+            created.checked_add(SignedDuration::from_hours(24)).unwrap(),
+        )
+        .unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+        LOCKED_AT_WRITE.with(|seen| seen.borrow_mut().clear());
+        resolver.add_webvh_log(&did, v1, None).unwrap();
+        resolver.add_webvh_log(&did, v2.clone(), None).unwrap();
+        assert_eq!(LOCKED_AT_WRITE.with(|seen| seen.borrow().clone()), [true, true], "both writes held the lock");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, v2);
+        let mut lock_file = resolver.cache_path(&did).into_os_string();
+        lock_file.push(".lock");
+        assert!(!std::path::Path::new(&lock_file).exists(), "and released it after");
     }
 
     /// A repeat lookup of a `did:webvh` shares the memo's value: no copy of
