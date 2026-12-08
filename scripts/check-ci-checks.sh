@@ -16,7 +16,8 @@
 # (include, exclude, a list that is not inline, a nested or empty value, a
 # matrix job with no name, a `strategy:` not written as a block) is an
 # error, never a guess. So is an unquoted value YAML reads as a number other
-# than a plain integer, a boolean or null (`3.10` is the number 3.1): quote
+# than a plain integer, a boolean or null (`3.10` is the number 3.1), or
+# one that starts with a YAML indicator (`*a`, `&a x`, `!!str x`): quote
 # it, and the name has the text as written.
 #
 # AOS_CI_CHECKS_DEFAULT is split on spaces (here and in the pr-skills
@@ -203,6 +204,7 @@ ci_names=$(awk -v q="'" '
       part = trim(parts[j]); c = substr(part, 1, 1)
       if ((c == "\"" || c == q) && (length(part) < 2 || substr(part, length(part), 1) != c)) fail("job `" job "`: matrix." key ": a comma inside a quoted value is not supported")
       if (unquote(part) == "") fail("job `" job "`: matrix." key " has an empty value")
+      if (c != "\"" && c != q && part ~ /^([&*!|>%@`]|[-?:]([ \t]|$))/) fail("job `" job "`: matrix." key ": `" part "` starts with a YAML indicator (an alias, anchor or tag is not its text): quote it")
       if (c != "\"" && c != q && nonstring(part)) fail("job `" job "`: matrix." key ": YAML reads `" part "` as a number, boolean or null, not as written: quote it")
     }
     matrix[key] = vals; nkeys++; mkeys[nkeys] = key

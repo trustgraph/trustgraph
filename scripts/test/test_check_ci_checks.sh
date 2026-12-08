@@ -374,6 +374,11 @@ NS="as a number, boolean or null, not as written: quote it"
 for v in 3.10 022 1e3 -1 .5 1_000 0x1F 1:20 .inf .NaN true No off '~' null 1234567890123456; do
   bad_last "unquoted matrix value $v" "YAML reads \`$v\` $NS" "  bad:\n    name: bad\n    strategy:\n      matrix:\n        v: [$v]\n"
 done
+# An unquoted value that starts with a YAML indicator (alias, anchor, tag)
+# is not its text either.
+for v in '*a' '&a x' '!!str 3.10'; do
+  bad_last "matrix value $v" "\`$v\` starts with a YAML indicator" "  bad:\n    name: bad\n    strategy:\n      matrix:\n        v: [$v]\n"
+done
 # shellcheck disable=SC2016 # ${{ }} is workflow text, not shell
 printf 'jobs:\n  t:\n    name: t-${{ matrix.v }}\n    strategy:\n      matrix:\n        v: [22, "3.10", '"'"'true'"'"', 18.x, 1.2.3, v3.10]\n  coverage:\n    name: coverage\n' > "$WF"
 set_env "t-22 t-3.10 t-true t-18.x t-1.2.3 t-v3.10"
