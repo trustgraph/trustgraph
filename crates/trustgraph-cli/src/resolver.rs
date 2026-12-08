@@ -75,6 +75,12 @@ struct Cached {
 /// A cache file: the [`Cached`] entry and, for a `did:webvh` log, `served`,
 /// the version id of the longest log its domain served (#391, S-4). A log
 /// given with `--log` may extend that log, and is never marked as fetched.
+///
+/// A `did:webvh` file always has the `served` field, `null` when the domain
+/// served nothing yet ([`Resolver::write_cache`]). One without the field was
+/// written before #408, when a missing field could also mean a log the
+/// domain served: it is read as a cache miss (#416,
+/// [`Resolver::read_cache_file`]), so it is fetched again and replaced.
 #[derive(Debug, Serialize, Deserialize)]
 struct CacheFile<E> {
     #[serde(flatten)]
@@ -83,14 +89,9 @@ struct CacheFile<E> {
     served: Option<String>,
 }
 
-impl CacheFile<Cached> {
-    /// The version id of the longest log the domain served, given `entry`'s
-    /// verified log. A file written before `served` was kept reads as the
-    /// whole log if it was fetched, and as none if it was given.
-    fn served(&self, log: &DidLog) -> Option<String> {
-        let fetched = self.entry.fetched != Timestamp::UNIX_EPOCH;
-        self.served.clone().or_else(|| fetched.then(|| log.latest().version_id.clone()))
-    }
+/// Whether `did` is a `did:webvh`, whose cache file keeps `served`.
+fn is_webvh(did: &str) -> bool {
+    Method::of(did).is_ok_and(|m| m == Method::WebVh)
 }
 
 #[derive(Debug)]
@@ -107,8 +108,8 @@ pub struct Resolver {
     /// DIDs whose next resolution skips the cache (and `resolved`).
     bypass_cache: RefCell<HashSet<String>>,
     /// DIDs this run warned about a cache another user could fill
-    /// ([`Self::cache_usable`]), so each is warned about once (#406).
-    #[cfg(unix)]
+    /// ([`Self::cache_usable`], #406) or a cache entry it refused to read
+    /// ([`Self::read_cache_file`], #418), so each is warned about once.
     cache_refused: RefCell<HashSet<String>>,
     /// What each `did:web` and `did:webvh` resolved to in this run, or why
     /// it did not resolve. Shared, so a hit costs a reference count, not a
@@ -136,7 +137,6 @@ impl Resolver {
             agent: OnceCell::new(),
             fetched: RefCell::default(),
             bypass_cache: RefCell::default(),
-            #[cfg(unix)]
             cache_refused: RefCell::default(),
             resolved: RefCell::default(),
             indexes: DocumentIndexes::default(),
@@ -232,7 +232,7 @@ impl Resolver {
             Ok(doc)
         };
         let fresh = |c: &Cached, _: &DidDocument| fetched_within(c, WEB_TTL);
-        if let Cache::Use(document) = self.cached(did, fresh, |c| parse(&c.body))? {
+        if let Cache::Use(document) = self.cached(did, fresh, |c| parse(&c.body), |_| None)? {
             return Ok(Resolved::Document(Box::new(document)));
         }
         let url = did.parse::<WebDid>()?.document_url();
@@ -245,18 +245,11 @@ impl Resolver {
     }
 
     fn resolve_webvh(&self, did: &str) -> Result<DidLog> {
-        let verify = |c: &Cached| verify_webvh(c);
-        // A cached log is verified once per lookup (#274): its freshness
-        // reads the TTL from the log already verified, and a refetch hands
-        // that log to `store_webvh` as the one a fetched log must extend.
-        let fresh = |c: &Cached, log: &DidLog| {
-            let ttl = SignedDuration::from_secs(i64::try_from(log.parameters().ttl).unwrap_or(i64::MAX));
-            fetched_within(c, ttl.min(MAX_WEBVH_TTL))
-        };
-        let prior = match self.cached(did, fresh, |c| verify(c).map_err(Into::into))? {
+        let prior = match self.cached_webvh(did)? {
             Cache::Use(log) => return Ok(log),
             Cache::Refetch(prior) => prior,
         };
+        let verify = |c: &Cached| verify_webvh(c);
         let web: WebDid = did.parse()?;
         let url = web.document_url();
         self.fetched.borrow_mut().insert(did.to_owned());
@@ -269,6 +262,20 @@ impl Resolver {
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness };
         let log = verify(&entry).with_context(|| format!("resolving {did} from {url}"))?;
         self.store_webvh(&entry, log, prior, &format!("{url} served"))
+    }
+
+    /// [`Self::cached`] for a `did:webvh` log. A cached log is verified once
+    /// per lookup (#274): its freshness reads the TTL from the log already
+    /// verified, and a refetch hands that log to [`Self::store_webvh`] as
+    /// the one a fetched log must extend. A cached log that is valid but
+    /// for the clock (the local clock runs behind its last `versionTime`) is
+    /// not used, but is still that floor (#419, [`verify_webvh_floor`]).
+    fn cached_webvh(&self, did: &str) -> Result<Cache<DidLog>> {
+        let fresh = |c: &Cached, log: &DidLog| {
+            let ttl = SignedDuration::from_secs(i64::try_from(log.parameters().ttl).unwrap_or(i64::MAX));
+            fetched_within(c, ttl.min(MAX_WEBVH_TTL))
+        };
+        self.cached(did, fresh, |c| verify_webvh(c).map_err(Into::into), |c| verify_webvh_floor(c).ok())
     }
 
     /// Verifies a `did:webvh` log given by the user (for example, from a
@@ -370,9 +377,12 @@ impl Resolver {
             (Some(now), Some((seen, log))) if now.entry.body == seen.body && now.entry.witness == seen.witness => {
                 Some((now, log))
             }
-            (Some(now), _) => verify_webvh(&now.entry).ok().map(|log| (now, log)),
+            // The cached log is only the floor here, so it is checked
+            // without the clock (#419): a clock behind its last version
+            // must not make it absent, and let any log in.
+            (Some(now), _) => verify_webvh_floor(&now.entry).ok().map(|log| (now, log)),
         };
-        let served = prior.as_ref().and_then(|(file, log)| file.served(log));
+        let served = prior.as_ref().and_then(|(file, _)| file.served.clone());
         // The rule (#391, S-4): with S the longest log the domain served, C
         // the cached log and N this one, N is taken only if it extends S,
         // and either extends C or comes from the domain and is not an older
@@ -439,19 +449,30 @@ impl Resolver {
     }
 
     /// The cache file for `did`, as [`Self::read_cache`] reads it.
+    ///
+    /// A refused entry is warned about once per DID per run (#418): a
+    /// `did:webvh` lookup reads the entry twice. A `did:webvh` entry with no
+    /// `served` field was written before #408, and is a cache miss (#416,
+    /// [`CacheFile`]).
     fn read_cache_file(&self, did: &str) -> Option<CacheFile<Cached>> {
         if !self.cache_usable(did) {
             return None;
         }
-        match crate::io::read_json_file::<CacheFile<Cached>>(&self.cache_path(did)) {
-            Ok(cached) => cached.filter(|c| c.entry.did == did),
+        let json = match crate::io::read_json_file::<Json>(&self.cache_path(did)) {
+            Ok(json) => json?,
             // An entry that does not parse is only stale.
-            Err(e) if e.root_cause().is::<serde_json::Error>() => None,
+            Err(e) if e.root_cause().is::<serde_json::Error>() => return None,
             Err(e) => {
-                warn(&format!("not using the cached copy of {did}: {e:#}"));
-                None
+                if self.cache_refused.borrow_mut().insert(did.to_owned()) {
+                    warn(&format!("not using the cached copy of {did}: {e:#}"));
+                }
+                return None;
             }
+        };
+        if is_webvh(did) && json.get("served").is_none() {
+            return None;
         }
+        serde_json::from_value::<CacheFile<Cached>>(json).ok().filter(|c| c.entry.did == did)
     }
 
     /// Whether the DID cache may be read or written for `did`. On Unix it
@@ -502,20 +523,30 @@ impl Resolver {
     /// a stale entry, or one [`Self::with_resolved`] bypasses, returns
     /// [`Cache::Refetch`] with the valid entry, if any, so the DID is
     /// fetched again without reading the cache a second time.
+    ///
+    /// An entry `valid` refuses is not used, but online it is still the
+    /// value to refetch against when `floor` accepts it: for a `did:webvh`
+    /// log that is valid but for the clock (#419).
     fn cached<T>(
         &self,
         did: &str,
         fresh: impl Fn(&Cached, &T) -> bool,
         valid: impl Fn(&Cached) -> Result<T>,
+        floor: impl Fn(&Cached) -> Option<T>,
     ) -> Result<Cache<T>> {
-        let entry = self.read_cache(did).and_then(|c| valid(&c).ok().map(|value| (c, value)));
+        let entry = self.read_cache(did).map(|c| {
+            let value = valid(&c).map_err(|_| floor(&c));
+            (c, value)
+        });
         let bypass = self.bypass_cache.borrow_mut().remove(did) && !self.offline;
         match entry {
-            Some((entry, value)) if !bypass && (self.offline || fresh(&entry, &value)) => Ok(Cache::Use(value)),
-            None if self.offline => bail!(
+            Some((entry, Ok(value))) if !bypass && (self.offline || fresh(&entry, &value)) => Ok(Cache::Use(value)),
+            Some((entry, Ok(value) | Err(Some(value)))) if !self.offline => Ok(Cache::Refetch(Some((entry, value)))),
+            // Offline, a valid entry was used above.
+            _ if self.offline => bail!(
                 "offline: {did} is not in the cache (resolve it once online, or use `trust did resolve {did} --log FILE`)"
             ),
-            entry => Ok(Cache::Refetch(entry)),
+            _ => Ok(Cache::Refetch(None)),
         }
     }
 
@@ -536,12 +567,21 @@ impl Resolver {
     }
 
     /// Caching is best effort: a failure only costs a fetch next time.
+    ///
+    /// A `did:webvh` log is cached by [`Self::store_webvh`]; one stored here
+    /// as fetched is recorded as the log its domain served, and one never
+    /// fetched as none (as a file without `served` read before #416).
     fn store(&self, entry: &Cached) {
-        self.write_cache(entry, None);
+        let fetched = entry.fetched != Timestamp::UNIX_EPOCH;
+        let served = (fetched && is_webvh(&entry.did))
+            .then(|| verify_webvh_floor(entry).ok().map(|log| log.latest().version_id.clone()))
+            .flatten();
+        self.write_cache(entry, served);
     }
 
     /// Writes `entry`'s cache file, with `served` (see [`CacheFile`]), as
-    /// [`Self::store`] does.
+    /// [`Self::store`] does. A `did:webvh` file always has the field, `null`
+    /// when `served` is `None` (#416).
     fn write_cache(&self, entry: &Cached, served: Option<String>) {
         let path = self.cache_path(&entry.did);
         // Never into a cache another user could fill (#406): skipped, and
@@ -552,7 +592,10 @@ impl Resolver {
         }
         let written = crate::io::create_dir_keeping(&self.cache_dir).and_then(|()| {
             // Whole or not at all: a crash never leaves half an entry (#289).
-            let file = CacheFile { entry, served };
+            let mut file = serde_json::to_value(CacheFile { entry, served }).unwrap_or_default();
+            if let Some(fields) = file.as_object_mut().filter(|_| is_webvh(&entry.did)) {
+                fields.entry("served").or_insert(Json::Null);
+            }
             crate::io::write_atomic(&path, &serde_json::to_vec(&file).unwrap_or_default(), crate::io::FileMode::Home)
         });
         if let Err(e) = written {
@@ -772,11 +815,24 @@ fn warn(message: &str) {
 }
 
 /// Verifies a `did:webvh` log as fetched or cached, as of now. Every
-/// verify in this module goes through here, so the tests can count them.
+/// verify in this module goes through here (or [`verify_webvh_floor`]), so
+/// the tests can count them.
 fn verify_webvh(entry: &Cached) -> trustgraph_core::Result<DidLog> {
     #[cfg(test)]
     tests::VERIFIED_LOGS.with(|n| n.set(n.get() + 1));
     webvh::verify_log(&entry.did, &entry.body, entry.witness.as_deref(), Some(Timestamp::now()))
+}
+
+/// Verifies a cached `did:webvh` log as the floor a new log must extend,
+/// with no clock bound (#419): it was verified as of its fetch when it was
+/// cached, and the entry is owner-checked. With the bound, a local clock
+/// running behind its last `versionTime` made it absent, so any log the
+/// host served replaced it, and became `served`. A log used, or newly
+/// fetched, keeps the bound ([`verify_webvh`]).
+fn verify_webvh_floor(entry: &Cached) -> trustgraph_core::Result<DidLog> {
+    #[cfg(test)]
+    tests::VERIFIED_LOGS.with(|n| n.set(n.get() + 1));
+    webvh::verify_log(&entry.did, &entry.body, entry.witness.as_deref(), None)
 }
 
 /// True if `origin` is a loopback `http://` origin: a scheme, a host of
@@ -1822,5 +1878,144 @@ mod tests {
         let refusal = format!("refusing to use {}: it is a symbolic link", home.cache_dir().display());
         assert!(warnings.iter().all(|w| w.contains(&refusal)), "{warnings:?}");
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing is made through the link");
+    }
+
+    /// #419 (arc4 S-5): a log the domain served, cached and dated ahead of
+    /// the local clock (here v2, dated two hours from now, as when the
+    /// clock was set back), is not used, but stays the floor a new log must
+    /// extend: online it is what the DID is refetched against, and the
+    /// host's fork of v1 is refused with a warning, fetched or given with
+    /// `--log`. The cache and `served` are unchanged.
+    #[test]
+    fn a_cached_log_dated_ahead_of_the_clock_still_refuses_a_fork() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let keys = [31, 32, 33].map(|seed| Keypair::from_seed(&[seed; 32]));
+        let now = Timestamp::now();
+        let at = |hours: i64| now.checked_add(SignedDuration::from_hours(hours)).unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &keys[0], &[], false, at(-5)).unwrap();
+        let v2 = webvh::rotate_identity(&did, &v1, &keys[0], &keys[1], None, at(2)).unwrap();
+        let fork = webvh::rotate_identity(&did, &v1, &keys[0], &keys[2], None, at(-1)).unwrap();
+        let id = |log: &str| webvh::verify_log(&did, log, None, None).unwrap().latest().version_id.clone();
+        assert!(webvh::verify_log(&did, &v2, None, Some(now)).is_err(), "v2 is ahead of the clock");
+
+        // v2, as its domain served it a day ago: stale, so refetched.
+        let stale = Cached { did: did.clone(), fetched: at(-25), body: v2.clone(), witness: None };
+        Resolver::new(&home, true).unwrap().write_cache(&stale, Some(id(&v2)));
+        let unchanged = || {
+            let file = Resolver::new(&home, true).unwrap().read_cache_file(&did).unwrap();
+            assert_eq!((file.entry.body, file.served), (v2.clone(), Some(id(&v2))), "the cache is unchanged");
+        };
+        let refetch = Resolver::new(&home, false).unwrap().cached_webvh(&did).unwrap();
+        assert!(matches!(refetch, Cache::Refetch(Some(_))), "v2 is the floor of the refetch");
+
+        let mut online = Resolver::new(&home, false).unwrap();
+        online.origin_override = Some(serve(fork.clone()));
+        take_warnings();
+        let Resolved::Log(log) = &*online.resolve(&did).unwrap() else { panic!("a did:webvh resolves to a log") };
+        assert_eq!(log.latest().version_id, id(&v2), "the host's fork is refused");
+        let warnings = take_warnings();
+        assert!(warnings.len() == 1 && warnings[0].contains("does not extend the cached one"), "{warnings:?}");
+        unchanged();
+
+        let kept = Resolver::new(&home, true).unwrap().add_webvh_log(&did, fork, None).unwrap();
+        let Resolved::Log(kept) = &*kept else { panic!("a did:webvh resolves to a log") };
+        assert_eq!(kept.latest().version_id, id(&v2), "the fork given with `--log` is refused");
+        let warnings = take_warnings();
+        assert!(warnings.len() == 1 && warnings[0].contains("does not extend the cached one"), "{warnings:?}");
+        unchanged();
+    }
+
+    /// #416: a `did:webvh` entry with no `served` field, as written before
+    /// #408 (here a fork of v2 given with `--log`, read then as "the domain
+    /// served nothing"), is a cache miss: offline the DID is not in the
+    /// cache, and online the domain's log replaces it, with no warning, and
+    /// is written with `served`.
+    #[test]
+    fn a_webvh_entry_with_no_served_field_is_a_cache_miss() {
+        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+        fs::create_dir_all(&resolver.cache_dir).unwrap();
+        let entry =
+            Cached { did: h.did.clone(), fetched: Timestamp::UNIX_EPOCH, body: h.v3_fork.clone(), witness: None };
+        fs::write(resolver.cache_path(&h.did), serde_json::to_vec(&entry).unwrap()).unwrap();
+        assert!(resolver.read_cache_file(&h.did).is_none(), "the entry is not read");
+        let err = format!("{:#}", resolver.resolve(&h.did).unwrap_err());
+        assert!(err.contains("not in the cache"), "{err}");
+
+        take_warnings();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2), "the domain's log replaces the entry");
+        assert_eq!(take_warnings(), Vec::<String>::new());
+        assert_eq!(h.served_field(&home), Some(h.id(&h.v2)));
+    }
+
+    /// #416: a `did:webvh` log given with `--log` is written with
+    /// `"served": null` (the domain served nothing yet), so it is used
+    /// offline. A `did:web` entry keeps no `served` field.
+    #[test]
+    fn a_given_webvh_log_is_written_with_a_null_served_field_and_used_offline() {
+        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        h.give(&home, &h.v3);
+        let resolver = Resolver::new(&home, true).unwrap();
+        let raw = |did: &str| -> Json { serde_json::from_slice(&fs::read(resolver.cache_path(did)).unwrap()).unwrap() };
+        let file = raw(&h.did);
+        assert_eq!(file.get("served"), Some(&Json::Null), "{file}");
+        let Resolved::Log(log) = &*resolver.resolve(&h.did).unwrap() else { panic!("a did:webvh resolves to a log") };
+        assert_eq!(log.latest().version_id, h.id(&h.v3), "the given log is used offline");
+
+        let did = "did:web:example.com";
+        resolver_with(&home, &issuer_document(did, 0));
+        assert_eq!(raw(did).get("served"), None);
+    }
+
+    /// #418: on Unix, a cache entry refused as it is read (here a symbolic
+    /// link, refused by the same read that refuses an entry another user
+    /// owns) is warned about once per DID per run, though a `did:webvh`
+    /// lookup reads its entry twice (before its fetch and under the lock).
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_cache_entry_warns_once_per_lookup() {
+        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        h.give(&home, &h.v2);
+        let path = Resolver::new(&home, true).unwrap().cache_path(&h.did);
+        let planted = tmp.path().join("planted.json");
+        fs::rename(&path, &planted).unwrap();
+        std::os::unix::fs::symlink(&planted, &path).unwrap();
+        take_warnings();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2), "the domain's log is used");
+        let warnings = take_warnings();
+        assert!(
+            warnings.len() == 1 && warnings[0].contains(&format!("not using the cached copy of {}", h.did)),
+            "{warnings:?}"
+        );
+    }
+
+    /// #418: on Unix, with a trust home another user owns and no `cache/`
+    /// yet, a `did:web` lookup warns once and makes nothing in the home:
+    /// [`Resolver::write_cache`], as [`Resolver::store_webvh`] does, checks
+    /// the cache before it makes the cache directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_did_web_lookup_makes_no_cache_dir_in_a_home_another_user_owns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().join("home"))).unwrap();
+        fs::create_dir(home.dir()).unwrap();
+        let did = "did:web:example.com";
+        let mut resolver = Resolver::new(&home, false).unwrap();
+        resolver.origin_override = Some(serve(issuer_document(did, 0).to_string()));
+        let _other = crate::io::AsUser::other();
+        take_warnings();
+        resolver.resolve(did).unwrap();
+        let warnings = take_warnings();
+        assert!(
+            warnings.len() == 1
+                && warnings[0].contains(&format!("not using the cached copy of {did}"))
+                && warnings[0].contains("another user"),
+            "{warnings:?}"
+        );
+        assert!(!home.cache_dir().exists(), "no cache directory is made");
     }
 }

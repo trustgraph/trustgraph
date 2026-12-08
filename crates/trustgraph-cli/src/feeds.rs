@@ -293,16 +293,21 @@ pub enum Fetch {
 /// `atoms.ndjson`). Only a regular file is read, and on Unix it is opened
 /// without blocking, so a FIFO there is refused, never waited on (#402).
 /// Its owner is not checked: a local feed may be another user's
-/// ([`crate::io::open_any_owner_file`]).
-fn read_local(path: &Path) -> Result<String> {
+/// ([`crate::io::open_any_owner_file`]). So, as for a web feed, at most
+/// `limit` bytes are read ([`INDEX_LIMIT`], [`ATOMS_LIMIT`]): a larger
+/// file, even a sparse one, is refused with an error naming it (#420).
+fn read_local(path: &Path, limit: u64) -> Result<String> {
     use std::io::Read;
     let reading = || format!("reading {}", path.display());
-    let Some(mut file) = crate::io::open_any_owner_file(path)? else {
+    let Some(file) = crate::io::open_any_owner_file(path)? else {
         bail!("reading {}: there is no such file", path.display());
     };
-    let mut text = String::new();
-    file.read_to_string(&mut text).with_context(reading)?;
-    Ok(text)
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).with_context(reading)?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
+        bail!("reading {}: it is over the {} MiB limit for a feed's file", path.display(), limit / (1024 * 1024));
+    }
+    String::from_utf8(bytes).with_context(reading)
 }
 
 /// Fetches a feed. `cached` is what the last pull saw: its `ETag` is sent as
@@ -311,9 +316,9 @@ fn read_local(path: &Path) -> Result<String> {
 pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
     match location {
         Location::Local(path) => {
-            let index = read_index(&read_local(path)?).with_context(|| path.display().to_string())?;
+            let index = read_index(&read_local(path, INDEX_LIMIT)?).with_context(|| path.display().to_string())?;
             let atoms_path = path.with_file_name(ATOMS_FILE);
-            let atoms = if unchanged(&index, cached) { None } else { Some(read_local(&atoms_path)?) };
+            let atoms = if unchanged(&index, cached) { None } else { Some(read_local(&atoms_path, ATOMS_LIMIT)?) };
             Ok(Fetch::Fetched(Fetched { index, atoms, etag: None }))
         }
         Location::Web(url) => {
@@ -875,5 +880,31 @@ mod tests {
             panic!("a local feed is never NotModified");
         };
         assert_eq!(fetched.atoms.as_deref(), Some("the atoms\n"));
+    }
+
+    /// #420: a followed local feed's files are read up to the web path's
+    /// limits and no further. A larger `index.json` or `atoms.ndjson` (here
+    /// sparse, as another user's could be at no cost to them) is refused,
+    /// naming it, before it is read into memory.
+    #[test]
+    fn a_local_feed_over_the_size_limits_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join(INDEX_FILE);
+        let atoms = dir.path().join(ATOMS_FILE);
+        let local = Location::Local(index.clone());
+        let refused = || format!("{:#}", fetch(&local, None).unwrap_err());
+        fs::File::create(&index).unwrap().set_len(INDEX_LIMIT + 1).unwrap();
+        let err = refused();
+        assert!(err.contains(&format!("reading {}: it is over the 1 MiB limit", index.display())), "{err}");
+        fs::write(&index, "{}").unwrap();
+        fs::File::create(&atoms).unwrap().set_len(ATOMS_LIMIT).unwrap();
+        let Fetch::Fetched(fetched) = fetch(&local, None).unwrap() else {
+            panic!("a local feed is never NotModified");
+        };
+        let at_limit = usize::try_from(ATOMS_LIMIT).unwrap();
+        assert_eq!(fetched.atoms.map(|text| text.len()), Some(at_limit), "a file at the limit is read");
+        fs::OpenOptions::new().write(true).open(&atoms).unwrap().set_len(ATOMS_LIMIT + 1).unwrap();
+        let err = refused();
+        assert!(err.contains(&format!("reading {}: it is over the 64 MiB limit", atoms.display())), "{err}");
     }
 }
