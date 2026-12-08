@@ -289,20 +289,31 @@ pub enum Fetch {
     Fetched(Fetched),
 }
 
+/// The text of a followed local feed's file at `path` (its `index.json` or
+/// `atoms.ndjson`). Only a regular file is read, and on Unix it is opened
+/// without blocking, so a FIFO there is refused, never waited on (#402).
+/// Its owner is not checked: a local feed may be another user's
+/// ([`crate::io::open_any_owner_file`]).
+fn read_local(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let reading = || format!("reading {}", path.display());
+    let Some(mut file) = crate::io::open_any_owner_file(path)? else {
+        bail!("reading {}: there is no such file", path.display());
+    };
+    let mut text = String::new();
+    file.read_to_string(&mut text).with_context(reading)?;
+    Ok(text)
+}
+
 /// Fetches a feed. `cached` is what the last pull saw: its `ETag` is sent as
 /// `If-None-Match`, and if the index still has the same digest, the atoms
 /// are not downloaded again.
 pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
     match location {
         Location::Local(path) => {
-            let index = read_index(&fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?)
-                .with_context(|| path.display().to_string())?;
+            let index = read_index(&read_local(path)?).with_context(|| path.display().to_string())?;
             let atoms_path = path.with_file_name(ATOMS_FILE);
-            let atoms = if unchanged(&index, cached) {
-                None
-            } else {
-                Some(fs::read_to_string(&atoms_path).with_context(|| format!("reading {}", atoms_path.display()))?)
-            };
+            let atoms = if unchanged(&index, cached) { None } else { Some(read_local(&atoms_path)?) };
             Ok(Fetch::Fetched(Fetched { index, atoms, etag: None }))
         }
         Location::Web(url) => {
@@ -815,5 +826,32 @@ mod tests {
         let warning = redirect_warning("https://example.com/feed/index.json", &landed).unwrap();
         assert!(warning.contains("(http://***@example.com/x)"), "{warning}");
         assert!(!warning.contains("b/c") && !warning.contains("u:a"), "{warning}");
+    }
+
+    /// #402: a FIFO at a followed local feed's `index.json` or
+    /// `atoms.ndjson` is refused at once, naming it: never waited on for a
+    /// writer. Each fetch runs on its own thread, so one that blocks fails
+    /// the test instead of hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_a_local_feed_is_refused_not_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo_index = dir.path().join("a").join(INDEX_FILE);
+        let fifo_atoms = dir.path().join("b").join(ATOMS_FILE);
+        let regular_index = fifo_atoms.with_file_name(INDEX_FILE);
+        for fifo in [&fifo_index, &fifo_atoms] {
+            fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(fifo).status().unwrap().success(), "mkfifo");
+        }
+        fs::write(&regular_index, "{}").unwrap();
+        for (index, fifo) in [(fifo_index.clone(), &fifo_index), (regular_index, &fifo_atoms)] {
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                sent.send(fetch(&Location::Local(index), None).map(drop).map_err(|e| format!("{e:#}")))
+            });
+            let result = received.recv_timeout(Duration::from_secs(10));
+            let err = result.unwrap_or_else(|_| panic!("{}: waited on the FIFO", fifo.display())).unwrap_err();
+            assert!(err.contains(&format!("opening {}: it is not a regular file", fifo.display())), "{err}");
+        }
     }
 }
