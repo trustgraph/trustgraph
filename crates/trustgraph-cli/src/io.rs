@@ -801,6 +801,7 @@ fn check_ownership_on(home: &Path, dir: &Path) -> io::Result<()> {
 /// Unix tests, a `Noowners` guard stands in for a real volume, which CI
 /// does not have.
 #[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg_attr(not(target_os = "macos"), allow(clippy::unnecessary_wraps))] // Only `statfs` fails.
 fn noowners_volume(dir: &Path) -> io::Result<Option<String>> {
     #[cfg(all(test, unix))]
     if let Some(mount) = TEST_NOOWNERS.with(|mount| mount.borrow().clone()) {
