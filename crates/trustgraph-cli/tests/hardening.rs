@@ -648,3 +648,34 @@ fn a_contact_name_over_64_bytes_warns_on_load() {
     assert!(err.contains(&format!("`{long}` is not a valid contact name")), "{err}");
     assert!(env.stderr(&["contact", "rm", &long]).contains("names may contain only"));
 }
+
+/// #344 (S-11): `trust pull`'s stdout JSON `error` escapes what a feed host
+/// put in it, as its stderr line does. Core echoes a feed's property names
+/// as they are, and `serde_json` escapes only the C0 controls, so a C1
+/// control (`\u{9b}`, a CSI) or a bidi override would be printed raw.
+#[test]
+fn control_characters_from_a_feed_never_reach_stdout() {
+    let env = Env::new();
+    let site = tempfile::tempdir().unwrap();
+    let issuer = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    let digest = trustgraph_core::feed::digest("").to_string();
+    let index = serde_json::json!({
+        "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"],
+        "type": ["VerifiableCredential", "TrustFeedCredential"],
+        "issuer": issuer,
+        "validFrom": "2026-01-01T00:00:00Z",
+        "credentialSubject": { "id": issuer, "atomCount": 0, "atomsDigest": digest },
+        "proof": {},
+        "\u{9b}2K\u{202e}": true,
+    });
+    std::fs::write(site.path().join("index.json"), index.to_string()).unwrap();
+    std::fs::write(site.path().join("atoms.ndjson"), "").unwrap();
+    let feed = site.path().to_str().unwrap();
+    let following = serde_json::json!({ "feeds": [{ "feed": feed }] });
+    std::fs::write(env.home.path().join("following.json"), following.to_string()).unwrap();
+    let out = env.cmd().arg("pull").write_stdin("").assert().failure().get_output().clone();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let error = serde_json::from_str::<serde_json::Value>(stdout.trim()).unwrap()["error"].as_str().unwrap().to_owned();
+    assert!(error.contains(r"\u{9b}2K\u{202e}"), "{error}");
+    assert!(!stdout.contains('\u{9b}') && !stdout.contains('\u{202e}'), "{stdout:?}");
+}

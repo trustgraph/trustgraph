@@ -266,6 +266,8 @@ fn a_shorter_webvh_log_never_replaces_the_cached_one() {
     assert_eq!(result["valid"], false, "{result}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("does not extend the cached one"), "{stderr}");
+    // An older copy: no `did forget` advice, which would take it (#344, S-10).
+    assert!(stderr.contains("an older copy of the cached log") && !stderr.contains("did forget"), "{stderr}");
     assert_eq!(env.verify(&["--offline"], &forged)[0]["valid"], false, "the cache still holds the rotated log");
     assert_eq!(env.json(&["--offline", "did", "resolve", &did], "")[0]["didDocumentMetadata"]["versionNumber"], 2);
 
@@ -276,7 +278,8 @@ fn a_shorter_webvh_log_never_replaces_the_cached_one() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"versionNumber\":2"))
-        .stderr(predicate::str::contains("does not extend the cached one"));
+        .stderr(predicate::str::contains("does not extend the cached one"))
+        .stderr(predicate::str::contains("an older copy").and(predicate::str::contains("did forget").not()));
     assert_eq!(env.verify(&["--offline"], &forged)[0]["valid"], false);
 
     // A log that extends the cached one is taken as usual.
@@ -668,10 +671,16 @@ fn did_forget_drops_a_cached_log_the_honest_one_does_not_extend() {
         .as_str()
         .unwrap()
         .to_owned();
+    // The cache holds a log the honest one does not extend: a fork rotated
+    // from the same version 1 at another time. (Not the honest log's
+    // prefix: a refused older copy gets no `forget` advice, #344.)
+    let (key, identity) = (env.read("keys/default.json"), env.read("dids/default.json"));
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
     let honest = env.file("honest.jsonl");
     std::fs::write(&honest, env.read("did.jsonl")).unwrap();
-    // The cache holds a log the honest one does not extend.
-    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+    std::fs::write(env.file("keys/default.json"), key).unwrap();
+    std::fs::write(env.file("dids/default.json"), identity).unwrap();
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log], "");
     env.run(&["--offline", "did", "resolve", &did, "--log", log], "");
     let honest = honest.to_str().unwrap();
     env.cmd()
@@ -689,7 +698,8 @@ fn did_forget_drops_a_cached_log_the_honest_one_does_not_extend() {
         .failure()
         .stderr(predicate::str::contains("not in the cache"));
     let resolved = env.json(&["--offline", "did", "resolve", &did, "--log", honest], "");
-    assert_eq!(resolved[0]["didDocumentMetadata"]["versionNumber"], 1);
+    assert_eq!(resolved[0]["didDocumentMetadata"]["versionNumber"], 2);
+    assert_eq!(resolved[0]["didDocumentMetadata"]["versionTime"], "2026-02-01T00:00:00Z", "the honest log");
     env.cmd().args(["did", "forget", "not-a-did"]).assert().failure();
 }
 
@@ -774,4 +784,90 @@ fn caching_a_webvh_log_waits_for_its_cache_lock() {
     std::fs::remove_file(&lock).unwrap();
     let resolved = env.json(&["--offline", "did", "resolve", &did, "--log", log], "");
     assert_eq!(resolved[0]["didDocumentMetadata"]["versionNumber"], 2);
+}
+
+/// #344 (S-4): `did webvh create --force` keeps the replaced identity's
+/// keys. When the `-o` write fails, the old identity and its committed next
+/// key are untouched, so it can still rotate. When it succeeds, the old
+/// identity and its kept keys move to `dids/NAME.replaced-N.*`, and the new
+/// DID's rotation removes none of them.
+#[test]
+fn did_webvh_create_force_keeps_the_replaced_identitys_keys() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let create = |domain: &'static str, time: &'static str| {
+        let mut args = vec!["did", "webvh", "create", "--domain", domain, "--version-time", time];
+        args.extend(["--force", "--prerotate"]);
+        args
+    };
+    let old = env.json(&[&create("example.com", "2026-01-01T00:00:00Z")[..], &["-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A key file's secret (its `name` follows the file).
+    let key = |file: &str| serde_json::from_str::<Json>(&env.read(file)).unwrap()["secretKeyMultibase"].clone();
+    let committed = env.read("dids/default.next.key.json");
+    let identity = env.read("dids/default.json");
+
+    // The `-o` write fails (a directory).
+    let dir = env.file("adir");
+    std::fs::create_dir(&dir).unwrap();
+    env.cmd()
+        .args([&create("example.org", "2026-01-15T00:00:00Z")[..], &["-o", dir.to_str().unwrap()]].concat())
+        .assert()
+        .failure();
+    assert_eq!(env.read("dids/default.next.key.json"), committed, "the committed next key is kept");
+    assert_eq!(env.read("dids/default.json"), identity, "the identity is kept");
+    assert!(!env.file("dids/default.replaced-1.json").exists());
+    let rotate = |time: &str| env.run(&["did", "webvh", "rotate", "--version-time", time, "-o", log], "");
+    rotate("2026-02-01T00:00:00Z");
+
+    // A replace that succeeds (here without pre-rotation) moves it aside.
+    let rotated = env.read("dids/default.json");
+    let next = key("dids/default.next.key.json");
+    let retired = key("dids/default.retired-1.key.json");
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--force"];
+    let new = env.json(&[&args[..], &["--version-time", "2026-03-01T00:00:00Z", "-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(new, old);
+    assert_eq!(env.read("dids/default.replaced-1.json"), rotated);
+    assert_eq!(key("dids/default.replaced-1.next.key.json"), next);
+    assert_eq!(key("dids/default.replaced-1.retired-1.key.json"), retired);
+    assert!(!env.file("dids/default.next.key.json").exists());
+    assert!(!env.file("dids/default.retired-1.key.json").exists());
+    rotate("2026-04-01T00:00:00Z");
+    assert_eq!(key("dids/default.replaced-1.next.key.json"), next, "the new DID's rotation keeps it");
+    assert_eq!(key("dids/default.replaced-1.retired-1.key.json"), retired);
+
+    // The next replace takes the next free number, and installs its next key.
+    env.run(&[&create("example.net", "2026-05-01T00:00:00Z")[..], &["-o", log]].concat(), "");
+    assert!(env.file("dids/default.replaced-2.json").exists());
+    assert!(env.file("dids/default.next.key.json").exists());
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+    rotate("2026-06-01T00:00:00Z");
+}
+
+/// #344 (S-11): `trust verify`'s stdout JSON `error`, for an issuer whose
+/// DID it resolves, escapes what the credential put in it: core echoes a
+/// property name as it is, and `serde_json` escapes only the C0 controls, so
+/// a C1 control (`\u{9b}`, a CSI) or a bidi override would be printed raw.
+#[test]
+fn control_characters_in_a_credential_never_reach_verify_stdout() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    env.server.publish("/.well-known/did.json", env.read("did.json"));
+    let atom = env.run(&["atom", "-t", "https://sushi.example", "-v", "1", "--sign"], "");
+    let mut atom: Json = serde_json::from_str(&atom).unwrap();
+    atom["proof"]["\u{9b}2K\u{202e}"] = true.into();
+    let output = env.cmd().arg("verify").write_stdin(atom.to_string()).output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let result: Json = serde_json::from_str(stdout.trim()).unwrap();
+    assert!(result["error"].as_str().unwrap().contains(r"\u{9b}2K\u{202e}"), "{result}");
+    assert!(!stdout.contains('\u{9b}') && !stdout.contains('\u{202e}'), "{stdout:?}");
 }

@@ -39,6 +39,10 @@ use crate::home::Home;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 /// How long a fetched did:web document is used before fetching it again.
 const WEB_TTL: SignedDuration = SignedDuration::from_secs(3600);
+/// The longest a cached did:webvh log is used online before fetching it
+/// again, whatever its `ttl` (up to 2^31 s) says (#344, S-5): an issuer's
+/// rotation or deactivation shows within a day.
+const MAX_WEBVH_TTL: SignedDuration = SignedDuration::from_secs(24 * 3600);
 /// For tests only: fetch from this loopback origin instead of `https://<domain>`.
 pub const ORIGIN_OVERRIDE_ENV: &str = "TRUST_DID_TEST_ORIGIN";
 
@@ -207,8 +211,8 @@ impl Resolver {
         // reads the TTL from the log already verified, and a refetch hands
         // that log to `store_webvh` as the one a fetched log must extend.
         let fresh = |c: &Cached, log: &DidLog| {
-            Timestamp::now().duration_since(c.fetched)
-                < SignedDuration::from_secs(i64::try_from(log.parameters().ttl).unwrap_or(i64::MAX))
+            let ttl = SignedDuration::from_secs(i64::try_from(log.parameters().ttl).unwrap_or(i64::MAX));
+            Timestamp::now().duration_since(c.fetched) < ttl.min(MAX_WEBVH_TTL)
         };
         let prior = match self.cached(did, fresh, |c| verify(c).map_err(Into::into))? {
             Cache::Use(log) => return Ok(log),
@@ -234,8 +238,12 @@ impl Resolver {
     ///
     /// As with a fetched log, a log that does not extend the cached one is
     /// not used: the cached log is kept, and returned ([`Self::store_webvh`]).
+    ///
+    /// The log proves the DID's history, not that its domain serves it, so
+    /// it is cached as never fetched (#344, S-5): offline it is used, but
+    /// the first online lookup fetches the log from the domain.
     pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<Rc<Resolved>> {
-        let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness };
+        let entry = Cached { did: did.to_owned(), fetched: Timestamp::UNIX_EPOCH, body: log, witness };
         let verified = verify_webvh(&entry)?;
         let verified = self.store_webvh(&entry, verified, None, "the given log is")?;
         let resolved = Rc::new(Resolved::Log(verified));
@@ -291,6 +299,17 @@ impl Resolver {
             (Some(now), _) => verify_webvh(&now).ok(),
         };
         if let Some(prior) = prior.filter(|prior| !extends(&log, prior)) {
+            if extends(&prior, &log) {
+                // Only older: the cached log is right, and `forget` would
+                // accept a rollback (#344, S-10).
+                eprintln!(
+                    "warning: {did}: {source} an older copy of the cached log, which does not extend the cached one \
+                     (version {} instead of {}); keeping the cached log",
+                    log.latest().version_id,
+                    prior.latest().version_id,
+                );
+                return Ok(prior);
+            }
             eprintln!(
                 "warning: {did}: {source} a log that does not extend the cached one (it is shorter, or its history \
                  was rewritten: version {} instead of {}); keeping the cached log. If the cached log is the \
@@ -431,7 +450,8 @@ impl Resolver {
                 credential_id: None,
                 issuer: None,
                 atom: None,
-                error: Some(format!("{err:#}")),
+                // The error may quote a DID host's text (#344, S-11).
+                error: Some(crate::io::escape_controls(&format!("{err:#}")).into_owned()),
             },
         }
     }
@@ -472,7 +492,8 @@ impl Resolver {
                 credential_id: None,
                 issuer: None,
                 atom: None,
-                error: Some(format!("{err:#}")),
+                // The error may quote a DID host's text (#344, S-11).
+                error: Some(crate::io::escape_controls(&format!("{err:#}")).into_owned()),
             },
         }
     }
@@ -693,7 +714,10 @@ mod tests {
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keypair = Keypair::from_seed(&[9; 32]);
         let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
-        Resolver::new(&home, true).unwrap().add_webvh_log(&did, log, None).unwrap();
+        // As fetched from its domain just now: a log given by hand is never
+        // fresh online (#344).
+        let entry = Cached { did: did.clone(), fetched: Timestamp::now(), body: log, witness: None };
+        Resolver::new(&home, true).unwrap().store(&entry);
         for offline in [true, false] {
             let resolver = Resolver::new(&home, offline).unwrap();
             VERIFIED_LOGS.with(|n| n.set(0));
@@ -812,5 +836,48 @@ mod tests {
         resolver.store(&entry);
         assert_eq!(resolver.read_cache(&entry.did).unwrap().body, "{}");
         assert_eq!(fs::read_to_string(&old).unwrap(), "old", "replaced, not truncated and rewritten");
+    }
+
+    /// A log given by hand (`trust did resolve --log`) proves the DID's
+    /// history, not that its domain serves it (#344, S-5): it is cached as
+    /// never fetched, so offline it is used, and online the first lookup
+    /// fetches the log from the domain, failing when the domain serves no
+    /// valid log. A log's own `ttl`, up to 2^31 s, is capped at a day.
+    #[test]
+    fn a_given_log_is_checked_against_its_domain_and_its_ttl_is_capped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let keypair = Keypair::from_seed(&[17; 32]);
+        let created = Timestamp::now().checked_sub(SignedDuration::from_hours(2)).unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &keypair, &[], false, created).unwrap();
+        let mut ttl = serde_json::Map::new();
+        ttl.insert("ttl".into(), serde_json::json!(1_u64 << 31));
+        let state = webvh::identity_document(&did, &keypair.public(), 1);
+        let an_hour_later = created.checked_add(SignedDuration::from_hours(1)).unwrap();
+        let log = webvh::append(&did, &v1, state, ttl, an_hour_later, &keypair).unwrap();
+        let via = |origin: String| {
+            let mut resolver = Resolver::new(&home, false).unwrap();
+            resolver.origin_override = Some(origin);
+            resolver
+        };
+        Resolver::new(&home, true).unwrap().add_webvh_log(&did, log.clone(), None).unwrap();
+
+        let offline = Resolver::new(&home, true).unwrap();
+        assert!(matches!(*offline.resolve(&did).unwrap(), Resolved::Log(_)), "offline, the given log is used");
+        assert!(via(serve(String::new())).resolve(&did).is_err(), "online, the domain must serve a valid log");
+        let origin = serve(log);
+        let resolver = via(origin.clone());
+        resolver.resolve(&did).unwrap();
+        assert!(resolver.fetched.borrow().contains(&did), "the first online lookup fetches");
+        let resolver = via(origin.clone());
+        resolver.resolve(&did).unwrap();
+        assert!(!resolver.fetched.borrow().contains(&did), "a log fetched from its domain is used for a while");
+
+        let mut entry = resolver.read_cache(&did).unwrap();
+        entry.fetched = entry.fetched.checked_sub(SignedDuration::from_hours(25)).unwrap();
+        resolver.store(&entry);
+        let resolver = via(origin);
+        resolver.resolve(&did).unwrap();
+        assert!(resolver.fetched.borrow().contains(&did), "a ttl of 2^31 s is capped at a day");
     }
 }

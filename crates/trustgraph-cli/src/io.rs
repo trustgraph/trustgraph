@@ -316,6 +316,8 @@ fn sync_unsupported(e: &io::Error) -> bool {
 /// A file system without hard links (FAT, some network shares) refuses the
 /// link; then `path` is created with `create_new`, which never replaces a
 /// file either, but a crash mid-write there can leave part of the file.
+/// As for [`write_atomic`], a directory sync the file system cannot do only
+/// warns ([`synced`]).
 pub fn write_new(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
     let (temp, mut file) = create_temp(path, mode)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -323,7 +325,7 @@ pub fn write_new(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
     let linked = written.map(|()| fs::hard_link(&temp, path));
     let _ = fs::remove_file(&temp);
     match linked? {
-        Ok(()) => sync_parent(path),
+        Ok(()) => synced(path, sync_parent(path)),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         Err(_) => write_new_in_place(path, bytes, mode),
     }
@@ -348,12 +350,16 @@ fn write_new_in_place(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<(
         let _ = fs::remove_file(path);
     }
     written?;
-    sync_parent(path)
+    synced(path, sync_parent(path))
 }
 
 /// Syncs the directory holding `path`, so a rename into it is durable.
 /// Windows cannot open a directory as a file; there this does nothing.
 fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(e) = tests::SYNC_ERROR.with(std::cell::Cell::take) {
+        return Err(e);
+    }
     #[cfg(unix)]
     {
         let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -694,6 +700,28 @@ mod tests {
         for c in ['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'] {
             assert!(!escape_controls(&c.to_string()).contains(c), "{c:?}");
         }
+    }
+
+    thread_local! {
+        /// The error the next [`sync_parent`] on this thread returns.
+        pub(super) static SYNC_ERROR: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
+    }
+
+    // #344 (S-7): a new file on a file system that cannot sync a directory
+    // is written with a warning, as by `write_atomic`, not an error that
+    // hides the DID of a key already installed. Other sync errors are kept.
+    #[test]
+    fn write_new_tolerates_an_unsupported_directory_sync() {
+        type Write = fn(&Path, &[u8], FileMode) -> io::Result<()>;
+        let dir = tempfile::tempdir().unwrap();
+        for (n, write) in [write_new as Write, write_new_in_place].into_iter().enumerate() {
+            SYNC_ERROR.with(|e| e.set(Some(io::ErrorKind::Unsupported.into())));
+            write(&dir.path().join(format!("{n}.json")), b"key", FileMode::Private).unwrap();
+            SYNC_ERROR.with(|e| e.set(Some(io::ErrorKind::PermissionDenied.into())));
+            let err = write(&dir.path().join(format!("{n}-other.json")), b"key", FileMode::Private).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!(names_in(dir.path()), ["0-other.json", "0.json", "1-other.json", "1.json"]);
     }
 
     // `write_new` never replaces a file (#275): an existing one is kept and
