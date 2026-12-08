@@ -356,11 +356,15 @@ Key files are written `0600` on Unix, also when `--force` replaces a looser
 key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. An existing `keys/` or `dids/` that another user owns is refused on
-Unix, with an error naming it, and left as it is: in a shared `--home`,
-that user could have made it to read the keys written there. So is a key
+Unix, when a key or identity is read as well as when one is written, with
+an error naming it, and left as it is: in a shared `--home`, that user
+could have made it to read the keys written there. So is a key
 file in `keys/` or `dids/` that another user owns: they may have chosen
 its secret key. So is an identity record (`dids/NAME.json`) that another
-user owns: they may have chosen the DID it names. Commands that use it stop
+user owns: they may have chosen the DID it names. On Unix, no symbolic
+link is followed there either: a `keys/` or `dids/` that is a link, or a
+key file or identity record that is one, is refused, as another user's
+link could pick which of your keys is used. Commands that use it stop
 with an error naming it, and `trust key list` skips a key file with a
 warning; have it removed. A key file or identity record that is not a
 regular file (a FIFO, a device, a directory) is refused, with an error

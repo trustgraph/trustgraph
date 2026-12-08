@@ -211,8 +211,8 @@ impl Home {
     }
 
     /// Names and DIDs of all keys, sorted by name. On Unix, a key file
-    /// another user owns is skipped, with a warning naming it (#381):
-    /// [`Home::load_key`] refuses it.
+    /// another user owns (#381), or one that is a symbolic link (#390), is
+    /// skipped, with a warning naming it: [`Home::load_key`] refuses it.
     pub fn list_keys(&self) -> Result<Vec<(String, Did)>> {
         let entries = match fs::read_dir(self.keys_dir()) {
             Ok(entries) => entries,
@@ -224,9 +224,11 @@ impl Home {
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "json") {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                // A missing file (a dangling link) is left to `load_key`.
+                // A missing file is left to `load_key`.
                 #[cfg(unix)]
-                if let Some(Err(e)) = fs::metadata(&path).ok().map(|meta| crate::io::check_owner(&path, &meta)) {
+                if let Some(Err(e)) = fs::symlink_metadata(&path).ok().map(|meta| {
+                    crate::io::check_not_link(&path, &meta).and_then(|()| crate::io::check_owner(&path, &meta))
+                }) {
                     eprintln!("{}", crate::io::escape_controls(&format!("warning: skipped key `{name}`: {e}")));
                     continue;
                 }
@@ -277,37 +279,16 @@ fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
 }
 
 /// The text of the file at `path` in `keys/` or `dids/` (a key file or an
-/// identity record), or `None` when there is none. Every check is made on
-/// the file opened, the one then read:
-///
-/// - Only a regular file is read (#385): anything else (a FIFO, a device, a
-///   directory) is refused with an error naming it. On Unix it is opened
-///   without blocking, so a FIFO there is never waited on for a writer.
-/// - On Unix, a file another user owns is refused, with an error naming it
-///   and saying what to do ([`crate::io::check_owner`], #381, #384).
+/// identity record), or `None` when there is none, opened with the checks
+/// of [`crate::io::open_keystore_file`] (#404): on Unix no link at the file
+/// or its directory is followed (#390), and a file or directory another
+/// user owns is refused (#381, #384, #390); only a regular file is read,
+/// and a FIFO is never waited on (#385).
 fn read_keystore_file(path: &Path) -> Result<Option<String>> {
     use std::io::Read;
-    let reading = || format!("reading {}", path.display());
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    // A FIFO's `open` would wait for a writer. A regular file's reads
-    // ignore the flag.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let mut opened = match options.open(path) {
-        Ok(opened) => opened,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(reading),
-    };
-    let meta = opened.metadata().with_context(reading)?;
-    if !meta.is_file() {
-        let path = path.display();
-        bail!("refusing to use {path}: it is not a regular file (a FIFO, a device or a directory); have it removed");
-    }
-    #[cfg(unix)]
-    crate::io::check_owner(path, &meta)?;
+    let Some(mut file) = crate::io::open_keystore_file(path)? else { return Ok(None) };
     let mut text = String::new();
-    opened.read_to_string(&mut text).with_context(reading)?;
+    file.read_to_string(&mut text).with_context(|| format!("reading {}", path.display()))?;
     Ok(Some(text))
 }
 
@@ -316,10 +297,16 @@ fn read_keystore_file(path: &Path) -> Result<Option<String>> {
 /// tightened to owner-only: it holds secret keys. Each symbolic link on the
 /// way to `dir`, `dir` too, is checked first ([`crate::io::check_path`],
 /// #372). On Unix, a `dir` another user owns is refused, and left as it
-/// is ([`crate::io::check_owner`], #378).
+/// is ([`crate::io::check_owner`], #378); so is a `dir` that is a symbolic
+/// link, which the readers would refuse too ([`crate::io::check_not_link`],
+/// #390).
 fn create_private_dir(dir: &Path) -> Result<()> {
     let creating = || format!("creating {}", dir.display());
     crate::io::check_path(dir).with_context(creating)?;
+    #[cfg(unix)]
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        crate::io::check_not_link(dir, &meta).with_context(creating)?;
+    }
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent).with_context(creating)?;
     }
@@ -770,5 +757,126 @@ mod tests {
         // The regular files beside them load.
         assert_eq!(home.load_key("k").unwrap().did(), Keypair::from_seed(&[6; 32]).did());
         assert!(home.load_identity_key("k.next").unwrap().is_some());
+    }
+
+    /// #390: a key file or identity record in `keys/` or `dids/` that is a
+    /// symbolic link (here, planted to another home's key: in a shared
+    /// `--home`, another user's link could pick which of the caller's keys
+    /// is used) is refused by its reader, naming it, and never followed; a
+    /// dangling one too. `list_keys` skips a linked key file.
+    #[cfg(unix)]
+    #[test]
+    fn links_in_the_keystore_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = Home::new(Some(dir.path().join("elsewhere"))).unwrap();
+        let theirs = Keypair::from_seed(&[8; 32]);
+        elsewhere.save_key("default", &theirs, false).unwrap();
+        elsewhere.save_identity_key("default.next", &theirs).unwrap();
+        let identity = Identity { did: "did:web:elsewhere.example".into(), did_log: None, did_document: None };
+        elsewhere.save_identity("default", &identity).unwrap();
+
+        let home = Home::new(Some(dir.path().join("home"))).unwrap();
+        let own = Keypair::from_seed(&[9; 32]);
+        home.save_key("own", &own, false).unwrap();
+        home.save_identity_key("own.next", &own).unwrap();
+        let links = [
+            (home.key_path("default"), elsewhere.key_path("default")),
+            (home.identity_path("default"), elsewhere.identity_path("default")),
+            (home.identity_key_path("default.next"), elsewhere.identity_key_path("default.next")),
+            (home.key_path("dangling"), dir.path().join("none.json")),
+        ];
+        for (link, target) in &links {
+            std::os::unix::fs::symlink(target, link).unwrap();
+        }
+        let errors = [
+            ("load_key", home.load_key("default").map(drop).unwrap_err()),
+            ("load_identity", home.load_identity("default").map(drop).unwrap_err()),
+            ("load_identity_key", home.load_identity_key("default.next").map(drop).unwrap_err()),
+            ("load_key (dangling)", home.load_key("dangling").map(drop).unwrap_err()),
+        ];
+        for ((call, err), (link, _)) in errors.into_iter().zip(&links) {
+            let err = format!("{err:#}");
+            assert!(
+                err.contains(&format!("refusing to use {}: it is a symbolic link", link.display())),
+                "{call}: {err}"
+            );
+            assert!(err.contains("or have it removed"), "{call}: {err}");
+        }
+        assert_eq!(home.list_keys().unwrap(), [("own".to_owned(), own.did())], "list_keys skips the links");
+        assert_eq!(home.load_key("own").unwrap().did(), own.did(), "the files beside them load");
+    }
+
+    /// #390: a `keys/` or `dids/` that is a symbolic link (to another
+    /// home's) is refused by the readers and the writers, naming it, and
+    /// nothing in it is read or written.
+    #[cfg(unix)]
+    #[test]
+    fn a_keystore_dir_that_is_a_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = Home::new(Some(dir.path().join("elsewhere"))).unwrap();
+        let theirs = Keypair::from_seed(&[10; 32]);
+        elsewhere.save_key("default", &theirs, false).unwrap();
+        elsewhere.save_identity_key("default.next", &theirs).unwrap();
+        let identity = Identity { did: "did:web:elsewhere.example".into(), did_log: None, did_document: None };
+        elsewhere.save_identity("default", &identity).unwrap();
+
+        let home = Home::new(Some(dir.path().join("home"))).unwrap();
+        fs::create_dir_all(home.dir()).unwrap();
+        std::os::unix::fs::symlink(elsewhere.keys_dir(), home.keys_dir()).unwrap();
+        std::os::unix::fs::symlink(elsewhere.dids_dir(), home.dids_dir()).unwrap();
+        let key = Keypair::from_seed(&[11; 32]);
+        let errors = [
+            ("load_key", home.keys_dir(), home.load_key("default").map(drop).unwrap_err()),
+            ("list_keys", home.keys_dir(), home.list_keys().map(drop).unwrap_err()),
+            ("save_key", home.keys_dir(), home.save_key("new", &key, false).unwrap_err()),
+            ("load_identity", home.dids_dir(), home.load_identity("default").map(drop).unwrap_err()),
+            ("load_identity_key", home.dids_dir(), home.load_identity_key("default.next").map(drop).unwrap_err()),
+            ("save_identity", home.dids_dir(), home.save_identity("new", &identity).unwrap_err()),
+            ("save_identity_key", home.dids_dir(), home.save_identity_key("new.next", &key).unwrap_err()),
+        ];
+        for (call, link, err) in errors {
+            let err = format!("{err:#}");
+            assert!(
+                err.contains(&format!("refusing to use {}: it is a symbolic link", link.display())),
+                "{call}: {err}"
+            );
+        }
+        let names = |dir: PathBuf| {
+            let mut names: Vec<_> =
+                fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(elsewhere.keys_dir()), ["default.json"], "nothing is written through the link");
+        assert_eq!(names(elsewhere.dids_dir()), ["default.json", "default.next.key.json"]);
+    }
+
+    /// #390: a `keys/` or `dids/` another user owns is refused on read too,
+    /// naming it, also when the file asked for is missing; a key file
+    /// another user owns is still named first (#381).
+    #[cfg(unix)]
+    #[test]
+    fn keystore_dirs_another_user_owns_are_refused_on_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let key = Keypair::from_seed(&[12; 32]);
+        home.save_key("k", &key, false).unwrap();
+        home.save_identity_key("k.next", &key).unwrap();
+
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("load_key", home.keys_dir(), home.load_key("missing").map(drop).unwrap_err()),
+            ("load_identity", home.dids_dir(), home.load_identity("missing").map(drop).unwrap_err()),
+            ("load_identity_key", home.dids_dir(), home.load_identity_key("missing.next").map(drop).unwrap_err()),
+            ("load_key (file)", home.key_path("k"), home.load_key("k").map(drop).unwrap_err()),
+        ];
+        drop(other);
+        for (call, refused, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains(&format!("refusing to use {}: another user", refused.display())), "{call}: {err}");
+            assert!(err.contains("use a trust home you own (--home, TRUST_HOME)"), "{call}: {err}");
+        }
+        assert!(home.load_identity("missing").unwrap().is_none(), "the caller's own: a missing record is none");
+        assert_eq!(home.load_key("k").unwrap().did(), key.did());
     }
 }

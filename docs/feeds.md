@@ -171,6 +171,11 @@ How a location is resolved:
 | `https://host/some/feed.json` | as given |
 | A local directory or `file://` URL | `DIR/index.json`, or `DIR/.well-known/trust/index.json` if only that exists |
 
+A local feed's `index.json` or `atoms.ndjson` that is not a regular file
+(a FIFO, a device, a directory) is refused, with an error naming it:
+`trust pull` never waits on a FIFO there. Its owner is not checked, since a
+local feed may be another user's.
+
 Feeds are always given by location. Contacts (`@bob`) name people, not
 feeds, so `trust follow @bob` is an error; `trust following --format table`
 does show each feed's owner by contact name when you have one for their DID.
