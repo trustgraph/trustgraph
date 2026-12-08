@@ -51,6 +51,8 @@ jobs:
         run: cargo clippy -p trustgraph-core --all-targets --locked
       - name: "Suite: rustdoc"
         run: cargo doc --workspace --no-deps --locked
+      - name: "Suite: rustdoc, core alone, default features (no randomness)"
+        run: cargo doc -p trustgraph-core --no-deps --locked
       - name: "Suite: trustgraph-core does no I/O"
         run: scripts/check-core-purity.sh
       - name: "Suite: shellcheck"
