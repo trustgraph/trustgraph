@@ -537,3 +537,72 @@ fn control_characters_from_a_feed_never_reach_the_terminal() {
         assert!(!err.contains('\u{1b}') && !err.contains('\u{7}'), "{args:?}: {err:?}");
     }
 }
+
+// #277, review of #298: core echoes a feed's property names as they are,
+// so the CLI's own error print must escape them, for one pull and for all.
+#[test]
+fn control_characters_in_a_feed_index_never_reach_the_terminal() {
+    let env = Env::new();
+    let site = tempfile::tempdir().unwrap();
+    let issuer = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    let digest = trustgraph_core::feed::digest("").to_string();
+    let index = serde_json::json!({
+        "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"],
+        "type": ["VerifiableCredential", "TrustFeedCredential"],
+        "issuer": issuer,
+        "validFrom": "2026-01-01T00:00:00Z",
+        "credentialSubject": { "id": issuer, "atomCount": 0, "atomsDigest": digest },
+        "proof": {},
+        "\u{1b}]0;owned\u{7}": true,
+    });
+    std::fs::write(site.path().join("index.json"), index.to_string()).unwrap();
+    std::fs::write(site.path().join("atoms.ndjson"), "").unwrap();
+    let feed = site.path().to_str().unwrap();
+    let following = serde_json::json!({ "feeds": [{ "feed": feed }] });
+    std::fs::write(env.home.path().join("following.json"), following.to_string()).unwrap();
+    for args in [&["pull", feed][..], &["pull"]] {
+        let err = env.stderr(args);
+        assert!(err.contains(r"\u{1b}]0;owned\u{7}"), "{args:?}: {err}");
+        assert!(!err.contains('\u{1b}') && !err.contains('\u{7}'), "{args:?}: {err:?}");
+    }
+}
+
+// #277, review of #298: a stored credential's error can echo a property
+// name; both stored-check warnings escape it.
+#[test]
+fn control_characters_in_a_stored_credential_never_reach_the_terminal() {
+    let env = Env::new();
+    let run = |args: &[&str], stdin: &str| {
+        let out = env.cmd().args(args).write_stdin(stdin.to_owned()).assert().success().get_output().clone();
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    run(&["key", "new"], "");
+    let (old, _) = run(&["atom", "-t", "https://a.example", "-v", "0.2", "--sign"], "");
+    run(&["add"], &old);
+    let (old_id, _) = run(&["id"], &old);
+    let (new, _) = run(&["atom", "-t", "https://a.example", "-v", "0.9", "--replaces", old_id.trim(), "--sign"], "");
+    run(&["add"], &new);
+    // Give the replacing record's proof a property named with controls.
+    let store = env.home.path().join("atoms.ndjson");
+    let text = std::fs::read_to_string(&store).unwrap();
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let mut record: serde_json::Value = serde_json::from_str(line).unwrap();
+            if record["atom"].get("replaces").is_some() {
+                record["credential"]["proof"]["\u{1b}]0;owned\u{7}"] = true.into();
+            }
+            record.to_string()
+        })
+        .collect();
+    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+    for (args, warning) in [
+        (&["query", "--signed-only"][..], "warning: skipped stored atom"),
+        (&["lens"], "warning: ignored the replaces of stored atom"),
+    ] {
+        let (_, err) = run(args, "");
+        assert!(err.contains(warning), "{args:?}: {err}");
+        assert!(err.contains(r"\u{1b}]0;owned\u{7}"), "{args:?}: {err}");
+        assert!(!err.contains('\u{1b}') && !err.contains('\u{7}'), "{args:?}: {err:?}");
+    }
+}

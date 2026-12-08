@@ -652,6 +652,17 @@ mod tests {
         assert!(!verify(&index_for("", MAX_ATOM_COUNT), "").unwrap_err().to_string().contains("at most"));
     }
 
+    /// Publishing refuses a credential whose line would be over
+    /// [`MAX_ATOM_LINE`], naming it, so no feed is built that no reader
+    /// would accept (#277).
+    #[test]
+    fn build_refuses_an_atom_line_over_the_limit() {
+        let long = signed(&alice(), &format!("https://a.example/{}", "x".repeat(MAX_ATOM_LINE)));
+        let short = signed(&alice(), "https://a.example");
+        let err = build(&[short, long], &alice(), at()).unwrap_err().to_string();
+        assert!(err.contains(&format!("atom 2: it is longer than {MAX_ATOM_LINE} bytes")), "{err}");
+    }
+
     #[test]
     fn did_webvh_owned_feeds_survive_key_rotation() {
         let (first, second) = (alice(), Keypair::from_seed(&[5; 32]));

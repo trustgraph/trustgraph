@@ -331,4 +331,13 @@ mod tests {
         assert_eq!(mode(&private), 0o600);
         assert_eq!(mode(&default), mode(&plain));
     }
+
+    // #277: every control character is escaped, and nothing else changes.
+    #[test]
+    fn escape_controls_escapes_only_control_characters() {
+        assert!(matches!(escape_controls("plain ✓ text"), std::borrow::Cow::Borrowed("plain ✓ text")));
+        let escaped = escape_controls("a\u{1b}]0;owned\u{7}b\r\n\u{9b}c");
+        assert_eq!(escaped, r"a\u{1b}]0;owned\u{7}b\r\n\u{9b}c");
+        assert!(!escaped.chars().any(char::is_control), "{escaped:?}");
+    }
 }
