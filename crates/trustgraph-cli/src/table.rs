@@ -62,4 +62,12 @@ mod tests {
         assert_eq!(name("did:key:z6MkBob", &labels), "@bob");
         assert_eq!(name("https://x.example", &labels), "https://x.example");
     }
+
+    // #316: a name is escaped on its own, not only inside `layout`, as
+    // `lens --explain` lines and the `rate` prompt print it outside a table.
+    #[test]
+    fn names_escape_bidi_controls() {
+        let escaped = name("https://a.example/\u{202e}gpj.exe", &BTreeMap::new());
+        assert_eq!(escaped, r"https://a.example/\u{202e}gpj.exe");
+    }
 }
