@@ -14,8 +14,8 @@
 
 ## Summary
 
-No critical or high finding, and every fix from the last round that was re-read holds (11 of 14 filed findings, S-3
-and S-13 still open in #271). The arc's new rule that the store keeps every signed credential of an atom (#296, in
+No critical or high finding, and every fix from the last round that was re-read holds (12 of 14 filed findings, plus
+S-18; S-3 and S-13 still open in #271). The arc's new rule that the store keeps every signed credential of an atom (#296, in
 #299) opened the two top findings: anyone can append a junk member to a withdrawn credential's proof and revive it in
 the lens and in the author's own `publish` (S-1, #341, P1), and many copies of one atom make every store command
 quadratic for good (S-2, #342). Third: feed verification clones the owner's DID document for every line (S-3, #343).
@@ -86,7 +86,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
 ### S-3 (medium) core feeds, bindings: the owner's DID document is cloned or re-parsed for every atom line
 
 - **Found by:** A3 (A only; re-checked by the merge seat: `feed.rs:392` calls `owner.document_for(json)` per line;
-  `did/mod.rs:331-334` returns `(**doc).clone()`; `webvh.rs:340` and `did/mod.rs:201-202` run
+  `did/mod.rs:331-334` returns `(**doc).clone()`; `webvh.rs:339` and `did/mod.rs:201-202` run
   `serde_json::from_value(json.clone())`)
 - **Where:** `crates/trustgraph-core/src/feed.rs:369-377, 392`; `crates/trustgraph-core/src/did/mod.rs:188-204,
 331-334`; `crates/trustgraph-core/src/did/webvh.rs:324-340`; `crates/trustgraph-cli/src/resolver.rs:39` (8 MiB cap)
@@ -121,7 +121,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
 ### S-5 (low) CLI resolver: a `--log` log is trusted online, without the domain, for its own `ttl`
 
 - **Found by:** A4 (A only, from the identity slice; re-checked by the merge seat: `add_webvh_log` caches with
-  `fetched: Timestamp::now()` at `resolver.rs:239`; freshness reads `log.parameters().ttl` at `:210-212`; `webvh.rs:463`
+  `fetched: Timestamp::now()` at `resolver.rs:238`; freshness reads `log.parameters().ttl` at `:210-212`; `webvh.rs:463`
   allows up to `1 << 31`)
 - **Where:** `crates/trustgraph-cli/src/resolver.rs:209-212, 234-241, 334`; `crates/trustgraph-core/src/did/webvh.rs:458-465`
 - **Impact:** Mallory builds her own log for `did:webvh:<her SCID>:bigbank.com` with `"ttl": 2147483648`; the victim
@@ -147,7 +147,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
 - **S-8 (A8):** `escape_controls` (`io.rs:86-92`) handles Cc and the bidi controls but not invisible format characters
   (U+200B–U+200D, U+2060, U+FEFF, U+2028/2029, tag characters U+E00xx): `https://bank.example\u{200b}` shows like the
   real one in tables. Hardening, no broken promise; escaping ZWJ has a cost (emoji names). Report only. The dot/mermaid
-  bidi part is #327.
+  bidi part is #327 (closed since).
 - **S-9 (A9):** feed agents are built with `https_only(false)` (`feeds.rs:315`), so a feed host can redirect a fetch
   to `http://192.168.0.1/…`: a blind GET without credentials. The feed version of 2026-12-07 S-20; `docs/feeds.md`
   does not mention it. Report only (a docs note).
@@ -162,7 +162,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
 
 - `key import` of a whole key file, and a corrupt key file on every load (`home.rs:215-217`), print the secret: #104
   (the load path added as evidence).
-- Unescaped contact names in the `trust rate` prompt: #328 (closed since). `lens` dot/mermaid bidi: #327.
+- Unescaped contact names in the `trust rate` prompt: #328, and `lens` dot/mermaid bidi: #327 (both closed since).
 - Link following in `did publish -o` and `publish -o DIR`: #333, #332. Windows lock and ACL behaviour: #334.
 - The proof-set credential ID: #90, S-1's root.
 
@@ -174,7 +174,7 @@ Do not ship the lens's `replaces` retraction as a guarantee until S-1 is fixed.
   write failure, the same consequence 2026-12-07 S-8 rated low. A6's success-path variant (the replaced DID's key)
   folded in.
 - A3 (S-3), A4 (S-5), A5, A7, A8, A9, B4, B5: one reviewer each. The merge seat re-read the cited lines at `6a91ce2`
-  for all of them and confirmed each (`feed.rs:392`, `did/mod.rs:201-202, 331-334`, `webvh.rs:340, 463`,
+  for all of them and confirmed each (`feed.rs:392`, `did/mod.rs:201-202, 331-334`, `webvh.rs:339, 463`,
   `resolver.rs:210-212, 239, 293-301`, `io.rs:86-92, 236, 261`, `feeds.rs:315`, `commands.rs:940-942`). None dropped.
 - B's two notes without an attacker path (`--signed-only` judges only the record's own credential, `commands.rs:381-395`;
   `rotate` takes no lock, `did.rs:162-237`) are not counted; the first is a correctness note for #341's fix to cover.
