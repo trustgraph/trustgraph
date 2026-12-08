@@ -1557,3 +1557,69 @@ fn create_force_with_a_taken_copy_name_leaves_the_log_unchanged() {
         assert_eq!(dids(), before, "dids/ is as it was (prerotate {prerotate})");
     }
 }
+
+/// #411 (S-3): a did:webvh identity made without `--prerotate` has one
+/// update key, `keys/NAME.json`. `did web create --force` moves that
+/// identity aside to `dids/NAME.replaced-1.json`, and the key stays the only
+/// one that can update or deactivate the did:webvh DID, which may still be
+/// published. So `key new --force` and `key import --force` refuse to
+/// replace it, name the replaced identity, and keep the key. Once that
+/// identity is moved out of `dids/`, the key is replaced; a key file that is
+/// not there is saved as well.
+#[test]
+fn key_force_refuses_to_replace_an_update_key_of_a_replaced_identity() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    env.run(&["key", "new", "other"], "");
+    let secret = env.run(&["key", "export", "other"], "");
+    let log = env.file("did.jsonl");
+    env.run(&["did", "webvh", "create", "--domain", "example.com", "-o", log.to_str().unwrap()], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--domain", "example.org", "--force", "-o", doc.to_str().unwrap()], "");
+    assert!(env.file("dids/default.replaced-1.json").exists());
+
+    let key = env.read("keys/default.json");
+    for (args, stdin) in [(&["key", "new", "default", "--force"][..], ""), (&["key", "import", "--force"], &secret)] {
+        env.cmd()
+            .args(args)
+            .write_stdin(stdin)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("key `default` is an update key of did:webvh:"))
+            .stderr(predicate::str::contains("move dids/default.replaced-1.json aside"));
+        assert_eq!(env.read("keys/default.json"), key, "the update key is kept: {args:?}");
+    }
+
+    // The key file not there: saved.
+    std::fs::rename(env.file("keys/default.json"), env.file("default.key.json")).unwrap();
+    env.run(&["key", "new", "default", "--force"], "");
+    std::fs::rename(env.file("default.key.json"), env.file("keys/default.json")).unwrap();
+
+    // The replaced identity moved out of `dids/`: replaced.
+    std::fs::rename(env.file("dids/default.replaced-1.json"), env.file("aside.json")).unwrap();
+    env.run(&["key", "import", "--force"], &secret);
+    assert_ne!(env.read("keys/default.json"), key);
+}
+
+/// #411 (S-4): beside a did:webvh identity, a key file that is there but
+/// does not load (here unreadable, mode 000) may still hold an update key,
+/// so `key new --force` refuses to replace it, says to move it aside, and
+/// leaves it as it was.
+#[cfg(unix)]
+#[test]
+fn key_force_refuses_to_replace_a_key_file_that_does_not_load() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    env.run(&["did", "webvh", "create", "--domain", "example.com", "-o", log.to_str().unwrap()], "");
+    let path = env.file("keys/default.json");
+    let key = env.read("keys/default.json");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = env.cmd().args(["key", "new", "default", "--force"]).assert().failure();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    refused
+        .stderr(predicate::str::contains("keys/default.json did not load"))
+        .stderr(predicate::str::contains("move it aside first"));
+    assert_eq!(env.read("keys/default.json"), key, "the key file is left as it was");
+}

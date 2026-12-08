@@ -145,10 +145,14 @@ store is locked: …` error). A second `rotate` started at once waits, then
 rotates from the log the first saved.
 
 `trust key new NAME --force` and `trust key import NAME --force` refuse to
-replace a key that the did:webvh log of `NAME` lists in `updateKeys`: it may
-be the only key that can update or deactivate the DID. Rotate it with
-`trust did webvh rotate` instead. To replace it anyway, move
-`dids/NAME.json` aside first.
+replace a key that a did:webvh log of `NAME` lists in `updateKeys`: it may
+be the only key that can update or deactivate the DID. They read the log of
+`dids/NAME.json` and of each identity a `create --force` moved aside,
+`dids/NAME.replaced-N.json` (a replaced DID may still be published). Rotate
+the key of the current identity with `trust did webvh rotate` instead. To
+replace it anyway, move the identity file the error names aside first. A log
+that does not verify refuses too, and so does a key file that is there but
+does not load (unreadable, say): move it aside to replace it.
 
 **Old signatures stay valid.** A credential is checked against the version
 of the DID in force at its proof's `created` time (*historical
