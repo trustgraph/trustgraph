@@ -441,15 +441,17 @@ fn supersession<'a>(store: &Store, signed: impl IntoIterator<Item = &'a TrustAto
 
 /// The ID `trust atom --replaces` names for `named` (#354): the ID of the
 /// credential as `trust publish` ships it, its issuer's proof alone, when
-/// `source`'s stored credential with the ID `named` (or the one the store
-/// holds instead of a copy with that ID) carries other proof members. A
-/// follower holds that form, so a `replaces` of the copy's ID would
-/// withdraw nothing there. Otherwise `named` as it is.
+/// `source`'s stored credential with the ID `named` carries other proof
+/// members, or when `named` is a copy the store refused or skipped
+/// ([`Store::held_copy`], in this command or an earlier one) and the store
+/// holds that signature under another ID. A follower holds the shipped
+/// form, so a `replaces` of the copy's ID would withdraw nothing there.
+/// Otherwise `named` as it is.
 fn replaces_as_shipped(home: &Home, source: &str, named: ContentId) -> Result<ContentId> {
     let store = home.open_store()?;
     let larger = |credential: &&Json| credential.get("proof").and_then(Json::as_array).is_some_and(|m| m.len() > 1);
     let mine = Query { source: Some(source.to_owned()), ..Query::default() };
-    let mut found = store.held_copy(&named).filter(larger);
+    let mut found = store.held_copy(&named);
     if found.is_none() {
         for record in store.query(&mine) {
             let Some(own) = &record.credential else { continue };
@@ -464,8 +466,11 @@ fn replaces_as_shipped(home: &Home, source: &str, named: ContentId) -> Result<Co
             }
         }
     }
-    let Some(shipped) = found.and_then(record::issuer_signed) else { return Ok(named) };
-    let id = credential::credential_id(&shipped)?;
+    let Some(found) = found else { return Ok(named) };
+    let id = match record::issuer_signed(found) {
+        Some(shipped) => credential::credential_id(&shipped)?,
+        None => credential::credential_id(found)?,
+    };
     if id != named {
         eprintln!(
             "note: --replaces names {id}, the credential {named} with its issuer's proof alone, as `trust publish` \

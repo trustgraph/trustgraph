@@ -171,13 +171,17 @@ whose issuer's proof alone no `replaces` names (its issuer signed it with a
 larger proof set, and that set was replaced) is not shipped at all.
 
 `trust atom --replaces` names a credential as `trust publish` ships it:
-given the ID of a stored copy with other proof-set members, it names the
-issuer's proof alone instead, with a note on stderr, so a follower (who
-holds that form) sees the credential withdrawn too. A `replaces` that names
-a copy the store skipped or did not add (another tool may write one) still
-withdraws the credential the store holds with the copy's signature. The
-store knows such a copy's ID from a line in `atoms.ndjson`, or within the
-command that saw it: a copy that was not added is not written.
+given the ID of a stored copy with other proof-set members, or of a copy the
+store skipped or did not add, it names the credential the store holds with
+that signature, with its issuer's proof alone, and says so on stderr. A
+follower holds that form, so they see the credential withdrawn too. A
+`replaces` that names a copy the store skipped or did not add (another tool
+may write one) still withdraws the credential the store holds with the
+copy's signature, in any later command. A copy that was not added is not
+written to `atoms.ndjson`: its ID, its atom's ID and its issuer's signature
+go on one line of `atoms.ndjson.copies` next to it, which every command
+that opens the store reads. A skipped line in `atoms.ndjson` is read the
+same way.
 
 ### Reading the store
 

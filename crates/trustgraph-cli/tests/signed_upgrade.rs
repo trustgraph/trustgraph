@@ -637,3 +637,158 @@ fn a_replaces_of_a_copy_the_store_skipped_withdraws_the_held_rating() {
     fs::write(bob.store(), format!("{held}{line}\n")).unwrap();
     assert_eq!(typo_in_lens(&bob), [false, false]);
 }
+
+/// Alice's typo rating `[P]`, a copy of it with a junk proof-set member
+/// `[P, Junk]`, and the copy's credential ID.
+fn a_rating_and_a_junk_copy(alice: &User) -> (String, String, String) {
+    let typo = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let mut copy: Json = serde_json::from_str(&typo).unwrap();
+    copy["proof"] = json!([copy["proof"], { "type": "Junk" }]);
+    let copy = format!("{copy}\n");
+    let copy_id = alice.run(&["id", "--credential"], &copy).trim().to_owned();
+    (typo, copy, copy_id)
+}
+
+/// The lines of `user`'s copies file, next to their store (#354).
+fn copy_notes(user: &User) -> Vec<String> {
+    let path = user.home.path().join("atoms.ndjson.copies");
+    fs::read_to_string(path).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+/// Bob trusts Alice on sushi.
+fn trusts_alice(bob: &User, alice: &User) {
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+}
+
+/// #354: Alice's store holds her rating `[P]` and refuses a copy `[P, Junk]`
+/// (or holds the copy and refuses `[P]`), each in its own command. A later
+/// command's `trust atom --replaces` naming the copy's ID withdraws every
+/// copy with that signature: at Alice, and at Bob after his next pull. The
+/// refused copy is not written to the store; its ID is noted in the copies
+/// file, once.
+#[test]
+fn a_replaces_naming_a_refused_copys_id_in_a_later_command_withdraws_the_rating() {
+    for p_first in [true, false] {
+        let (alice, bob) = (User::new(), User::new());
+        let (typo, copy, copy_id) = a_rating_and_a_junk_copy(&alice);
+        let order = if p_first { [&typo, &copy] } else { [&copy, &typo] };
+        let added = order.map(|c| alice.json_lines(&["add"], c)[0]["added"].clone());
+        assert_eq!(added, [true, false], "p_first {p_first}");
+        let stored = fs::read_to_string(alice.store()).unwrap();
+        assert_eq!((stored.lines().count(), stored.contains("Junk")), (1, !p_first), "p_first {p_first}");
+        // Refused again: noted once.
+        assert_eq!(alice.json_lines(&["add"], order[1])[0]["added"], false);
+        assert_eq!(copy_notes(&alice).len(), usize::from(p_first), "p_first {p_first}: {:?}", copy_notes(&alice));
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        alice.run(&["publish", "--out", out], "");
+        trusts_alice(&bob, &alice);
+        bob.run(&["follow", out], "");
+        assert!(
+            bob.targets(&["lens", "--topic", "sushi", "--signed-only"]).contains(&TYPO.to_owned()),
+            "p_first {p_first}: Bob holds the rating"
+        );
+
+        let fixed = alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", &copy_id, "--sign"], "");
+        alice.run(&["add"], &fixed);
+        for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+            assert_eq!(alice.targets(args), [FIXED], "p_first {p_first}, {args:?}");
+        }
+        alice.run(&["publish", "--out", out], "");
+        bob.run(&["pull"], "");
+        assert_eq!(typo_in_lens(&bob), [false, false], "p_first {p_first}");
+    }
+}
+
+/// #354, the follower's store: Bob holds Alice's rating and refuses a junk
+/// copy of it in one command (or holds the copy and refuses the rating).
+/// A `replaces` naming the copy's ID, as an older tool writes it, reaches
+/// him by a later pull and withdraws the rating he holds. Alice's own store
+/// refused the copy in an earlier command, and withdraws it too.
+#[test]
+fn a_follower_that_refused_a_copy_withdraws_the_rating_a_later_pull_replaces_by_the_copys_id() {
+    for p_first in [true, false] {
+        let (alice, bob) = (User::new(), User::new());
+        let (typo, copy, copy_id) = a_rating_and_a_junk_copy(&alice);
+        // Signed while Alice's store holds neither, so the copy's ID is named as it is.
+        let fixed = alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", &copy_id, "--sign"], "");
+        let named: Json = serde_json::from_str(&fixed).unwrap();
+        assert!(named["credentialSubject"]["replaces"].as_str().unwrap().ends_with(&copy_id), "{fixed}");
+        alice.run(&["add"], &typo);
+        assert_eq!(alice.json_lines(&["add"], &copy)[0]["added"], false);
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        alice.run(&["publish", "--out", out], "");
+        trusts_alice(&bob, &alice);
+        if p_first {
+            bob.run(&["follow", out], "");
+            assert_eq!(bob.json_lines(&["add"], &copy)[0]["added"], false);
+            assert_eq!(copy_notes(&bob).len(), 1, "{:?}", copy_notes(&bob));
+        } else {
+            assert_eq!(bob.json_lines(&["add"], &copy)[0]["added"], true);
+            bob.run(&["follow", out], "");
+        }
+        assert!(
+            bob.targets(&["lens", "--topic", "sushi", "--signed-only"]).contains(&TYPO.to_owned()),
+            "p_first {p_first}: Bob holds the rating"
+        );
+
+        alice.run(&["add"], &fixed);
+        for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+            assert_eq!(alice.targets(args), [FIXED], "p_first {p_first}, {args:?}");
+        }
+        alice.run(&["publish", "--out", out], "");
+        bob.run(&["pull"], "");
+        assert_eq!(typo_in_lens(&bob), [false, false], "p_first {p_first}");
+    }
+}
+
+/// #354, `Store::held_copy` from a skipped line: Alice's store holds her
+/// rating and, from before #341, a line holding a junk copy of it (skipped
+/// when read). `trust atom --replaces` naming the copy's ID names the
+/// rating as `publish` ships it, so it is withdrawn at Alice and at Bob
+/// after his next pull.
+#[test]
+fn a_replaces_of_a_skipped_copy_line_names_the_rating_as_shipped() {
+    let (alice, bob) = (User::new(), User::new());
+    let (typo, copy, copy_id) = a_rating_and_a_junk_copy(&alice);
+    alice.run(&["add"], &typo);
+    let held = fs::read_to_string(alice.store()).unwrap();
+    let mut line: Json = serde_json::from_str(held.lines().next().unwrap()).unwrap();
+    line["credential"] = serde_json::from_str(&copy).unwrap();
+    fs::write(alice.store(), format!("{held}{line}\n")).unwrap();
+    assert!(copy_notes(&alice).is_empty(), "a line in the store needs no note");
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().to_str().unwrap();
+    alice.run(&["publish", "--out", out], "");
+    trusts_alice(&bob, &alice);
+    bob.run(&["follow", out], "");
+    assert!(
+        bob.targets(&["lens", "--topic", "sushi", "--signed-only"]).contains(&TYPO.to_owned()),
+        "Bob holds the rating"
+    );
+
+    let replacing = alice
+        .cmd()
+        .args(["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", &copy_id, "--sign"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(replacing.stderr).unwrap();
+    assert!(stderr.contains("note: --replaces names"), "{stderr}");
+    let fixed = String::from_utf8(replacing.stdout).unwrap();
+    let typo_id = alice.run(&["id", "--credential"], &typo);
+    let named: Json = serde_json::from_str(&fixed).unwrap();
+    assert!(named["credentialSubject"]["replaces"].as_str().unwrap().ends_with(typo_id.trim()), "{fixed}");
+    alice.run(&["add"], &fixed);
+    for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+        assert_eq!(alice.targets(args), [FIXED], "{args:?}");
+    }
+    alice.run(&["publish", "--out", out], "");
+    bob.run(&["pull"], "");
+    assert_eq!(typo_in_lens(&bob), [false, false]);
+}
