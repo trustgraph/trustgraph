@@ -208,8 +208,9 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
   fetched again.
-- A cached `did:webvh` log is only replaced by a log that extends it (but
-  see the `--log` log below, which gives way to the domain's): one that keeps every cached version, with the same `versionId`s. A shorter
+- A cached `did:webvh` log is only replaced by a log that extends it: one
+  that keeps every cached version, with the same `versionId`s (but a log
+  given with `--log` gives way to the domain's, see below). A shorter
   or rewritten log, from the host or from `trust did resolve --log`, could
   bring back a key that was rotated out, so the cached log is kept and
   used, and a warning on stderr says what was refused. When the refused
