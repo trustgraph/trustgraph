@@ -240,11 +240,15 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   read. But a `did:webvh` entry that is a regular file and is refused (its
   owner, its mode, another hard link) is not skipped: it may hold the log a
   new one must extend (see below), so the lookup fails with an error naming
-  the file: nothing is fetched, and the entry is not replaced. Check the file (with a second
-  hard link, copy it back as one file), or drop it with `trust did forget
-  DID`. A `did:webvh` entry written by a development build
-  from before the cache recorded the log its domain served is ignored, and
-  the DID fetched again.
+  the file: nothing is fetched, and the entry is not replaced. So does an
+  entry whose kind can't be read. Check the file, and restore it as one file
+  you own (move it aside and copy it back): that keeps the log, and the
+  rollback protection it gives. `trust did forget DID` also clears the
+  error, but it drops that protection: the next lookup takes whatever log
+  the host serves, so load a log you trust with `trust did resolve DID --log
+  FILE` first. The lookup is not tried again in that run. A `did:webvh`
+  entry written by a development build from before the cache recorded the
+  log its domain served is ignored, and the DID fetched again.
 - If a signature does not verify against a cached copy (the signer may have
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
@@ -266,6 +270,13 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   remembered until the command exits, even when it can't be cached (an
   unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
   from one issuer cost one fetch, and an unreachable issuer one timeout.
+  The DID documents one run resolves may total at most 16 MiB as JSON
+  (two documents at the 8 MiB limit): each is kept until the command
+  exits, and takes many times its size in memory. A lookup that would pass
+  that fails, saying so, so a host can't make one run hold an unbounded
+  number of large documents; verify such credentials in another run. An
+  error that repeats part of a served `did.json` (its `id`, or a duplicate
+  key) repeats at most 100 characters of it.
   From the second signature checked against one of an issuer's documents
   on (each `did:webvh` version is a document of its own), that document is
   indexed once, so each signature costs one key lookup however many keys

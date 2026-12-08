@@ -21,9 +21,11 @@
 //! Each `did:web` or `did:webvh` is resolved at most once per run: the
 //! outcome, a failure included, is remembered until the command exits
 //! ([`Resolver::resolve`]), so N credentials from one issuer cost one
-//! lookup even when the cache can't be written.
+//! lookup even when the cache can't be written. The documents a run keeps
+//! have a total budget ([`MEMO_BUDGET`]): a lookup past it fails (#469).
 
-use std::cell::{OnceCell, RefCell};
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -55,6 +57,32 @@ const WEB_TTL: SignedDuration = SignedDuration::from_secs(3600);
 const MAX_WEBVH_TTL: SignedDuration = SignedDuration::from_secs(24 * 3600);
 /// For tests only: fetch from this loopback origin instead of `https://<domain>`.
 pub const ORIGIN_OVERRIDE_ENV: &str = "TRUST_DID_TEST_ORIGIN";
+/// The most bytes of DID documents, as JSON ([`weight`]), one run resolves
+/// and keeps (#469, S-2): two documents at [`MAX_BODY`]. Each `did:web` or
+/// `did:webvh` resolved is kept until the command exits (the memo, and the
+/// index of each document a signature was checked against), and a parsed
+/// document takes many times its size in memory. A lookup that would pass
+/// the budget fails.
+const MEMO_BUDGET: usize = 16 * 1024 * 1024;
+/// The most characters of a served document an error repeats (#469, S-3),
+/// as the core's errors do (#431): the error is kept for the run, and
+/// given again for each credential of that issuer.
+const MAX_ECHO_CHARS: usize = 100;
+
+#[cfg(test)]
+thread_local! {
+    /// A smaller [`MEMO_BUDGET`] for the resolvers of this thread's test.
+    static TEST_MEMO_BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// [`MEMO_BUDGET`], or a test's own (`TEST_MEMO_BUDGET`).
+fn memo_budget() -> usize {
+    #[cfg(test)]
+    if let Some(budget) = TEST_MEMO_BUDGET.with(Cell::get) {
+        return budget;
+    }
+    MEMO_BUDGET
+}
 
 /// What [`Resolver::cached`] found: a value to use, or a reason to fetch
 /// the DID again, with the valid cached value (if any) it must not roll back.
@@ -99,6 +127,60 @@ fn unparsable(e: &anyhow::Error) -> bool {
         || cause.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidData)
 }
 
+/// Whether a `did:webvh` cache entry whose read was refused fails the
+/// lookup ([`Resolver::cache_file`]), with `meta` its `lstat`: a regular
+/// file does (#438), as it may hold the log a new one must extend; so does
+/// an entry `lstat` cannot read, other than a missing one, as its kind is
+/// unknown (#468, S-4): a refusal never becomes a cache miss. A link, or
+/// anything else that is not a regular file, is skipped.
+fn refused_in_place(meta: std::io::Result<fs::Metadata>) -> bool {
+    match meta {
+        Ok(meta) => meta.is_file(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// `s` for an error message: whole if it has at most [`MAX_ECHO_CHARS`]
+/// characters, else its first [`MAX_ECHO_CHARS`] and `…` (#469, S-3).
+fn bounded(s: &str) -> Cow<'_, str> {
+    match s.char_indices().nth(MAX_ECHO_CHARS) {
+        None => Cow::Borrowed(s),
+        Some((end, _)) => Cow::Owned(format!("{}…", &s[..end])),
+    }
+}
+
+/// What a resolved DID counts against [`MEMO_BUDGET`]: the size of its
+/// documents as JSON, each `did:webvh` version's `state` included, counted
+/// without writing the text out. For most documents about the size of the
+/// body it was read from (a number may be written longer than it was
+/// served), and it grows with what the run keeps in memory.
+fn weight(resolved: &Resolved) -> usize {
+    match resolved {
+        Resolved::Document(document) => json_len(&**document),
+        Resolved::Log(log) => {
+            log.versions.iter().map(|version| json_len(&version.state)).fold(0, usize::saturating_add)
+        }
+    }
+}
+
+/// The size of `value` as compact JSON, counted without writing the text.
+fn json_len(value: &impl Serialize) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Serializing a document or a JSON value into a counter cannot fail.
+    let _ = serde_json::to_writer(&mut count, value);
+    count.0
+}
+
 /// Whether `did` is a `did:webvh`, whose cache file keeps `served`.
 fn is_webvh(did: &str) -> bool {
     Method::of(did).is_ok_and(|m| m == Method::WebVh)
@@ -125,6 +207,10 @@ pub struct Resolver {
     /// it did not resolve. Shared, so a hit costs a reference count, not a
     /// copy of a whole `did:webvh` log.
     resolved: RefCell<HashMap<String, Result<Rc<Resolved>, String>>>,
+    /// The [`weight`] of every document `resolved` took in this run,
+    /// replaced ones included (an index may still hold them), counted
+    /// against [`MEMO_BUDGET`].
+    memo_bytes: Cell<usize>,
     /// The issuers' documents that signatures in this run were checked
     /// against, indexed from the second signature on (#361).
     indexes: DocumentIndexes,
@@ -149,6 +235,7 @@ impl Resolver {
             bypass_cache: RefCell::default(),
             cache_refused: RefCell::default(),
             resolved: RefCell::default(),
+            memo_bytes: Cell::new(0),
             indexes: DocumentIndexes::default(),
         })
     }
@@ -163,8 +250,14 @@ impl Resolver {
     /// DID is fetched again and checked once more: its keys may have been
     /// rotated since it was cached. At most one such refetch per DID per
     /// run, and never offline.
+    ///
+    /// A lookup that fails is not tried again: its error stands for the run
+    /// ([`Self::resolve`]). Online, a lookup fails before a fetch only for
+    /// a DID that does not parse, which fails the same way again, or a
+    /// refused `did:webvh` cache entry ([`Self::cache_file`]), which a
+    /// refetch would read again for each credential (#468, S-5).
     pub fn with_resolved<T>(&self, did: &str, check: impl Fn(&Rc<Resolved>) -> Result<T>) -> Result<T> {
-        let first = self.resolve(did).and_then(|resolved| check(&resolved));
+        let first = check(&self.resolve(did)?);
         let remote = Method::of(did).is_ok_and(|m| m == Method::Web || m == Method::WebVh);
         match first {
             Err(_) if remote && !self.offline && !self.fetched.borrow().contains(did) => {
@@ -185,6 +278,11 @@ impl Resolver {
     ///
     /// The result is shared with the memo: a repeat lookup hands out the
     /// same value, without copying it.
+    ///
+    /// # Errors
+    ///
+    /// Also when the document would take the run past [`MEMO_BUDGET`]
+    /// ([`Self::charge`]).
     pub fn resolve(&self, did: &str) -> Result<Rc<Resolved>> {
         let (did, rest) = did::split_did_url(did);
         if !rest.is_empty() {
@@ -204,12 +302,34 @@ impl Resolver {
         }
         let outcome =
             if method == Method::Web { self.resolve_web(did) } else { self.resolve_webvh(did).map(Resolved::Log) };
-        let outcome = outcome.map(Rc::new).map_err(|err| self.explain_own_did(did, err));
+        let outcome = outcome
+            .and_then(|resolved| self.charge(did, resolved))
+            .map(Rc::new)
+            .map_err(|err| self.explain_own_did(did, err));
         let mut resolved = self.resolved.borrow_mut();
         if outcome.is_ok() || !refetch || !resolved.contains_key(did) {
             resolved.insert(did.to_owned(), outcome.as_ref().map_err(|err| format!("{err:#}")).cloned());
         }
         outcome
+    }
+
+    /// Counts `resolved`, just looked up for `did`, against the run's
+    /// [`MEMO_BUDGET`] (#469, S-2), and returns it. One that would pass the
+    /// budget is dropped, and the lookup fails, its error kept as any is.
+    /// A log given with `--log` ([`Self::add_webvh_log`]) is the user's
+    /// own, and is not counted.
+    fn charge(&self, did: &str, resolved: Resolved) -> Result<Resolved> {
+        let (size, used, budget) = (weight(&resolved), self.memo_bytes.get(), memo_budget());
+        let total = used.saturating_add(size);
+        if total > budget {
+            bail!(
+                "{did}: not resolved: its DID document is {size} bytes as JSON, and with the {used} bytes this run \
+                 already resolved that passes the limit of {budget} bytes per run; verify its credentials in a run \
+                 of their own"
+            );
+        }
+        self.memo_bytes.set(total);
+        Ok(resolved)
     }
 
     /// Adds the likely cause to a failed lookup of the user's own DID: a
@@ -234,10 +354,13 @@ impl Resolver {
 
     fn resolve_web(&self, did: &str) -> Result<Resolved> {
         let parse = |body: &str| -> Result<DidDocument> {
-            let json = trustgraph_core::json::from_str(crate::io::strip_bom(body)).context("did.json is not JSON")?;
+            // Each echo of the body is bounded (#469, S-3): a duplicate key,
+            // or an `id`, can be megabytes long.
+            let json = trustgraph_core::json::from_str(crate::io::strip_bom(body))
+                .map_err(|e| anyhow!("did.json is not JSON: {}", bounded(&e.to_string())))?;
             let doc = DidDocument::from_json(&json)?;
             if doc.id != did {
-                bail!("did.json is for `{}`, not `{did}`", doc.id);
+                bail!("did.json is for `{}`, not `{did}`", bounded(&doc.id));
             }
             Ok(doc)
         };
@@ -482,7 +605,11 @@ impl Resolver {
     /// another user's hard link to it is refused, and they need no write
     /// access to `cache/did/` to make one). The lookup fails instead, with
     /// the refusal and what to do: nothing is fetched, and the entry is not
-    /// replaced. An entry that does not parse is only stale, and a
+    /// replaced. The error says to restore the entry as one file, which
+    /// keeps that log; `trust did forget` drops the floor (#468, S-1), so it
+    /// is named only with that caveat. An entry whose kind `lstat` cannot
+    /// tell fails the lookup too ([`refused_in_place`], #468, S-4). An
+    /// entry that does not parse is only stale, and a
     /// `did:webvh` entry with no `served` field was written before #408, and
     /// is a cache miss (#416, [`CacheFile`]).
     ///
@@ -499,10 +626,13 @@ impl Resolver {
             Ok(Some(json)) => json,
             // An entry that does not parse (or is not UTF-8) is only stale.
             Err(e) if unparsable(&e) => return Ok(None),
-            Err(e) if is_webvh(did) && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) => {
+            Err(e) if is_webvh(did) && refused_in_place(fs::symlink_metadata(&path)) => {
                 return Err(e.context(format!(
                     "{did}: its cached log was refused, and it is the log any new one must extend, so it is not \
-                     replaced; fix the cache entry, or drop it with `trust did forget {did}` and resolve again"
+                     replaced; fix what the refusal names and restore the entry as one file you own (move it \
+                     aside, check it, and copy it back), which keeps that log. `trust did forget {did}` also \
+                     clears this, but it drops the rollback protection for {did}, so after it load a log you \
+                     trust with `trust did resolve {did} --log FILE` before resolving it online"
                 )));
             }
             Err(e) => {
@@ -2254,5 +2384,118 @@ mod tests {
         let err = format!("{:#}", online.with_resolved(&h.did, |_| Ok(())).unwrap_err());
         assert!(err.contains("its cached log was refused"), "{err}");
         assert!(!online.bypass_cache.borrow().contains(&h.did), "the refetch's bypass is spent");
+    }
+
+    /// #468, S-1: the error for a refused `did:webvh` entry says to restore
+    /// it as one file, which keeps the floor, and names `trust did forget`
+    /// only with what it drops and the way back: a bare `forget` would let
+    /// the host's fork in with no prior (as #344 removed it from the
+    /// "older copy" warning).
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_webvh_entry_says_to_restore_it_and_what_forget_drops() {
+        let (tmp, h) = (tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
+        let path = Resolver::new(&home, true).unwrap().cache_path(&h.did);
+        fs::hard_link(&path, tmp.path().join("second-link.json")).unwrap();
+        let err = format!("{:#}", Resolver::new(&home, true).unwrap().resolve(&h.did).unwrap_err());
+        assert!(err.contains("restore the entry as one file you own") && err.contains("which keeps that log"), "{err}");
+        let did = &h.did;
+        assert!(
+            err.contains(&format!(
+                "`trust did forget {did}` also clears this, but it drops the rollback protection for {did}"
+            )),
+            "{err}"
+        );
+        assert!(err.contains(&format!("load a log you trust with `trust did resolve {did} --log FILE`")), "{err}");
+    }
+
+    /// #468, S-4: a refused `did:webvh` entry fails the lookup when it is a
+    /// regular file, and also when `lstat` fails other than for a missing
+    /// file: its kind is unknown, and a refusal must not become a miss.
+    #[test]
+    fn a_refused_entry_lstat_cannot_read_fails_closed() {
+        assert!(refused_in_place(Err(std::io::ErrorKind::PermissionDenied.into())), "an lstat error fails closed");
+        assert!(!refused_in_place(Err(std::io::ErrorKind::NotFound.into())), "a missing entry is a miss");
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("entry.json");
+        write(&file, "{}").unwrap();
+        assert!(refused_in_place(fs::symlink_metadata(&file)), "a regular file fails the lookup");
+        assert!(!refused_in_place(fs::symlink_metadata(tmp.path())), "a directory is skipped");
+    }
+
+    /// #468, S-5: a lookup that fails on a refused `did:webvh` entry is not
+    /// tried again by [`Resolver::with_resolved`] for the next credential:
+    /// the entry is read once per run, and the first outcome stands, here
+    /// even after the second link is gone (the refetch would read the entry
+    /// again, and resolve).
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_webvh_entry_is_looked_up_once_per_run() {
+        let (tmp, h) = (tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
+        let path = Resolver::new(&home, true).unwrap().cache_path(&h.did);
+        let second = tmp.path().join("second-link.json");
+        fs::hard_link(&path, &second).unwrap();
+        let mut online = Resolver::new(&home, false).unwrap();
+        online.origin_override = Some(serve(h.v2.clone()));
+        let first = format!("{:#}", online.with_resolved(&h.did, |_| Ok(())).unwrap_err());
+        assert!(first.contains("its cached log was refused"), "{first}");
+        fs::remove_file(&second).unwrap();
+        let Err(again) = online.with_resolved(&h.did, |_| Ok(())) else { panic!("the entry was read again") };
+        assert_eq!(format!("{again:#}"), first, "the first outcome stands");
+        assert!(!online.fetched.borrow().contains(&h.did), "nothing is fetched");
+    }
+
+    /// #469, S-3: an error that repeats a served `did.json` (its `id`, or
+    /// a duplicate key, each 4096 characters here) repeats a bounded part
+    /// of it, and so does the copy kept for the run's later lookups.
+    #[test]
+    fn a_did_json_error_repeats_a_bounded_part_of_it() {
+        let did = "did:web:example.com";
+        let long = "x".repeat(4096);
+        let bodies = [
+            (serde_json::json!({ "id": format!("did:web:{long}") }).to_string(), "did.json is for `did:web:xxx"),
+            (format!(r#"{{"id": "{did}", "{long}": 1, "{long}": 2}}"#), "did.json is not JSON: duplicate key `xxx"),
+        ];
+        for (body, said) in bodies {
+            let tmp = tempdir().unwrap();
+            let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+            let mut resolver = Resolver::new(&home, false).unwrap();
+            resolver.origin_override = Some(serve(body));
+            let err = format!("{:#}", resolver.resolve(did).unwrap_err());
+            assert!(err.contains(said) && err.contains("x…"), "{err}");
+            assert!(err.len() < 400, "{} bytes: {err}", err.len());
+            assert_eq!(format!("{:#}", resolver.resolve(did).unwrap_err()), err, "the kept copy is the same");
+        }
+    }
+
+    /// #469, S-2: the documents a run resolves are counted against its
+    /// budget (here a document and a half): a lookup that would pass it
+    /// fails, saying so, and keeps nothing; the documents resolved before
+    /// it are still shared; a new run resolves the one refused.
+    #[test]
+    fn a_run_resolves_documents_up_to_its_budget() {
+        let tmp = tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = ("did:web:example.com", "did:web:example.org");
+        let resolver = resolver_with(&home, &issuer_document(first, 0));
+        let body = issuer_document(second, 0).to_string();
+        resolver.store(&Cached { did: second.to_owned(), fetched: Timestamp::now(), body, witness: None });
+        let size = weight(&Resolved::Document(Box::new(DidDocument::from_json(&issuer_document(first, 0)).unwrap())));
+        let budget = size + size / 2;
+        TEST_MEMO_BUDGET.with(|b| b.set(Some(budget)));
+
+        let kept = resolver.resolve(first).unwrap();
+        let err = format!("{:#}", resolver.resolve(second).unwrap_err());
+        assert!(err.contains(&format!("{second}: not resolved")), "{err}");
+        assert!(err.contains(&format!("passes the limit of {budget} bytes per run")), "{err}");
+        assert_eq!(format!("{:#}", resolver.resolve(second).unwrap_err()), err, "the refusal is kept for the run");
+        assert!(Rc::ptr_eq(&kept, &resolver.resolve(first).unwrap()), "the first document is still shared");
+        assert_eq!(resolver.memo_bytes.get(), size, "the refused document is not counted");
+        Resolver::new(&home, true).unwrap().resolve(second).unwrap();
+        TEST_MEMO_BUDGET.with(|b| b.set(None));
     }
 }
