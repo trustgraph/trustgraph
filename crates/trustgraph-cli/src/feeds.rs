@@ -297,9 +297,9 @@ pub enum Fetch {
 fn read_local(path: &Path) -> Result<String> {
     use std::io::Read;
     let reading = || format!("reading {}", path.display());
-    let mut file = crate::io::open_any_owner_file(path)?
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
-        .with_context(reading)?;
+    let Some(mut file) = crate::io::open_any_owner_file(path)? else {
+        bail!("reading {}: there is no such file", path.display());
+    };
     let mut text = String::new();
     file.read_to_string(&mut text).with_context(reading)?;
     Ok(text)
