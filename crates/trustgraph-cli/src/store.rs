@@ -44,7 +44,8 @@
 //! one line in a file next to it (`atoms.ndjson.copies`, [`copies_path`]),
 //! rewritten whole under the store's lock and read by every [`Store::open`],
 //! so the note lasts across commands. A skipped line from before #341 is
-//! noted when the store is read.
+//! noted when the store is read. At most [`MAX_COPIES_PER_SIGNATURE`]
+//! copies are noted for one signature of an atom, read or written (#370).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -80,13 +81,20 @@ pub struct Store {
     /// For the credential ID of a copy refused or skipped (#354): its atom's
     /// ID and the signature it shares with a credential held for that atom.
     copies: HashMap<ContentId, (ContentId, Signature)>,
+    /// For an atom's ID and a signature, how many copies are noted in
+    /// `copies`: at most [`MAX_COPIES_PER_SIGNATURE`] (#370).
+    copies_per_signature: HashMap<(ContentId, Signature), usize>,
     /// The credential IDs of copies refused this command and not yet in the
     /// copies file ([`copies_path`]).
     unsaved: Vec<ContentId>,
     /// The atoms already warned about this command for holding
     /// [`MAX_OTHER_CREDENTIALS`] other credentials.
     full: HashSet<ContentId>,
-    /// One message per skipped line, as printed on stderr.
+    /// Whether this command already warned of copies not noted past
+    /// [`MAX_COPIES_PER_SIGNATURE`] (#370): one warning per command.
+    copies_full: bool,
+    /// One message per skipped line, and one for copies not noted past
+    /// [`MAX_COPIES_PER_SIGNATURE`], as printed on stderr.
     warnings: Vec<String>,
     /// The file ends without a newline, so the next append must add one first.
     unterminated: bool,
@@ -106,6 +114,15 @@ pub struct Store {
 /// is skipped when the store is read), with a warning once per atom per
 /// command, so one feed cannot make every later command slow.
 pub(crate) const MAX_OTHER_CREDENTIALS: usize = 16;
+
+/// The most copies the store notes ([`Store::held_copy`], #354) for one
+/// signature of an atom (#370), as [`MAX_OTHER_CREDENTIALS`] caps the
+/// credentials per atom. Anyone can make another copy of a credential (each
+/// proof member added gives a new credential ID), so a feed could otherwise
+/// grow the copies file ([`copies_path`]) without end. Past it a copy is
+/// not noted, in memory or in the file, with one warning per command; a
+/// `replaces` naming such a copy withdraws nothing through it.
+pub(crate) const MAX_COPIES_PER_SIGNATURE: usize = 16;
 
 /// How long [`Store::add`] waits for the lock file before giving up.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -250,8 +267,10 @@ impl Store {
             others: HashMap::new(),
             held: HashMap::new(),
             copies: HashMap::new(),
+            copies_per_signature: HashMap::new(),
             unsaved: Vec::new(),
             full: HashSet::new(),
+            copies_full: false,
             warnings: Vec::new(),
             unterminated: false,
             loaded: 0,
@@ -403,8 +422,9 @@ impl Store {
 
     /// Notes `record`'s credential ID as naming `signature`, already held
     /// for its atom, when its credential is a copy with more than one proof
-    /// member (see the module docs). Returns the copy's credential ID when
-    /// it was not noted before.
+    /// member (see the module docs) and the signature has room for it
+    /// ([`MAX_COPIES_PER_SIGNATURE`], with one warning per command when
+    /// not). Returns the copy's credential ID when it was not noted before.
     fn note_copy(&mut self, record: &Record, signature: Option<&Signature>) -> Option<ContentId> {
         let (Some(credential), Some(signature @ Signature::Issuer(_))) = (&record.credential, signature) else {
             return None;
@@ -413,18 +433,49 @@ impl Store {
             return None;
         }
         let id = trustgraph_core::credential::credential_id(credential).ok()?;
-        match self.copies.entry(id) {
-            Entry::Occupied(_) => None,
-            Entry::Vacant(entry) => {
-                entry.insert((record.id, signature.clone()));
-                Some(id)
-            }
+        if self.copies.contains_key(&id) {
+            return None;
+        }
+        if !self.note(id, (record.id, signature.clone())) {
+            self.copies_dropped(&format!(
+                "{}: atom {} already has {MAX_COPIES_PER_SIGNATURE} noted copies of one signed credential, the most \
+                 the store keeps; another copy was not noted",
+                self.path.display(),
+                record.id
+            ));
+            return None;
+        }
+        Some(id)
+    }
+
+    /// Notes `copy`, a credential ID not noted yet, as a copy of the atom
+    /// and signature `key`, if that has room ([`MAX_COPIES_PER_SIGNATURE`]).
+    /// Returns whether it was noted.
+    fn note(&mut self, copy: ContentId, key: (ContentId, Signature)) -> bool {
+        let count = self.copies_per_signature.entry(key.clone()).or_default();
+        if *count >= MAX_COPIES_PER_SIGNATURE {
+            return false;
+        }
+        *count += 1;
+        self.copies.insert(copy, key);
+        true
+    }
+
+    /// Warns, once per command, that copies were not noted past
+    /// [`MAX_COPIES_PER_SIGNATURE`] (#370).
+    fn copies_dropped(&mut self, warning: &str) {
+        if !std::mem::replace(&mut self.copies_full, true) {
+            let warning = crate::io::escape_controls(warning).into_owned();
+            eprintln!("warning: {warning}");
+            self.warnings.push(warning);
         }
     }
 
     /// Reads the copies file ([`copies_path`]) into the noted copies. A
     /// missing file notes nothing. A line that does not parse is skipped,
-    /// with a warning on stderr when `warn` is set.
+    /// with a warning on stderr when `warn` is set. Past
+    /// [`MAX_COPIES_PER_SIGNATURE`] for one atom and signature, a line is
+    /// not noted (#370), with one warning when `warn` is set.
     fn load_copies(&mut self, warn: bool) -> Result<()> {
         let path = copies_path(&self.path);
         let text = match fs::read_to_string(&path) {
@@ -432,10 +483,13 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
+        let mut dropped = 0;
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             match trustgraph_core::json::from_str_as::<CopyLine>(line) {
                 Ok(CopyLine { copy, atom, signature }) => {
-                    self.copies.entry(copy).or_insert((atom, Signature::Issuer(signature)));
+                    if !self.copies.contains_key(&copy) && !self.note(copy, (atom, Signature::Issuer(signature))) {
+                        dropped += 1;
+                    }
                 }
                 Err(e) if warn => {
                     eprintln!("warning: {}:{}: not a valid copy note: {e}; line skipped", path.display(), n + 1);
@@ -443,31 +497,74 @@ impl Store {
                 Err(_) => {}
             }
         }
+        if dropped > 0 && warn {
+            self.copies_dropped(&format!(
+                "{}: {dropped} copy notes past {MAX_COPIES_PER_SIGNATURE} for one signed credential not read, the \
+                 most the store keeps",
+                path.display()
+            ));
+        }
         Ok(())
     }
 
     /// Writes the copies refused this command ([`Store::unsaved`]) to the
     /// copies file ([`copies_path`]): the file as another process may have
-    /// left it, plus a line for each, written whole ([`crate::io::write_atomic`]).
-    /// Call it only while holding the [`StoreLock`].
+    /// left it, plus a line for each it does not hold yet, written whole
+    /// ([`crate::io::write_atomic`]). At most [`MAX_COPIES_PER_SIGNATURE`]
+    /// lines per atom and signature are written (#370), the file's first:
+    /// the rest are dropped, with one warning. A line that does not parse is
+    /// kept as it is. Call it only while holding the [`StoreLock`].
     fn save_copies(&mut self) -> Result<()> {
         if self.unsaved.is_empty() {
             return Ok(());
         }
         let path = copies_path(&self.path);
-        let mut text = match fs::read_to_string(&path) {
+        let old = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        if !text.is_empty() && !text.ends_with('\n') {
+        let mut counts: HashMap<(ContentId, String), usize> = HashMap::new();
+        let mut written: HashSet<ContentId> = HashSet::new();
+        let mut dropped = 0;
+        let mut text = String::with_capacity(old.len());
+        let mut room = |line: &CopyLine| {
+            let count = counts.entry((line.atom, line.signature.clone())).or_default();
+            *count += 1;
+            *count <= MAX_COPIES_PER_SIGNATURE
+        };
+        for line in old.lines().filter(|l| !l.trim().is_empty()) {
+            if let Ok(note) = trustgraph_core::json::from_str_as::<CopyLine>(line) {
+                if !written.insert(note.copy) {
+                    continue;
+                }
+                if !room(&note) {
+                    dropped += 1;
+                    continue;
+                }
+            }
+            text.push_str(line);
             text.push('\n');
         }
         for copy in std::mem::take(&mut self.unsaved) {
             let Some((atom, Signature::Issuer(signature))) = self.copies.get(&copy) else { continue };
-            let line = CopyLine { copy, atom: *atom, signature: signature.clone() };
-            text.push_str(&serde_json::to_string(&line)?);
+            let note = CopyLine { copy, atom: *atom, signature: signature.clone() };
+            if !written.insert(copy) {
+                continue;
+            }
+            if !room(&note) {
+                dropped += 1;
+                continue;
+            }
+            text.push_str(&serde_json::to_string(&note)?);
             text.push('\n');
+        }
+        if dropped > 0 {
+            self.copies_dropped(&format!(
+                "{}: {dropped} copy notes past {MAX_COPIES_PER_SIGNATURE} for one signed credential not written, the \
+                 most the store keeps",
+                path.display()
+            ));
         }
         crate::io::write_atomic(&path, text.as_bytes(), crate::io::FileMode::Default)
             .with_context(|| format!("writing {}", path.display()))
@@ -508,8 +605,10 @@ impl Store {
         self.others.get(id).map_or(&[], Vec::as_slice)
     }
 
-    /// The warnings for lines skipped when the store was opened, each naming
-    /// the file and line (`path:line: problem`). Callers see them on stderr.
+    /// The warnings this store gave: one per line skipped when it was opened,
+    /// naming the file and line (`path:line: problem`), and at most one per
+    /// command for copy notes past [`MAX_COPIES_PER_SIGNATURE`], naming the
+    /// file (`path: problem`), at open or later. Callers see them on stderr.
     #[cfg(test)]
     fn warnings(&self) -> &[String] {
         &self.warnings
@@ -1162,5 +1261,105 @@ mod tests {
         assert_eq!(reopened.held_copy(&id(signed)), None);
         fs::write(copies_path(&path), format!("not json\n{}", notes())).unwrap();
         assert_eq!(Store::open(&path).unwrap().held_copy(&id(copy)), signed.credential.as_ref(), "bad line skipped");
+    }
+
+    /// Alice's signings of one atom at these seconds (#370 tests).
+    struct Alice(trustgraph_core::Keypair, TrustAtom);
+
+    impl Alice {
+        fn new() -> Self {
+            let alice = trustgraph_core::Keypair::from_seed(&[9; 32]);
+            let atom = TrustAtom::new(alice.did().as_str(), "urn:b")
+                .with_value("0.5".parse().unwrap())
+                .with_timestamp(jiff::Timestamp::UNIX_EPOCH);
+            Self(alice, atom)
+        }
+
+        fn signing(&self, second: i64) -> Record {
+            let created = jiff::Timestamp::from_second(second).unwrap();
+            Record::from_json(trustgraph_core::credential::sign_atom(&self.1, &self.0, created).unwrap()).unwrap()
+        }
+    }
+
+    /// A copy of `record`'s credential with a junk member `n` added to its
+    /// proof set: another credential ID, the same signature (#341).
+    fn copy_of(record: &Record, n: usize) -> Record {
+        let mut credential = record.credential.clone().unwrap();
+        credential["proof"] = serde_json::json!([credential["proof"], { "type": "Junk", "n": n }]);
+        Record::from_json(credential).unwrap()
+    }
+
+    /// #370: the copies file holds at most [`MAX_COPIES_PER_SIGNATURE`]
+    /// notes per atom and signature. Copies refused past it are not noted,
+    /// with one warning per command; a later open reads no more than the
+    /// cap from a file that holds more (an older `trust`, or another
+    /// process), with one warning; and the next write keeps the file's
+    /// first notes up to the cap, and a note of another signature.
+    #[test]
+    fn copy_notes_are_capped_per_signature() {
+        let alice = Alice::new();
+        let (first, second) = (alice.signing(0), alice.signing(1));
+        let copies: Vec<Record> = (0..MAX_COPIES_PER_SIGNATURE + 4).map(|n| copy_of(&first, n)).collect();
+        let copy_id = |copy: &Record| copy.credential_id().unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let notes = || fs::read_to_string(copies_path(&path)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(first.clone()).unwrap());
+        assert_eq!(store.add_all(copies[..18].to_vec()).unwrap(), vec![false; 18]);
+        assert_eq!(notes().lines().count(), MAX_COPIES_PER_SIGNATURE, "{}", notes());
+        assert!(store.held_copy(&copy_id(&copies[15])).is_some());
+        assert_eq!(store.held_copy(&copy_id(&copies[16])), None, "past the cap: not noted");
+        assert!(!store.add(copies[18].clone()).unwrap());
+        assert_eq!(store.warnings().len(), 1, "one warning per command: {:?}", store.warnings());
+        assert!(store.warnings()[0].contains("another copy was not noted"), "{:?}", store.warnings());
+
+        // A file holding more notes than the cap (written by hand here).
+        let first_signature = record::signature(first.credential.as_ref().unwrap()).unwrap().to_owned();
+        let mut text = notes();
+        for copy in &copies[16..] {
+            let note = CopyLine { copy: copy_id(copy), atom: first.id, signature: first_signature.clone() };
+            text.push_str(&(serde_json::to_string(&note).unwrap() + "\n"));
+        }
+        fs::write(copies_path(&path), &text).unwrap();
+        let mut reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.copies.len(), MAX_COPIES_PER_SIGNATURE);
+        assert_eq!(reopened.held_copy(&copy_id(&copies[16])), None, "past the cap: not read");
+        assert_eq!(reopened.warnings().len(), 1, "{:?}", reopened.warnings());
+        assert!(reopened.warnings()[0].contains("4 copy notes past 16"), "{:?}", reopened.warnings());
+
+        // The next write: the file's first notes up to the cap, and one of
+        // another signature.
+        assert!(reopened.add(second.clone()).unwrap());
+        assert!(!reopened.add(copy_of(&second, 0)).unwrap());
+        let lines: Vec<String> = notes().lines().map(str::to_owned).collect();
+        assert_eq!(lines.len(), MAX_COPIES_PER_SIGNATURE + 1, "{}", notes());
+        assert_eq!(lines[..MAX_COPIES_PER_SIGNATURE], text.lines().take(MAX_COPIES_PER_SIGNATURE).collect::<Vec<_>>());
+        let reread = Store::open(&path).unwrap();
+        assert!(reread.warnings().is_empty(), "{:?}", reread.warnings());
+        assert_eq!(reread.held_copy(&copy_id(&copy_of(&second, 0))), second.credential.as_ref());
+    }
+
+    /// #370: a write of the copies file keeps one note per copy: a note the
+    /// file holds twice is written once.
+    #[test]
+    fn a_copies_write_drops_a_duplicate_note() {
+        let alice = Alice::new();
+        let first = alice.signing(0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let notes = || fs::read_to_string(copies_path(&path)).unwrap();
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(first.clone()).unwrap());
+        assert!(!store.add(copy_of(&first, 0)).unwrap());
+        let note = notes();
+        assert_eq!(note.lines().count(), 1, "{note}");
+        fs::write(copies_path(&path), format!("{note}{note}")).unwrap();
+        let mut reopened = Store::open(&path).unwrap();
+        assert!(!reopened.add(copy_of(&first, 1)).unwrap());
+        let lines: Vec<String> = notes().lines().map(str::to_owned).collect();
+        assert_eq!(lines.len(), 2, "{}", notes());
+        assert_eq!(lines[0], note.trim_end());
+        assert_ne!(lines[1], lines[0]);
     }
 }

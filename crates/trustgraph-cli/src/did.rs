@@ -133,6 +133,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
         }) => {
             let name = key.key;
             let replaced = refuse_to_replace(home, &name, force)?;
+            refuse_a_stray_next_key(home, &name, replaced.is_some(), force)?;
             let keypair = home.load_key(&name)?;
             let (host, port, path) = parse_location(&location)?;
             let web = WebDid::new(None, &host, port, &path)?.to_string();
@@ -153,16 +154,16 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             // a published log commits to, and `rotate` finishes from it.
             let created_stem = format!("{name}.next.created");
             if let Some(next) = &next {
-                if home.load_identity_key(&created_stem)?.is_some() {
-                    bail!(
-                        "dids/{created_stem}.key.json holds the next key of a `create` that stopped; if the log of \
-                         key `{name}`'s identity commits to it, rename it to dids/{name}.next.key.json, else move \
-                         it aside, to create"
-                    );
+                if let Some(left) = home.load_identity_key(&created_stem)? {
+                    bail!("{}", left_by_a_create(home, &name, &left)?);
                 }
                 home.save_identity_key(&created_stem, next)?;
             }
-            let to_stdout = publish(&output, &log, out)?;
+            let to_stdout = match publish(&output, &log, out) {
+                Ok(to_stdout) => to_stdout,
+                Err(e) if next.is_some() => return Err(failed_write(home, &created_stem, &output, &log, e)),
+                Err(e) => return Err(e),
+            };
             let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, next.as_ref())).transpose()?;
             home.save_identity(&name, &Identity { did: did.clone(), did_log: Some(log), did_document: None })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
@@ -307,6 +308,103 @@ fn refuse_to_replace(home: &Home, name: &str, force: bool) -> Result<Option<Iden
     Ok(identity)
 }
 
+/// Refuses, without `force`, a `create` for key `name` when it has no
+/// identity to replace (`replacing` is false) but `dids/NAME.next.key.json`
+/// holds a key (#364): a next key is key material, and the `create` would
+/// overwrite it (`--prerotate`), or leave it beside an identity that does
+/// not commit to it. An identity `--force` replaces has its keys moved
+/// aside instead ([`ReplacedIdentity`]).
+fn refuse_a_stray_next_key(home: &Home, name: &str, replacing: bool, force: bool) -> Result<()> {
+    let stray = home.identity_key_path(&format!("{name}.next"));
+    if !replacing && !force && fs::symlink_metadata(&stray).is_ok() {
+        bail!(
+            "dids/{name}.next.key.json holds a next key, but key `{name}` has no identity; move it aside to keep it \
+             (use --force to replace it)"
+        );
+    }
+    Ok(())
+}
+
+/// The error of a `create --prerotate` whose `-o` write of `log` to
+/// `output` failed with `e`, after it saved its next key as `created_stem`.
+/// A failed write that left the file without this log published nothing
+/// that commits to that marker, so it goes (#363). Only a read that shows
+/// the file without the log removes it: one that fails keeps it, and the
+/// error says so.
+fn failed_write(home: &Home, created_stem: &str, output: &Path, log: &str, e: anyhow::Error) -> anyhow::Error {
+    match holds_log(output, log) {
+        Ok(false) => match home.remove_identity_key(created_stem) {
+            Ok(()) => e,
+            Err(r) => anyhow::anyhow!(
+                "{e:#}; dids/{created_stem}.key.json, the next key of that unwritten log, is left ({r:#}): move it \
+                 aside before the next `create --prerotate`"
+            ),
+        },
+        Ok(true) => e,
+        Err(r) => anyhow::anyhow!(
+            "{e:#}; dids/{created_stem}.key.json, the next key of this log, is kept: reading {} back failed ({r}), \
+             so it may hold the log, and then the file is the only copy of the key the log commits to",
+            output.display()
+        ),
+    }
+}
+
+/// Whether `output`, after a `-o` write of `log` to it failed, may hold
+/// `log` (#363): `Ok(false)` only when a read shows it does not, so the
+/// failed write left nothing that commits to the log's next key. `-` (stdout)
+/// may hold part of the log. The write can fail after the file is replaced
+/// (its directory's sync): then it holds the log. Read as the write goes
+/// ([`crate::io::read_keeping`]): links checked and followed, only a regular
+/// file, at most the log's length. No file, another kind of file (a FIFO, a
+/// device, a directory: the write replaces only a regular one) or a longer
+/// one does not hold the log. A read that fails (a refused link, a file the
+/// caller cannot read, an I/O error) shows nothing: its error is returned.
+fn holds_log(output: &Path, log: &str) -> std::io::Result<bool> {
+    if output.as_os_str() == "-" {
+        return Ok(true);
+    }
+    let cap = u64::try_from(log.len()).unwrap_or(u64::MAX);
+    Ok(crate::io::read_keeping(output, cap)?.is_some_and(|held| held == log.as_bytes()))
+}
+
+/// Whether a failed `-o` write of `log` to `output` left nothing that
+/// commits to its next key: [`holds_log`] shows the file without it.
+#[cfg(test)]
+fn unwritten(output: &Path, log: &str) -> bool {
+    matches!(holds_log(output, log), Ok(false))
+}
+
+/// The error for a `create --prerotate` of key `name` that finds `left`,
+/// the next key in `dids/NAME.next.created.key.json`: a `create` stopped
+/// after it saved that key and before it renamed it (#344). It names what
+/// the identity of key `name` holds (#363): one whose log commits to the
+/// key (the `create` stopped after saving it), or none, or one that does
+/// not (the `create` stopped before).
+fn left_by_a_create(home: &Home, name: &str, left: &Keypair) -> Result<String> {
+    let file = format!("dids/{name}.next.created.key.json");
+    let identity = home.load_identity(name)?;
+    let commits = |did: &str, log: &str| {
+        webvh::verify_log(did, log, None, None)
+            .is_ok_and(|log| log.parameters().next_key_hashes.contains(&webvh::next_key_hash(&left.public())))
+    };
+    let state = match &identity {
+        Some(Identity { did, did_log: Some(log), .. }) if commits(did, log) => {
+            return Ok(format!(
+                "{file} holds the next key that {did}, the identity of key `{name}`, commits to: a `create` stopped \
+                 before it moved the key to dids/{name}.next.key.json. Rename it to that (`trust did webvh rotate` \
+                 also finishes from it), then create again"
+            ));
+        }
+        Some(Identity { did, .. }) => format!("{did}, the identity of key `{name}`, does not commit to it"),
+        None => format!("key `{name}` has no identity"),
+    };
+    Ok(format!(
+        "{file} holds the next key of a log that a `create` wrote and then stopped before it saved the identity \
+         ({state}). If that log was published, the file is the only copy of the key it commits to: move it aside \
+         to keep it, then create again"
+    ))
+}
+
 /// An identity that `create --force` replaces, moved aside with its kept
 /// keys (#344): its next key may be the only copy of the key its published
 /// log commits to, and its retired keys the only copies of theirs. Its
@@ -410,6 +508,60 @@ fn publish<W: Write>(path: &Path, contents: &str, out: &mut Output<W>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #363: after a failed `-o` write, `create` keeps its next-key marker
+    /// when the file holds the log (the write failed after replacing it) or
+    /// the log went to stdout (`-o -`), and drops it otherwise: a missing
+    /// file, another file's bytes, a directory, a FIFO (never opened, so
+    /// never waited on).
+    #[test]
+    fn a_failed_write_keeps_the_marker_only_where_the_log_may_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = "{\"versionId\":\"1-x\"}\n";
+        let file = dir.path().join("did.jsonl");
+        assert!(!unwritten(Path::new("-"), log), "stdout may hold the log");
+        assert!(unwritten(&file, log), "no file");
+        fs::write(&file, log).unwrap();
+        assert!(!unwritten(&file, log), "the file holds the log");
+        fs::write(&file, "older log\n").unwrap();
+        assert!(unwritten(&file, log));
+        fs::write(&file, format!("{log}more")).unwrap();
+        assert!(unwritten(&file, log), "longer than the log");
+        assert!(unwritten(dir.path(), log), "a directory");
+        #[cfg(unix)]
+        {
+            let fifo = dir.path().join("fifo");
+            assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+            assert!(unwritten(&fifo, log), "a FIFO");
+            std::os::unix::fs::symlink(&file, dir.path().join("link")).unwrap();
+            fs::write(&file, log).unwrap();
+            assert!(!unwritten(&dir.path().join("link"), log), "read through a link, as written");
+        }
+    }
+
+    /// #363: a read-back that fails keeps the marker. A `-o` file the
+    /// write renamed into place before its directory's sync failed holds the
+    /// log; with a mode the caller cannot read (0200, kept from the file it
+    /// replaced), the read fails, and that shows nothing. Skipped, saying
+    /// so, where the caller reads it anyway (root).
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_read_back_keeps_the_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = "{\"versionId\":\"1-x\"}\n";
+        let file = dir.path().join("did.jsonl");
+        fs::write(&file, log).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o200)).unwrap();
+        if fs::read(&file).is_ok() {
+            eprintln!("skipped: this caller reads a mode-0200 file");
+            return;
+        }
+        assert!(holds_log(&file, log).is_err(), "the read fails");
+        assert!(!unwritten(&file, log), "the marker is kept");
+        fs::write(&file, "older log\n").unwrap();
+        assert!(!unwritten(&file, log), "whatever the file holds");
+    }
 
     #[test]
     fn locations() {

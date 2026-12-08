@@ -1005,3 +1005,135 @@ fn control_characters_in_a_vc_jwt_never_reach_verify_stdout() {
     assert!(result["error"].as_str().unwrap().contains(r"\u{9b}2K\u{202e}"), "{result}");
     assert!(!stdout.contains('\u{9b}') && !stdout.contains('\u{202e}'), "{stdout:?}");
 }
+
+/// #363: a `create --prerotate` whose `-o` write fails removes the
+/// `NAME.next.created` marker it saved (no log commits to that key), so a
+/// later `create --prerotate` of the same key goes through.
+#[test]
+fn did_webvh_create_that_fails_its_write_leaves_no_created_next_key() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let dir = env.file("adir");
+    std::fs::create_dir(&dir).unwrap();
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "-o"];
+    env.cmd().args([&create[..], &[dir.to_str().unwrap()]].concat()).assert().failure();
+    assert!(!env.file("dids/default.next.created.key.json").exists(), "the marker of the failed create goes");
+    assert!(!env.file("dids/default.json").exists());
+    let log = env.file("did.jsonl");
+    env.run(&[&create[..], &[log.to_str().unwrap()]].concat(), "");
+    assert!(env.file("dids/default.json").exists());
+    assert!(env.file("dids/default.next.key.json").exists());
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+}
+
+/// #363: the error for a `NAME.next.created` marker names what the
+/// identity holds: none (a `create` stopped after it wrote its log and
+/// before it saved the identity), or one whose log commits to the key.
+#[test]
+fn did_webvh_create_names_the_state_of_a_created_next_key() {
+    let env = Env::new();
+    let created = stopped_create(&env);
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--force", "--prerotate", "-o", "-"];
+    env.cmd()
+        .args(args)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("commits to"))
+        .stderr(predicate::str::contains("Rename it to"))
+        .stderr(predicate::str::contains("has no identity").not());
+
+    std::fs::remove_file(env.file("dids/default.json")).unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--prerotate", "-o", "-"];
+    env.cmd()
+        .args(args)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("key `default` has no identity"))
+        .stderr(predicate::str::contains("move it aside"));
+    assert_eq!(env.read("dids/default.next.created.key.json"), created, "the marker is kept");
+}
+
+/// #364: `create` refuses to overwrite a stray `NAME.next.key.json` (key
+/// material, with no identity to replace) without `--force`, as it refuses
+/// to replace an identity; `--force` replaces it.
+#[test]
+fn did_webvh_create_refuses_a_stray_next_key_without_force() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let stray = env.file("dids/default.next.key.json");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, env.read("keys/default.json")).unwrap();
+    let stray_text = env.read("dids/default.next.key.json");
+    let log = env.file("did.jsonl");
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
+    let create = [&create[..], &[log.to_str().unwrap()]].concat();
+    for extra in [&["--prerotate"][..], &[]] {
+        env.cmd()
+            .args([&create[..], extra].concat())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("dids/default.next.key.json holds a next key"));
+        assert_eq!(env.read("dids/default.next.key.json"), stray_text, "the stray key is kept");
+        assert!(!env.file("dids/default.json").exists());
+        assert!(!env.file("dids/default.next.created.key.json").exists());
+    }
+    env.run(&[&create[..], &["--prerotate", "--force"]].concat(), "");
+    assert_ne!(env.read("dids/default.next.key.json"), stray_text, "--force replaces it");
+    let rotate = ["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log.to_str().unwrap()];
+    env.run(&rotate, "");
+}
+
+/// #363: the error for a `NAME.next.created` marker names an identity whose
+/// log does not commit to the key (it was made without `--prerotate`), and
+/// keeps the marker.
+#[test]
+fn did_webvh_create_names_an_identity_that_does_not_commit_to_a_created_next_key() {
+    let env = Env::new();
+    let created = stopped_create(&env);
+    std::fs::remove_file(env.file("dids/default.json")).unwrap();
+    let log = env.file("other.jsonl");
+    env.run(&["did", "webvh", "create", "--domain", "example.org", "-o", log.to_str().unwrap()], "");
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--force", "--prerotate", "-o", "-"];
+    env.cmd()
+        .args(args)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("the identity of key `default`, does not commit to it"))
+        .stderr(predicate::str::contains("move it aside"))
+        .stderr(predicate::str::contains("Rename it to").not());
+    assert_eq!(env.read("dids/default.next.created.key.json"), created, "the marker is kept");
+}
+
+/// #363: a `create --prerotate` whose `-o` write fails keeps its marker when
+/// the read-back of the `-o` file fails (here a mode-0200 file in a
+/// directory the write cannot add to), and says so: a file it cannot read
+/// may hold the log. Skipped, saying so, where the caller reads it anyway
+/// (root).
+#[cfg(unix)]
+#[test]
+fn did_webvh_create_keeps_its_marker_when_the_read_back_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let dir = env.file("locked");
+    std::fs::create_dir(&dir).unwrap();
+    let log = dir.join("did.jsonl");
+    std::fs::write(&log, "x").unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o200)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let unlock = || std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if std::fs::read(&log).is_ok() {
+        unlock();
+        eprintln!("skipped: this caller reads a mode-0200 file");
+        return;
+    }
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "-o", log.to_str().unwrap()];
+    let assert = env.cmd().args(create).assert();
+    unlock();
+    assert
+        .failure()
+        .stderr(predicate::str::contains("dids/default.next.created.key.json, the next key of this log, is kept"))
+        .stderr(predicate::str::contains("back failed"));
+    assert!(env.file("dids/default.next.created.key.json").exists(), "the marker is kept");
+    assert!(!env.file("dids/default.json").exists());
+}

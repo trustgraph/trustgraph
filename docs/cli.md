@@ -181,7 +181,11 @@ copy's signature, in any later command. A copy that was not added is not
 written to `atoms.ndjson`: its ID, its atom's ID and its issuer's signature
 go on one line of `atoms.ndjson.copies` next to it, which every command
 that opens the store reads. A skipped line in `atoms.ndjson` is read the
-same way.
+same way. At most 16 copies are noted for one signature of an atom, so a
+feed of copies cannot grow that file without end: a later copy is not
+noted (a `replaces` naming it withdraws nothing through it), with one
+warning per command. A file that holds more (from an older `trust`) is
+read up to 16 per signature, and the next write keeps those first 16.
 
 ### Reading the store
 
@@ -239,7 +243,7 @@ was cached first and the honest one is refused as not extending it
 | `--path <PATH>` | yes | yes | A path on the domain, e.g. `dids/alice` (default `/.well-known/`) |
 | `--key <KEY>` | yes | yes | The key that becomes the DID |
 | `-o`, `--output <OUTPUT>` | yes | yes | Where to write `did.json` / `did.jsonl` (`-` for stdout) |
-| `--force` | yes | yes | Replace the key's existing `did:web` or `did:webvh` identity |
+| `--force` | yes | yes | Replace the key's existing `did:web` or `did:webvh` identity (`webvh`: or a `dids/NAME.next.key.json` with no identity) |
 | `--prerotate` | | yes | Commit now to the next key, so a stolen current key can't take the DID over |
 | `--portable` | | yes | Allow moving the DID to another domain later |
 | `--version-time <VERSION_TIME>` | | yes | Time of this version, RFC 3339 (default: now) |
