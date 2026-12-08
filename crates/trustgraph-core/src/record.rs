@@ -21,8 +21,9 @@ use crate::{ContentId, Error, Result, TrustAtom, credential};
 ///
 /// The verifier itself picks the proof (proof selection is not repeated
 /// here), and no key is looked up, so this does not check the signature:
-/// call it on credentials already verified. `None` when the credential has
-/// no such proof, or more than one.
+/// call it on credentials already verified. `None` when no `proof` member,
+/// alone, gets as far as the key lookup, or more than one does (a verified
+/// credential has exactly one such member).
 #[must_use]
 pub fn signature(credential: &Json) -> Option<&str> {
     issuer_proof(credential)?.get("proofValue")?.as_str()
