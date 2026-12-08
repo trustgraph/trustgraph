@@ -1428,6 +1428,9 @@ mod tests {
             format!("{id}/#whois"),
             format!("{}#whois", &id[..id.len() - 1]),
             format!("x{id}#whois"),
+            // A proper suffix of the `id` is not the `id` (#465).
+            format!("{}#whois", &id[1..]),
+            format!("{}#files", &id[1..]),
             format!("{id}#whois#"),
             String::new(),
             "#".to_owned(),
