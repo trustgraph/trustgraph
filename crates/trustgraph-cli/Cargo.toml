@@ -32,7 +32,8 @@ ureq.workspace = true
 
 # Before Rust 1.86, ENOTSUP is `ErrorKind::Uncategorized`: io.rs matches the
 # raw error number (#287). rustix gives the caller's user id for the
-# protected-symlinks check (#333).
+# protected-symlinks check (#333), and opens a keystore file in its
+# directory without following a link at either (#390).
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 rustix.workspace = true
