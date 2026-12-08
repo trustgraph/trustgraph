@@ -298,9 +298,9 @@ impl Store {
         let record: Record =
             trustgraph_core::json::from_str_as(line).map_err(|e| format!("not a valid record: {e}"))?;
         let id = record.id;
-        if !self.ids.contains_key(&id) {
+        if let Entry::Vacant(entry) = self.ids.entry(id) {
             // A new ID: nothing to tell it from, so no signature is needed.
-            self.ids.insert(id, self.records.len());
+            entry.insert(self.records.len());
             self.records.push(record);
             return Ok(());
         }
