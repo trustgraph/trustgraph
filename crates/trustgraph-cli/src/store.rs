@@ -122,7 +122,7 @@ impl StoreLock {
                 }
                 // Access denied with no lock file there: a lock being
                 // released, or a store directory this process cannot write
-                // to. Only the first lasts, so retry it for a moment only.
+                // to. Only the second lasts, so retry for a moment only.
                 Err(e) if unexplained_denial => {
                     let since = *denied_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= DENIED_GRACE || start.elapsed() >= timeout {
