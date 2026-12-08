@@ -76,7 +76,7 @@ fn assertion_method(keypair: &Keypair, document: &DidDocument) -> Result<String>
         Error::InvalidKey(format!(
             "{} is not an assertionMethod key of `{}`",
             keypair.public().to_multibase(),
-            document.id
+            bounded(&document.id)
         ))
     })
 }
@@ -300,6 +300,21 @@ mod tests {
         let error = sign_atom_as(&atom(&format!("did:web:{long}.example")), &keypair, &document, created)
             .unwrap_err()
             .to_string();
+        assert!(error.chars().count() < 3 * crate::did::MAX_ECHO_CHARS, "{} characters", error.chars().count());
+    }
+
+    /// Signing with a key the document does not list names the document's
+    /// `id`, cut to the bound, as the source mismatch does (#473).
+    #[test]
+    fn an_unlisted_key_error_is_bounded() {
+        let long = "a".repeat(100_000);
+        let mut document = web_doc(&Keypair::from_seed(&[1; 32]));
+        document.id = format!("did:web:example.com:{long}");
+        let created = "2026-01-01T00:00:00Z".parse().unwrap();
+        let error = sign_atom_as(&atom(&document.id.clone()), &Keypair::from_seed(&[9; 32]), &document, created)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is not an assertionMethod key of `did:web:example.com:aaa"), "{error}");
         assert!(error.chars().count() < 3 * crate::did::MAX_ECHO_CHARS, "{} characters", error.chars().count());
     }
 }

@@ -1407,6 +1407,7 @@ impl<W: Write> Output<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fs;
 
     fn names_in(dir: &Path) -> Vec<String> {
         let mut names: Vec<_> =
@@ -1427,7 +1428,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(names_in(dir.path()), ["index.json"]);
 
-        fs::create_dir_all(dir.path().join("atoms.ndjson").join("in-the-way")).unwrap();
+        test_fs::create_dir_all(dir.path().join("atoms.ndjson").join("in-the-way")).unwrap();
         assert!(write_atomic(&dir.path().join("atoms.ndjson"), b"x", FileMode::Default).is_err());
         assert_eq!(names_in(dir.path()), ["atoms.ndjson", "index.json"]);
     }
@@ -1442,13 +1443,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
         let file = dir.path().join("did.json");
-        fs::write(&file, "old").unwrap();
+        test_fs::write(&file, "old").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o604)).unwrap();
         write_atomic_keeping(&file, b"new").unwrap();
         assert_eq!((fs::read(&file).unwrap(), mode(&file)), (b"new".to_vec(), 0o604));
 
         let sub = dir.path().join("sub");
-        fs::create_dir(&sub).unwrap();
+        test_fs::create_dir(&sub).unwrap();
         let link = dir.path().join("link");
         symlink("sub/target", &link).unwrap();
         write_atomic_keeping(&link, b"made").unwrap();
@@ -1471,7 +1472,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("did.jsonl");
-        fs::write(&file, "log").unwrap();
+        test_fs::write(&file, "log").unwrap();
         assert_eq!(read_keeping(&file, 3).unwrap(), Some(b"log".to_vec()));
         assert_eq!(read_keeping(&file, 2).unwrap(), None, "past the cap");
         let link = dir.path().join("link");
@@ -1519,7 +1520,7 @@ mod tests {
         }
         let target = tempfile::tempdir().unwrap();
         let file = target.path().join("victim");
-        fs::write(&file, "mine").unwrap();
+        test_fs::write(&file, "mine").unwrap();
         let link = tmp.join(format!("trust-io-test-{}-{}", std::process::id(), me));
         let _ = fs::remove_file(&link);
         symlink(&file, &link).unwrap();
@@ -1924,7 +1925,7 @@ mod tests {
         assert!(err.starts_with(&format!("refusing to use the trust home {}", home.display())), "{err}");
         assert!(err.contains(&format!("another user (uid {me}) owns {},", dir.path().display())), "{err}");
 
-        fs::create_dir(&home).unwrap();
+        test_fs::create_dir(&home).unwrap();
         check_home_as(&home, me).unwrap();
         let err = check_home_as(&home, other).unwrap_err().to_string();
         assert!(err.starts_with(&format!("refusing to use {}: another user (uid {me})", home.display())), "{err}");
@@ -1942,7 +1943,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let locked = dir.path().join("locked");
-        fs::create_dir(&locked).unwrap();
+        test_fs::create_dir(&locked).unwrap();
         let home = locked.join("sub").join("home");
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         let checked = check_home(&home);
@@ -1961,7 +1962,7 @@ mod tests {
     fn a_second_link_refusal_names_a_leftover_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("default.json");
-        fs::write(&path, b"key").unwrap();
+        test_fs::write(&path, b"key").unwrap();
         fs::hard_link(&path, dir.path().join(".default.json.1.0.tmp")).unwrap();
         let err = check_keystore_file(&path, &fs::metadata(&path).unwrap()).unwrap_err().to_string();
         assert!(err.contains("it has 2 hard links"), "{err}");
@@ -1977,7 +1978,7 @@ mod tests {
     fn a_second_link_refusal_of_a_home_file_names_no_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("contacts.json");
-        fs::write(&path, b"{}").unwrap();
+        test_fs::write(&path, b"{}").unwrap();
         fs::hard_link(&path, dir.path().join("elsewhere")).unwrap();
         let meta = fs::metadata(&path).unwrap();
         for err in [check_home_file(&path, &meta).unwrap_err(), check_one_link(&path, &meta).unwrap_err()] {
@@ -1999,8 +2000,8 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir().unwrap();
         let open = dir.path().join("open");
-        fs::create_dir(&open).unwrap();
-        fs::create_dir(dir.path().join("real")).unwrap();
+        test_fs::create_dir(&open).unwrap();
+        test_fs::create_dir(dir.path().join("real")).unwrap();
         symlink(dir.path().join("real"), open.join("next")).unwrap();
         symlink(open.join("next"), dir.path().join("hop")).unwrap();
         let home = dir.path().join("hop").join("home");
@@ -2013,7 +2014,7 @@ mod tests {
         assert!(err.contains(&format!("{} is world-writable, and not sticky", open_real.display())), "{err}");
         fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
         check_home(&home).unwrap();
-        fs::create_dir(dir.path().join("real").join("home")).unwrap();
+        test_fs::create_dir(dir.path().join("real").join("home")).unwrap();
         check_home(&home).unwrap();
     }
 
@@ -2064,11 +2065,11 @@ mod tests {
     fn check_home_follows_the_callers_own_link() {
         use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("real")).unwrap();
+        test_fs::create_dir(dir.path().join("real")).unwrap();
         symlink(dir.path().join("real"), dir.path().join("mine")).unwrap();
         let home = dir.path().join("mine").join("home");
         check_home_as(&home, caller_uid()).unwrap();
-        fs::create_dir(dir.path().join("real").join("home")).unwrap();
+        test_fs::create_dir(dir.path().join("real").join("home")).unwrap();
         check_home_as(&home, caller_uid()).unwrap();
     }
 
@@ -2131,7 +2132,7 @@ mod tests {
         assert!(!err.contains("chmod"), "{err}");
 
         let open = dir.path().join("open");
-        fs::create_dir(&open).unwrap();
+        test_fs::create_dir(&open).unwrap();
         fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
         let err = check_home(&open.join("home")).unwrap_err().to_string();
         assert!(err.contains("is world-writable, and not sticky"), "{err}");
@@ -2150,8 +2151,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         let volume = root.join("volume");
-        fs::create_dir(&volume).unwrap();
-        fs::create_dir(root.join("a")).unwrap();
+        test_fs::create_dir(&volume).unwrap();
+        test_fs::create_dir(root.join("a")).unwrap();
         symlink(&volume, root.join("a").join("l")).unwrap();
         let home = root.join("a").join("missing").join("..").join("l").join("home");
         check_home(&home).unwrap();
@@ -2175,8 +2176,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         let (volume, safe) = (root.join("volume"), root.join("safe"));
-        fs::create_dir(&volume).unwrap();
-        fs::create_dir(&safe).unwrap();
+        test_fs::create_dir(&volume).unwrap();
+        test_fs::create_dir(&safe).unwrap();
         symlink(&safe, volume.join("l")).unwrap();
         let home = volume.join("l").join("home");
         let _noowners = Noowners::at(&volume);
@@ -2186,11 +2187,11 @@ mod tests {
         let err = err.to_string();
         let named = format!("{}, on its path, is on the volume {}", volume.display(), volume.display());
         assert!(err.contains(&named), "{err}");
-        fs::create_dir(safe.join("home")).unwrap();
+        test_fs::create_dir(safe.join("home")).unwrap();
         assert!(check_home(&home).is_err());
 
         let inside = volume.join("home");
-        fs::create_dir(&inside).unwrap();
+        test_fs::create_dir(&inside).unwrap();
         let err = check_home(&inside).unwrap_err().to_string();
         assert!(err.contains(&format!("{}: it is on the volume {}", inside.display(), volume.display())), "{err}");
     }

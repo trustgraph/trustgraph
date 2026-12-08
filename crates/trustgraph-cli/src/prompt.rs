@@ -111,7 +111,7 @@ mod tests {
             "\u{202e}evil": "did:key:z6MkEvil",
             "did:key:z6MkFake": "did:key:z6MkEve",
         });
-        std::fs::write(&path, book.to_string()).unwrap();
+        crate::test_fs::write(&path, book.to_string()).unwrap();
         let prompt = target_prompt(&Contacts::load(path).unwrap());
         assert!(prompt.contains("@bob") && prompt.contains("@-old"), "{prompt}");
         assert!(!prompt.contains('\u{202e}') && !prompt.contains("evil"), "{prompt}");

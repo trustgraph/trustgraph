@@ -112,7 +112,7 @@ fn a_hard_link_in_the_home_is_refused_and_its_file_left_as_it_was() {
 fn key_list_refuses_a_directory_at_a_key_file_as_not_a_regular_file() {
     let env = Env::new();
     env.run(&["key", "new"], "");
-    fs::create_dir(env.file("keys/other.json")).unwrap();
+    common::create_dir(env.file("keys/other.json")).unwrap();
     let err = env.cmd(&["key", "list"]).assert().failure().get_output().stderr.clone();
     let err = String::from_utf8(err).unwrap();
     assert!(err.contains("other.json: it is not a regular file") && !err.contains("hard links"), "{err}");

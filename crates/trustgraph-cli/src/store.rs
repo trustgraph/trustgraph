@@ -941,6 +941,7 @@ fn complete_len(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fs;
     use std::cell::Cell;
     use trustgraph_core::TrustAtom;
 
@@ -976,7 +977,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("atoms.ndjson");
         let lines: String = records.iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
-        fs::write(&path, lines).unwrap();
+        test_fs::write(&path, lines).unwrap();
 
         SIGNATURES.with(|n| n.set(0));
         let mut store = Store::open(&path).unwrap();
@@ -1061,7 +1062,7 @@ mod tests {
     fn reports_corrupt_lines_with_location() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.ndjson");
-        fs::write(&path, "\n{not json}\n").unwrap();
+        test_fs::write(&path, "\n{not json}\n").unwrap();
         // Opening succeeds; the bad line is skipped with a warning naming it.
         let store = Store::open(&path).unwrap();
         let err = store.warnings().join("\n");
@@ -1112,7 +1113,7 @@ mod tests {
         let path = dir.path().join("atoms.ndjson");
         let mut store = Store::open(&path).unwrap();
         store.lock_timeout = Duration::from_millis(50);
-        fs::write(lock_path(&path), "1\n").unwrap();
+        test_fs::write(lock_path(&path), "1\n").unwrap();
         let err = format!("{:#}", store.add(record("urn:a", "urn:b")).unwrap_err());
         assert!(err.contains("the store is locked") && err.contains("atoms.ndjson.lock"), "{err}");
         assert!(!path.exists(), "nothing is written without the lock");
@@ -1127,11 +1128,11 @@ mod tests {
         let path = dir.path().join("atoms.ndjson");
         let mut store = Store::open(&path).unwrap();
         store.lock_timeout = Duration::from_millis(50);
-        fs::write(lock_path(&path), "4242\n").unwrap();
+        test_fs::write(lock_path(&path), "4242\n").unwrap();
         let err = format!("{:#}", store.add(record("urn:a", "urn:b")).unwrap_err());
         assert!(err.contains("held by process 4242") && err.contains("if process 4242 is not running"), "{err}");
         // A lock file with no pid in it still says what to do.
-        fs::write(lock_path(&path), "").unwrap();
+        test_fs::write(lock_path(&path), "").unwrap();
         let err = format!("{:#}", store.add(record("urn:a", "urn:b")).unwrap_err());
         assert!(err.contains("the store is locked") && !err.contains("held by process"), "{err}");
     }
@@ -1155,7 +1156,7 @@ mod tests {
         assert!(lock.is_ok() && tries == 3, "retried until the lock was free");
         drop(lock);
 
-        fs::write(&path, "4242\n").unwrap();
+        test_fs::write(&path, "4242\n").unwrap();
         let err = StoreLock::acquire_with(path.clone(), Duration::from_millis(50), |_| {
             Err(std::io::Error::from_raw_os_error(5))
         });
@@ -1176,7 +1177,7 @@ mod tests {
     fn permission_denied_on_the_lock_fails_at_once_off_windows() {
         let dir = tempfile::tempdir().unwrap();
         let path = lock_path(&dir.path().join("atoms.ndjson"));
-        fs::write(&path, "4242\n").unwrap();
+        test_fs::write(&path, "4242\n").unwrap();
         let mut tries = 0;
         let err = StoreLock::acquire_with(path, Duration::from_secs(5), |_| {
             tries += 1;
@@ -1334,7 +1335,7 @@ mod tests {
         assert_eq!(store.held_copy(&id(&one)), None, "a proof set of one");
 
         let lines: String = [signed, copy].iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
-        fs::write(&path, lines).unwrap();
+        test_fs::write(&path, lines).unwrap();
         let reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.len(), 1);
         assert_eq!(reopened.held_copy(&id(copy)), signed.credential.as_ref(), "a skipped line");
@@ -1364,7 +1365,7 @@ mod tests {
         let reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.held_copy(&id(copy)), signed.credential.as_ref(), "another command");
         assert_eq!(reopened.held_copy(&id(signed)), None);
-        fs::write(copies_path(&path), format!("not json\n{}", notes())).unwrap();
+        test_fs::write(copies_path(&path), format!("not json\n{}", notes())).unwrap();
         assert_eq!(Store::open(&path).unwrap().held_copy(&id(copy)), signed.credential.as_ref(), "bad line skipped");
     }
 
@@ -1384,7 +1385,7 @@ mod tests {
         assert!(!Store::open(&path).unwrap().add(copy.clone()).unwrap());
         let note = fs::read(copies_path(&path)).unwrap();
         let bad = b"\xff\xfe not UTF-8\nnot json\r\n".to_vec();
-        fs::write(copies_path(&path), [bad.clone(), note].concat()).unwrap();
+        test_fs::write(copies_path(&path), [bad.clone(), note].concat()).unwrap();
 
         let mut store = Store::open(&path).unwrap();
         let file = copies_path(&path).display().to_string();
@@ -1465,7 +1466,7 @@ mod tests {
             let note = CopyLine { copy: copy_id(copy), atom: first.id, signature: first_signature.clone() };
             text.push_str(&(serde_json::to_string(&note).unwrap() + "\n"));
         }
-        fs::write(copies_path(&path), &text).unwrap();
+        test_fs::write(copies_path(&path), &text).unwrap();
         let mut reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.copies.len(), MAX_COPIES_PER_SIGNATURE);
         assert_eq!(reopened.held_copy(&copy_id(&copies[16])), None, "past the cap: not read");
@@ -1498,7 +1499,7 @@ mod tests {
         assert!(!store.add(copy_of(&first, 0)).unwrap());
         let note = notes();
         assert_eq!(note.lines().count(), 1, "{note}");
-        fs::write(copies_path(&path), format!("{note}{note}")).unwrap();
+        test_fs::write(copies_path(&path), format!("{note}{note}")).unwrap();
         let mut reopened = Store::open(&path).unwrap();
         assert!(!reopened.add(copy_of(&first, 1)).unwrap());
         let lines: Vec<String> = notes().lines().map(str::to_owned).collect();
@@ -1521,7 +1522,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("atoms.ndjson");
         let lines: String = records.iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
-        fs::write(&path, lines).unwrap();
+        test_fs::write(&path, lines).unwrap();
         let store = Store::open(&path).unwrap();
         assert_eq!(store.other_credentials(&records[0].id).len(), MAX_OTHER_CREDENTIALS);
         SIGNATURES.with(|n| n.set(0));
@@ -1561,8 +1562,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("atoms.ndjson");
         let key = "\"\\u001b]0;PWNED\\u0007\": 1";
-        fs::write(&path, format!("{{\"atom\": {{{key}}}}}\n")).unwrap();
-        fs::write(copies_path(&path), format!("{{{key}}}\n")).unwrap();
+        test_fs::write(&path, format!("{{\"atom\": {{{key}}}}}\n")).unwrap();
+        test_fs::write(copies_path(&path), format!("{{{key}}}\n")).unwrap();
         let store = Store::open(&path).unwrap();
         assert_eq!(store.warnings().len(), 2, "{:?}", store.warnings());
         for warning in store.warnings() {
@@ -1595,7 +1596,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let home = crate::home::Home::new(Some(dir.path().to_path_buf())).unwrap();
             let file = &files(&home)[n];
-            fs::write(file, ["", "", "{}", r#"{"feeds": []}"#][n]).unwrap();
+            test_fs::write(file, ["", "", "{}", r#"{"feeds": []}"#][n]).unwrap();
             load(&home).unwrap();
             let other = crate::io::AsUser::other();
             let err = format!("{:#}", load(&home).unwrap_err());
@@ -1642,7 +1643,7 @@ mod tests {
             let file = &files(&home)[n];
             let target = dir.path().join("key.json");
             let secret = r#"{"secretKeyMultibase": "z3u2secret"}"#;
-            fs::write(&target, secret).unwrap();
+            test_fs::write(&target, secret).unwrap();
             symlink(&target, file).unwrap();
             let err = format!("{:#}", load(&home).unwrap_err());
             let refused = format!("refusing to use {}: it is a symbolic link", file.display());
@@ -1687,7 +1688,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("atoms.ndjson");
             let startup = dir.path().join("zshrc");
-            fs::write(&startup, "export A=1\n").unwrap();
+            test_fs::write(&startup, "export A=1\n").unwrap();
             let mut store = Store::open(&path).unwrap();
             assert!(store.add(record("urn:a", "urn:b")).unwrap());
             store.before_open = Some(plant);
@@ -1716,7 +1717,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("atoms.ndjson");
         let startup = dir.path().join("zshrc");
-        fs::write(&startup, "export A=1\n").unwrap();
+        test_fs::write(&startup, "export A=1\n").unwrap();
         let mut store = Store::open(&path).unwrap();
         assert!(store.add(record("urn:a", "urn:b")).unwrap());
         store.fail_write_after = Some(5);
