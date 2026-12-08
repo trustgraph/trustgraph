@@ -41,7 +41,7 @@ impl Contacts {
         for name in names.keys().filter(|name| !is_name_shaped(name)) {
             let name = crate::io::escape_controls(name);
             eprintln!(
-                "warning: {}: `{name}` is not a valid contact name (letters, digits, `-` and `_`); only `@{name}` \
+                "warning: {}: `{name}` is not a valid contact name (1 to 64 letters, digits, `-` and `_`); only `@{name}` \
                  names it",
                 path.display()
             );
@@ -110,20 +110,24 @@ impl Contacts {
     }
 
     /// Display names for identifiers (`did → @name`). If several contacts
-    /// share an identifier, the first name alphabetically wins.
+    /// share an identifier, the first name alphabetically wins. A name that
+    /// breaks the name rule (one copied in by hand, such as a DID) labels
+    /// nothing, so `@did:…` in a table never names another DID (#319).
     pub fn labels(&self) -> BTreeMap<String, String> {
         let mut labels = BTreeMap::new();
-        for (name, id) in self.names.iter().rev() {
+        for (name, id) in self.names.iter().rev().filter(|(name, _)| is_name_shaped(name)) {
             labels.insert(id.clone(), format!("@{name}"));
         }
         labels
     }
 }
 
-/// True if `input` could be a contact name: letters, digits, `-` and `_`
-/// (the characters of the name rule; a legacy name may start with `-`).
+/// True if `input` could be a contact name: 1 to 64 letters, digits, `-`
+/// and `_` (the length and characters of the name rule, from
+/// [`crate::cli::has_name_chars`]; a legacy name may start with `-`). One
+/// rule, so a name `contact rm` refuses also gets the load warning (#317).
 fn is_name_shaped(input: &str) -> bool {
-    !input.is_empty() && input.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    !input.is_empty() && crate::cli::has_name_chars(input)
 }
 
 #[cfg(test)]
@@ -211,5 +215,33 @@ mod tests {
         assert_eq!(contacts.resolve("did:web:alice.example").unwrap(), "did:web:alice.example");
         assert_eq!(contacts.resolve("@did:web:alice.example").unwrap(), "did:key:z6MkMallory");
         assert_eq!(contacts.resolve("bob").unwrap(), "did:key:z6MkBob");
+    }
+
+    // #319: a contact named like a DID labels nothing, so a table never
+    // shows another DID's atoms as `@did:…`; a name-shaped one still does.
+    #[test]
+    fn a_contact_named_like_a_did_labels_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        fs::write(&path, r#"{"did:web:alice.example": "did:key:z6MkMallory", "bob": "did:key:z6MkBob"}"#).unwrap();
+        let labels = Contacts::load(path).unwrap().labels();
+        assert_eq!(labels.get("did:key:z6MkMallory"), None, "{labels:?}");
+        assert_eq!(labels["did:key:z6MkBob"], "@bob");
+    }
+
+    // #317: the name rule's 64-byte cap holds here too: a longer name is
+    // not name-shaped (so it is warned about on load, and only `@NAME`
+    // names it), and a 64-byte one still is.
+    #[test]
+    fn a_name_over_64_bytes_is_not_name_shaped() {
+        assert!(is_name_shaped(&"a".repeat(64)));
+        assert!(!is_name_shaped(&"a".repeat(65)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        let long = "a".repeat(65);
+        fs::write(&path, format!(r#"{{"{long}": "did:key:z6MkLong"}}"#)).unwrap();
+        let contacts = Contacts::load(path).unwrap();
+        assert_eq!(contacts.resolve(&long).unwrap(), long);
+        assert_eq!(contacts.resolve(&format!("@{long}")).unwrap(), "did:key:z6MkLong");
     }
 }

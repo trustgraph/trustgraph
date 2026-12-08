@@ -35,7 +35,7 @@ run() {
 line() {
   # shellcheck disable=SC2059 # the line is a printf format on purpose
   { printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@%s # v7\n' "$SHA"
-    printf "$4"; printf '\n'; } > "$WF"
+    printf -- "$4"; printf '\n'; } > "$WF"
   run "$1" "$2" "$3"
 }
 
@@ -203,8 +203,12 @@ line "CRLF lines in a run block" 0 "all 1 uses: lines" '      - run: |\r\n      
 line "A with a ring (C3 85)" 0 "all 1 uses: lines" '      - name: \303\205ngstr\303\266m'
 line "ellipsis (E2 80 A6)" 0 "all 1 uses: lines" '      - name: wait\342\200\246'
 # Bytes in any locale: a UTF-8 space (U+3000) after a `:` is no space, so
-# no header.
-LC_ALL=C.UTF-8 line "ideographic space after a colon" 0 "all 1 uses: lines" '      - name: a:\343\200\200| b'
+# no header. It needs a UTF-8 locale to test that (#303).
+if locale -a 2>/dev/null | grep -ixE 'c\.utf-?8' >/dev/null; then
+  LC_ALL=C.UTF-8 line "ideographic space after a colon" 0 "all 1 uses: lines" '      - name: a:\343\200\200| b'
+else
+  echo "skip - ideographic space after a colon: no C.UTF-8 locale"
+fi
 # A `: |` or `: >` inside a closed quoted value or a trailing comment is no
 # header; a header with a quote in its comment still is.
 line "pipe after a colon in a quoted value" 0 "all 1 uses: lines" '      - run: "grep -c x: | wc -l"'
@@ -247,6 +251,121 @@ if [ "$got" = 2 ] && printf '%s\n' "$out" | grep -qF 'no workflow files'; then o
 printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n' > "$repo/.github/workflows/w.yaml"
 got=0; out=$("$repo/$S" 2>&1) || got=$?
 if [ "$got" = 1 ] && printf '%s\n' "$out" | grep -qF 'a/b@v1'; then ok ".yaml workflow"; else bad ".yaml workflow: exit $got: $out"; fi
+
+# #303: a quote opens a scalar only where a node starts. Inside a plain key
+# it is text, so the key's value can open a quote that hides a header.
+WF=$work/ci.yml
+HID='\nx: |\n  "\n        uses: actions/setup-node@v7'
+line "quote after a blank in a plain key" 2 "$Q" "      - a 'b: \"c'$HID"
+line "quote after a colon in a plain key" 2 "$Q" "      - a:'b: \"c'$HID"
+line "quote after a comma in a plain key" 2 "$Q" "      - a, 'b: \"c'$HID"
+line "quote after a tab in a plain key" 2 "$Q" "      - a\t'b: \"c'$HID"
+line "quote after a comma in a flow value" 2 "$Q" "      - with: {a: foo 'x, \"y'}$HID"
+line "quote after a document marker" 2 "$Q" "--- \"a$HID"
+line "quote after a sequence entry" 2 "$Q" '      - "c\n  k: |\n        "\n      - uses: actions/setup-node@v7'
+line "open quote after a tag" 2 "$Q" '      - name: !!str "x'
+# A quote inside an anchor or tag, and a flow collection over lines, fail.
+T="an anchor or tag with a quote in it"
+line "quote in a tag" 2 "$T" "      - !a:'x b: \"c'$HID"
+line "quote in a tag in a flow sequence" 2 "$T" "      - with: [!a,'x \"y']$HID"
+line "quote in an anchor" 2 "$T" "      - name: &a'x \"y'$HID"
+# An anchor or tag with a `?` or `:` before its end fails: libyaml ends an
+# anchor there and starts a plain scalar, so the quote after the blank is
+# text and `"z'` opens a scalar that hides the steps after it.
+AQ='\n  k: |\n        "\n      - uses: actions/setup-node@v7'
+line "anchor holding ? then a quote" 2 "$T" "      - name: x\n        with:\n          &a?x 'y: \"z'$AQ"
+line "anchor holding : then a quote" 2 "$T" "      - name: x\n        with:\n          &a:x 'y: \"z'$AQ"
+line "tag holding ? then a quote" 2 "$T" "      - name: x\n        with:\n          !a?x 'y: \"z'$AQ"
+line "tag holding : then a quote" 2 "$T" "      - name: x\n        with:\n          !a:x 'y: \"z'$AQ"
+line "anchor ending in : before a quote" 0 "all 1 uses: lines" "      - name: x\n        with:\n          &a: 'y'"
+line "anchor before a plain value" 0 "all 1 uses: lines" "      - name: &a x 'y"
+# An alias the same: libyaml ends its name at a `?` or `:`.
+line "alias holding ? then a quote" 2 "$T" "      - name: &a x\n        with:\n          *a?x 'y: \"z'$AQ"
+line "alias holding : then a quote" 2 "$T" "      - name: &a x\n        with:\n          *a:x 'y: \"z'$AQ"
+line "quote in an alias" 2 "$T" "      - name: &a x\n        with:\n          *a'x \"y'$AQ"
+line "alias value then a comment holding a quote" 0 "all 1 uses: lines" "      - name: &a x\n        with: *a # it's"
+# After an alias and a blank, a quote opens a scalar, as after an anchor.
+line "quote after an alias and a blank" 2 "$Q" "      - name: &a x\n        with: *a \"y$AQ"
+line "quote after an alias in a sequence entry" 2 "$Q" "      - name: &a x\n      - *a \"y$AQ"
+# Anchors, tags and explicit keys are not read in a flow collection: any
+# `&`, `!` or `?` outside quotes there fails. libyaml (0.2.1, and 0.2.5 for
+# a verbatim `!<...>` tag) keeps `,`, `[`, `]`, `{` and `}` in a tag, and
+# reads `?` there as a key whatever follows, so a quote after either opens
+# a scalar that hides the steps after it.
+TF="an anchor, tag or explicit key"
+line "explicit key then a quote in a flow mapping" 2 "$TF" "      - name: x\n        with: {?'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
+line "explicit key then a quote in a flow sequence" 2 "$TF" "      - name: x\n        with: [?'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "explicit key after a comma in a flow mapping" 2 "$TF" "      - name: x\n        with: {a: x,?'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
+line "explicit escaped key with no blank" 2 "$TF" '      - {?"\\x75ses": actions/setup-node@v7}'
+line "? inside a plain scalar in a flow sequence" 2 "$TF" "      - with: [a?b]"
+# An alias at a node start in a flow collection fails too: libyaml reads
+# the `:` after it as a value indicator, blank or not, so the quote after
+# that opens a scalar that hides the steps after it.
+TA="or an alias at a node's start"
+FA='      - name: &a x\n        with: '
+line "alias then : then a quote in a flow sequence" 2 "$TA" "${FA}[*a:'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "alias then : then a quote in a flow mapping" 2 "$TA" "${FA}{*a:'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
+line "alias, blank, : then a quote in a flow sequence" 2 "$TA" "${FA}[*a :'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "alias key with no blank in a flow mapping" 2 "$TA" "      - name: &k uses\n      - {*k:actions/setup-node@v7}"
+line "alias after a comma in a flow sequence" 2 "$TA" "${FA}[x,*a :'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "alias value in a flow mapping" 2 "$TA" "${FA}{k: *a}"
+line "* inside plain scalars in a flow sequence" 0 "all 1 uses: lines" "      - with: [release/*, a*b]"
+line "quoted * in a flow sequence" 0 "all 1 uses: lines" "      - with:\n          branches: ['*']"
+line "quoted glob in a flow sequence" 0 "all 1 uses: lines" "      - with:\n          paths: [\"**/*.md\"]"
+line "quoted a*b" 0 "all 1 uses: lines" "      - name: \"a*b\"\n        with: {k: \"a*b\"}"
+HS='\nx: |\n  "]\n      - uses: actions/setup-node@v7'
+HM='\nx: |\n  "}\n      - uses: actions/setup-node@v7'
+line "tag holding ] in a flow sequence" 2 "$TF" "      - with: [x, !!str] \"y$HS"
+line "tag holding , in a flow sequence" 2 "$TF" "      - with: [!a,b] \"x$HS"
+line "verbatim tag holding , and ]" 2 "$TF" "      - with: [!<a,]> \"x$HS"
+line "verbatim tag in a flow mapping" 2 "$TF" "      - with: {a: b, k: !<a,]> \"x,$HM"
+line "tag holding ] then text" 2 "$TF" "      - with: [!a]b \"x$HS"
+line "tag holding ] before a single quote" 2 "$TF" "      - with: [!a] 'x\nx: |\n  ']\n      - uses: actions/setup-node@v7"
+line "tag holding { in a flow mapping" 2 "$TF" "      - with: {k: !a{b c}"
+line "tag holding } in a flow mapping" 2 "$TF" "      - with: {k: !a}"
+line "tag holding only , in a flow mapping" 2 "$TF" "      - with: {k: !a,b \"x$HM"
+line "tag holding only [ in a flow mapping" 2 "$TF" "      - with: {k: !a[b \"x$HM"
+line "tag before a flow collection" 0 "all 1 uses: lines" "      - with: !t [a, b]"
+line "verbatim tag holding , and ] outside a flow collection" 0 "all 1 uses: lines" '      - name: !<a,]> "x"'
+line "flow mapping over two lines" 2 "a flow collection" "      - with: {a: foo,\n          'x, \"y'}$HID"
+line "flow sequence over two lines" 2 "a flow collection" "      - with: [a,\n          b]"
+# Quotes inside plain values, after a tag, and closed flow collections pass.
+line "quote after a blank in a plain value" 0 "all 1 uses: lines" "      - name: it 'quoted"
+line "quote after a tab in a plain value" 0 "all 1 uses: lines" '      - name: a\t"b'
+line "quoted value after a tag" 0 "all 1 uses: lines" "      - name: !!str 'x'"
+line "closed flow collections" 0 "all 1 uses: lines" "      - with: {a: \"b\", c: [d, 'e'], f: {}}"
+line "anchor at a flow sequence's end" 2 "$TF" '      - with: [x, &a]'
+line "anchor at a flow mapping's end" 2 "$TF" '      - with: {a: &x}'
+line "closed flow sequence" 0 "all 1 uses: lines" '      - with: [a, b]'
+line "closed flow mapping" 0 "all 1 uses: lines" '      - with: {key: value}'
+line "quoted ? and & in flow collections" 0 "all 1 uses: lines" "      - with: {a: \"a?b\", c: ['&x', \"!y\"]}"
+# shellcheck disable=SC2016 # the `$` is the fixture's text, not ours
+line "expression in a plain value" 0 "all 1 uses: lines" '      - if: ${{ a }}'
+# A header comment needs no blank before its `#` (Ruby Psych reads it).
+line "comment right after |" 0 "all 1 uses: lines" "      - run: |# x\n          uses: a/b@v1"
+line "comment right after >2-" 0 "all 1 uses: lines" "      - run: >2-#x\n            uses: a/b@v1"
+# A NUL byte or a UTF-16 or UTF-32 byte-order mark fails the file: bash
+# `read` drops NULs, so the file would read as other text.
+E="an encoding this does not read"
+U16="jobs:\n  a:\n    steps:\n      - run: |\n          x\342\200\250      - uses: a/b@v1\n"
+# shellcheck disable=SC2059 # the text is a printf format on purpose
+{ printf "$U16" | iconv -f UTF-8 -t UTF-16 > "$WF"
+  run "UTF-16 with a byte-order mark" 2 "$E"
+  printf "$U16" | iconv -f UTF-8 -t UTF-16LE > "$WF"
+  run "UTF-16LE, no byte-order mark" 2 "$E"
+  printf "$U16" | iconv -f UTF-8 -t UTF-32BE > "$WF"
+  run "UTF-32BE, no byte-order mark" 2 "$E"; }
+line "a NUL in a UTF-8 line" 2 "$E" '      - name: a\000b'
+printf '\377\376jobs: {}\n' > "$WF"
+run "UTF-16LE byte-order mark, no NUL" 2 "$E"
+printf '\376\377jobs: {}\n' > "$WF"
+run "UTF-16BE byte-order mark, no NUL" 2 "$E"
+# A UTF-8 byte-order mark is read at the file's start and fails elsewhere.
+printf '\357\273\277- uses: a/b@v1\n' > "$WF"
+run "UTF-8 byte-order mark at the start" 1 "\`a/b@v1\` is not pinned"
+printf '\357\273\277? uses\n: a/b@v1\n' > "$WF"
+run "explicit key after a UTF-8 byte-order mark" 2 "$H"
+line "UTF-8 byte-order mark after the start" 2 "a byte-order mark (U+FEFF)" '---\n\357\273\277? uses\n: a/b@v1'
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

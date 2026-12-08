@@ -271,6 +271,10 @@ fn resign(dir: &Path, key: &Keypair, atoms: &str) {
     let index: Json = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
     let mut index = FeedIndex::from_credential(&index).unwrap();
     index.atoms_digest = feed::digest(atoms);
+    // The true count, as a forger who re-signs the index would sign: the
+    // count is checked before any line (#313), so a stale one would stop
+    // the feed before the check a test is aimed at.
+    index.atom_count = atoms.lines().filter(|l| !l.trim().is_empty()).count();
     let signed = feed::sign_index(&index, key).unwrap();
     fs::write(dir.join("index.json"), signed.to_string()).unwrap();
     fs::write(dir.join("atoms.ndjson"), atoms).unwrap();

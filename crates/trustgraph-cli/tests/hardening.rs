@@ -606,3 +606,45 @@ fn control_characters_in_a_stored_credential_never_reach_the_terminal() {
         assert!(!err.contains('\u{1b}') && !err.contains('\u{7}'), "{args:?}: {err:?}");
     }
 }
+
+// #316: table output on stdout escapes what an atom carries. Core refuses
+// control characters in an atom, but not a bidi override, which would
+// reorder the row on a terminal: `query` and `lens` tables print it escaped.
+#[test]
+fn a_bidi_override_in_an_atom_is_escaped_in_tables() {
+    let env = Env::new();
+    let run = |args: &[&str], stdin: &str| {
+        let out = env.cmd().args(args).write_stdin(stdin.to_owned()).assert().success().get_output().clone();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let key: serde_json::Value = serde_json::from_str(&run(&["key", "new"], "")).unwrap();
+    let did = key["did"].as_str().unwrap();
+    let atom = serde_json::json!({
+        "source": did,
+        "target": "https://a.example/\u{202e}gpj.exe",
+        "content": "sushi\u{202e}reversed",
+        "value": 0.5,
+    });
+    run(&["add"], &format!("{atom}\n"));
+    for args in [&["query", "--format", "table"][..], &["lens", "--format", "table"]] {
+        let table = run(args, "");
+        assert!(table.contains(r"https://a.example/\u{202e}gpj.exe"), "{args:?}: {table}");
+        assert!(!table.contains('\u{202e}'), "{args:?}: {table:?}");
+    }
+    let table = run(&["query", "--format", "table"], "");
+    assert!(table.contains(r"sushi\u{202e}reversed"), "{table}");
+}
+
+// #317: a name in `contacts.json` over the name rule's 64 bytes is warned
+// about on load, as `contact rm` refuses it.
+#[test]
+fn a_contact_name_over_64_bytes_warns_on_load() {
+    let env = Env::new();
+    let long = "a".repeat(65);
+    let contacts = serde_json::json!({ long.clone(): "did:key:z6MkLong" });
+    std::fs::write(env.home.path().join("contacts.json"), contacts.to_string()).unwrap();
+    let out = env.cmd().args(["contact", "list"]).write_stdin("").assert().success().get_output().clone();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains(&format!("`{long}` is not a valid contact name")), "{err}");
+    assert!(env.stderr(&["contact", "rm", &long]).contains("names may contain only"));
+}
