@@ -573,6 +573,33 @@ fn an_unverified_index_never_sets_the_etag() {
     assert_eq!(bob.json_lines(&["following"])[0]["etag"], Json::Null);
 }
 
+/// A `*` already in `following.json` (stored by an older `trust`) is never
+/// sent as `If-None-Match`, where it would match any version and pin the
+/// old copy: the next pull fetches the index and its new atoms (#272).
+#[test]
+fn a_stored_star_etag_is_never_sent() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &["--well-known"]);
+    let server = Server::serve(site.path().to_path_buf());
+    bob.json_lines(&["follow", &server.url]);
+    let following_path = bob.home.path().join("following.json");
+    let mut following: Json = serde_json::from_str(&fs::read_to_string(&following_path).unwrap()).unwrap();
+    following["feeds"][0]["etag"] = json!("*");
+    fs::write(&following_path, following.to_string()).unwrap();
+
+    alice.rate("https://ramen.example", "0.5");
+    alice.publish(site.path(), &["--well-known"]);
+    server.take();
+    let pulled = &bob.json_lines(&["pull"])[0];
+    assert_eq!((pulled["status"].clone(), pulled["added"].clone()), (json!("updated"), json!(1)));
+    let seen = server.take();
+    assert_eq!((seen[0].if_none_match.as_deref(), seen[0].status), (None, 200), "no `If-None-Match: *` sent");
+    assert_eq!(bob.targets().len(), 2);
+    assert!(bob.json_lines(&["following"])[0]["etag"].as_str().is_some_and(|etag| etag.starts_with('"')));
+}
+
 /// Runs `trust ARGS` as `user`, resolving did:web and did:webvh DIDs from
 /// `origin` (the test server) instead of their real domains.
 fn json_via(user: &User, origin: &str, args: &[&str]) -> Vec<Json> {

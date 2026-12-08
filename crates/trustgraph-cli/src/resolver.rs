@@ -174,7 +174,7 @@ impl Resolver {
 
     fn resolve_web(&self, did: &str) -> Result<Resolved> {
         let parse = |body: &str| -> Result<DidDocument> {
-            let json = trustgraph_core::json::from_str(body).context("did.json is not JSON")?;
+            let json = trustgraph_core::json::from_str(crate::io::strip_bom(body)).context("did.json is not JSON")?;
             let doc = DidDocument::from_json(&json)?;
             if doc.id != did {
                 bail!("did.json is for `{}`, not `{did}`", doc.id);
@@ -209,7 +209,11 @@ impl Resolver {
         let url = web.document_url();
         self.fetched.borrow_mut().insert(did.to_owned());
         let body = self.fetch(&url)?.ok_or_else(|| anyhow!("{did}: {url} was not found"))?;
+        // A leading BOM is dropped, as from a `--log FILE` (see #246): each
+        // entry's hash covers its parsed JSON, not the file's bytes.
+        let body = crate::io::strip_bom(&body).to_owned();
         let witness = if webvh::uses_witnesses(&body) { self.fetch(&web.file_url("did-witness.json"))? } else { None };
+        let witness = witness.map(|w| crate::io::strip_bom(&w).to_owned());
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness };
         let log = verify(&entry).with_context(|| format!("resolving {did} from {url}"))?;
         Ok(self.store_webvh(&entry, log, &format!("{url} served")))
@@ -259,7 +263,7 @@ impl Resolver {
     fn read_cache(&self, did: &str) -> Option<Cached> {
         fs::read_to_string(self.cache_path(did))
             .ok()
-            .and_then(|json| serde_json::from_str::<Cached>(&json).ok())
+            .and_then(|json| crate::io::parse_json_file::<Cached>(&json).ok())
             .filter(|c| c.did == did)
     }
 
@@ -433,6 +437,36 @@ mod tests {
     use super::*;
     use trustgraph_core::Keypair;
 
+    /// A fork of the cached log, the same length but with a different last
+    /// version, does not replace it, through `add_webvh_log` (the path a
+    /// refetch shares, [`Resolver::store_webvh`]) or in [`extends`] (#270).
+    #[test]
+    fn a_forked_webvh_log_of_the_same_length_never_replaces_the_cached_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[1; 32]), Keypair::from_seed(&[2; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let at = |day: i64| created.checked_add(SignedDuration::from_hours(24 * day)).unwrap();
+        let cached = webvh::rotate_identity(&did, &v1, &first, &second, None, at(1)).unwrap();
+        let fork = webvh::rotate_identity(&did, &v1, &first, &second, None, at(2)).unwrap();
+        let (cached_log, fork_log) = (
+            webvh::verify_log(&did, &cached, None, None).unwrap(),
+            webvh::verify_log(&did, &fork, None, None).unwrap(),
+        );
+        assert_eq!(cached_log.versions.len(), fork_log.versions.len());
+        assert_ne!(cached_log.latest().version_id, fork_log.latest().version_id);
+        assert!(!extends(&fork_log, &cached_log), "same length, different versionId");
+        assert!(extends(&cached_log, &cached_log));
+
+        let resolver = Resolver::new(&home, true).unwrap();
+        resolver.add_webvh_log(&did, cached.clone(), None).unwrap();
+        let kept = resolver.add_webvh_log(&did, fork, None).unwrap();
+        let Resolved::Log(kept) = &*kept else { panic!("a did:webvh resolves to a log") };
+        assert_eq!(kept.latest().version_id, cached_log.latest().version_id, "the cached log is used");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, cached, "and stays in the cache");
+    }
+
     /// A repeat lookup of a `did:webvh` shares the memo's value: no copy of
     /// the verified log per hit (#187).
     #[test]
@@ -449,5 +483,15 @@ mod tests {
         assert!(matches!(*first, Resolved::Log(_)));
         assert!(Rc::ptr_eq(&added, &first), "the lookup shares what add_webvh_log memoized");
         assert!(Rc::ptr_eq(&first, &second), "a repeat lookup shares the first one's value");
+
+        // A lookup that reads the log itself (here from the cache, offline)
+        // stores the very value it returns: the second lookup, a memo hit,
+        // shares it rather than a copy (#264).
+        let fresh = Resolver::new(&home, true).unwrap();
+        let looked_up = fresh.resolve(&did).unwrap();
+        let hit = fresh.resolve(&did).unwrap();
+        assert!(matches!(*looked_up, Resolved::Log(_)));
+        assert!(!Rc::ptr_eq(&looked_up, &first), "a new resolver has its own memo");
+        assert!(Rc::ptr_eq(&looked_up, &hit), "the memo keeps the first lookup's value, not a copy");
     }
 }
