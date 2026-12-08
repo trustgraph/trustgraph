@@ -140,7 +140,9 @@ pub enum KeyCommand {
         /// Name for the key
         #[arg(default_value = "default", value_parser = parse_key_name)]
         name: String,
-        /// Replace an existing key with the same name
+        /// Replace an existing key with the same name (refuses an update key
+        /// of the name's did:webvh identity: rotate it with `trust did webvh
+        /// rotate` instead)
         #[arg(long)]
         force: bool,
     },
@@ -163,7 +165,9 @@ pub enum KeyCommand {
         /// Name for the key
         #[arg(default_value = "default", value_parser = parse_key_name)]
         name: String,
-        /// Replace an existing key with the same name
+        /// Replace an existing key with the same name (refuses an update key
+        /// of the name's did:webvh identity: rotate it with `trust did webvh
+        /// rotate` instead)
         #[arg(long)]
         force: bool,
     },
@@ -789,6 +793,21 @@ mod tests {
         for bad in ["", "-../x", "../etc", "a/b", "-a/b", "-é", &format!("-{}", "a".repeat(64))] {
             assert_eq!(parse_existing_key_name(bad).unwrap_err(), NAME_RULE, "{bad}");
             assert_eq!(parse_existing_contact_name(bad).unwrap_err(), NAME_RULE, "{bad}");
+        }
+    }
+
+    /// #399: the `--force` help of `key new` and `key import` says it
+    /// refuses a did:webvh update key, and names the command to use instead.
+    #[test]
+    fn key_force_help_names_the_update_key_refusal() {
+        let cli = Cli::command();
+        let key = cli.find_subcommand("key").unwrap();
+        for name in ["new", "import"] {
+            let command = key.find_subcommand(name).unwrap();
+            let force = command.get_arguments().find(|a| a.get_id() == "force").unwrap();
+            let help = force.get_help().unwrap().to_string();
+            assert!(help.contains("refuses an update key"), "key {name}: {help}");
+            assert!(help.contains("did:webvh") && help.contains("`trust did webvh rotate`"), "key {name}: {help}");
         }
     }
 
