@@ -95,6 +95,14 @@ pre-rotation, the committed one) becomes the update and signing key
 `dids/NAME.retired-N.key.json`. Republish `did.jsonl`; until you do,
 verifiers won't accept atoms signed with the new key.
 
+If a rotation stops partway (an error, or the process is killed), every key
+stays on disk, and running `trust did webvh rotate` again finishes it: it
+signs with the retired key if `keys/NAME.json` already holds the new one,
+and picks up the pending next key (`dids/NAME.next.pending.key.json`) if the
+log already commits to it. A rotation never replaces a
+`dids/NAME.retired-N.key.json` that holds a different key; it stops
+instead.
+
 **Old signatures stay valid.** A credential is checked against the version
 of the DID in force at its proof's `created` time (*historical
 resolution*), so atoms you signed before the rotation still verify. The
@@ -243,7 +251,7 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `keys/NAME.json` | The key `NAME` (current signing and update key) |
 | `dids/NAME.json` | `NAME`'s did:webvh log or did:web document |
 | `dids/NAME.next.key.json` | The committed next key (pre-rotation) |
-| `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway |
+| `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway: the next `trust did webvh rotate` finishes it |
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
 | `cache/did/*.json` | Fetched DID documents and logs |
 

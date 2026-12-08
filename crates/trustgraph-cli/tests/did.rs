@@ -449,3 +449,91 @@ fn did_witness_with_a_bom_resolves() {
     let resolved = &env.json(&["did", "resolve", did], "")[0];
     assert_eq!(resolved["didDocument"]["id"], did);
 }
+
+/// See #276: a rotation that stopped after saving the committed next key as
+/// the active key, and before saving the log, is finished by a retry with
+/// the retired key, which is kept. Without that retired key, the retry
+/// fails and names the file.
+#[test]
+fn did_webvh_rotate_finishes_a_rotation_that_stopped_before_the_log() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    let did = env.json(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = env.sign("https://a.example", "2026-01-15T00:00:00Z");
+    let old = env.read("keys/default.json");
+    let committed = env.read("dids/default.next.key.json");
+    let rotate =
+        || env.cmd().args(["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log]).assert();
+
+    // The stopped rotation's state: the committed key is active, the log is not rotated.
+    std::fs::write(env.file("keys/default.json"), &committed).unwrap();
+    rotate().failure().stderr(predicate::str::contains("dids/default.retired-1.key.json"));
+
+    std::fs::write(env.file("dids/default.retired-1.key.json"), &old).unwrap();
+    assert_eq!(
+        env.json(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "")[0]["version"],
+        2
+    );
+    assert_eq!(env.read("dids/default.retired-1.key.json"), old, "the retired key is kept");
+    let did_of = |text: &str| serde_json::from_str::<Json>(text).unwrap()["did"].clone();
+    assert_eq!(did_of(&env.read("keys/default.json")), did_of(&committed));
+
+    // The new key signs, and atoms from both keys verify.
+    let after = env.sign("https://b.example", "2026-02-15T00:00:00Z");
+    assert!(after.contains(&format!("{did}#key-2")), "{after}");
+    env.server.publish("/.well-known/did.jsonl", env.read("did.jsonl"));
+    let results = env.verify(&[], &format!("{before}{after}"));
+    assert!(results.iter().all(|r| r["valid"] == true), "{results:?}");
+}
+
+/// See #276: a rotation never replaces a retired key with a different one.
+#[test]
+fn did_webvh_rotate_keeps_a_different_retired_key() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    env.run(&["key", "new", "other"], "");
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
+    env.run(&[&args[..], &[log.to_str().unwrap()]].concat(), "");
+    let other = env.read("keys/other.json");
+    std::fs::write(env.file("dids/default.retired-1.key.json"), &other).unwrap();
+    env.cmd()
+        .args(["did", "webvh", "rotate", "-o", log.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("dids/default.retired-1.key.json holds a different key"));
+    assert_eq!(env.read("dids/default.retired-1.key.json"), other);
+}
+
+/// See #276: a rotation that stopped after saving the log, and before
+/// replacing the committed next key with the pending one, is finished by the
+/// next rotation, which then rotates to the pending key.
+#[test]
+fn did_webvh_rotate_finishes_a_rotation_that_stopped_after_the_log() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    let rotate = |time: &str| env.json(&["did", "webvh", "rotate", "--version-time", time, "-o", log], "");
+    rotate("2026-02-01T00:00:00Z");
+
+    // The stopped rotation's state: the fresh next key is still pending, and
+    // the committed next key file still holds the now active key.
+    let fresh = env.read("dids/default.next.key.json");
+    std::fs::write(env.file("dids/default.next.pending.key.json"), &fresh).unwrap();
+    std::fs::write(env.file("dids/default.next.key.json"), env.read("keys/default.json")).unwrap();
+
+    assert_eq!(rotate("2026-03-01T00:00:00Z")[0]["version"], 3);
+    let did_of = |text: &str| serde_json::from_str::<Json>(text).unwrap()["did"].clone();
+    assert_eq!(did_of(&env.read("keys/default.json")), did_of(&fresh));
+    assert!(!env.file("dids/default.next.pending.key.json").exists());
+    assert_eq!(rotate("2026-04-01T00:00:00Z")[0]["version"], 4);
+}
