@@ -140,9 +140,10 @@ for a forged or foreign atom.
 
 For a `did:webvh` owner, every signature (the index's and each atom's) is
 checked against the version of the owner's DID document in force when it
-was made (its proof's `created`), exactly as for single atoms. So atoms
-signed before a key rotation stay valid in later feeds, and a key retired
-by a rotation can no longer sign a newer index.
+was made (its proof's `created`, or its `validFrom` if later), exactly as
+for single atoms. So atoms signed before a key rotation stay valid in later
+feeds, and a key retired by a rotation can no longer sign a newer index,
+even one that claims an old `created`.
 
 In the core, `feed::verify` (JS `verifyFeed`) handles `did:key` owners with
 no I/O. For other owners, the caller reads `feed::owner(index)`, resolves

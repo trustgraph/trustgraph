@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 pub(crate) use proof::verify_atom_with_keys;
-pub use proof::{proof_created, sign_as, sign_atom_as, verify_atom_with, verify_with};
+pub use proof::{proof_created, sign_as, sign_atom_as, signed_at, verify_atom_with, verify_with};
 
 use crate::{Did, Error, PublicKey, Result};
 
@@ -552,14 +552,16 @@ impl Resolved {
     }
 
     /// The document to check `secured`'s proof against: the one in force
-    /// when it was signed (its proof's `created`), so signatures made before
-    /// a `did:webvh` key rotation stay valid.
+    /// when it was signed, so signatures made before a `did:webvh` key
+    /// rotation stay valid. That time is [`signed_at`]: the `created` of its
+    /// `eddsa-jcs-2022` proof (in a proof set too), or its `validFrom` if
+    /// later, so a statement can't be dated past its key's retirement.
     ///
     /// # Errors
     ///
     /// As [`Resolved::document_at`].
     pub fn document_for(&self, secured: &Json) -> Result<&DidDocument> {
-        self.document_at(proof_created(secured))
+        self.document_at(signed_at(secured))
     }
 }
 

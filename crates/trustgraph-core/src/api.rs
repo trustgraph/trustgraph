@@ -524,13 +524,15 @@ pub fn resolve_did_webvh(did: &str, did_log: &str, options: &WebvhOptions) -> Re
 ///   [`resolve_did_key`]), or
 /// - `{didLog, didWitness?}`: the issuer's `did:webvh` log. The credential
 ///   is checked against the version in force when it was signed (its
-///   proof's `created`), so it stays valid after the key is rotated.
+///   proof's `created`, or its `validFrom` if later: see
+///   [`signed_at`](dids::signed_at)), so it stays valid after the key is
+///   rotated.
 ///
 /// Never fails: an invalid credential is reported in the result.
 #[must_use]
 pub fn verify_with(credential: &Json, resolved: &Json) -> Verification {
     let result = credential::from_credential(credential)
-        .and_then(|atom| resolved_document(resolved, &atom.source, dids::proof_created(credential)))
+        .and_then(|atom| resolved_document(resolved, &atom.source, dids::signed_at(credential)))
         .and_then(|doc| dids::verify_atom_with(credential, &doc))
         .and_then(|atom| Ok((atom.id()?, credential::credential_id(credential)?, atom)));
     Verification::from_result(result)

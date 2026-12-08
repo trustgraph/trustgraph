@@ -92,9 +92,9 @@ fn assertion_method(keypair: &Keypair, document: &DidDocument) -> Result<String>
 /// `did:key` included (with [`DidDocument::for_did_key`]).
 ///
 /// For `did:webvh`, pass the document that was current when the proof was
-/// made ([`webvh::DidLog::document_at`](super::webvh::DidLog::document_at)
-/// with [`proof_created`]), so credentials signed before a key rotation stay
-/// valid.
+/// made ([`Resolved::document_for`](super::Resolved::document_for), or
+/// [`webvh::DidLog::document_at`](super::webvh::DidLog::document_at) with
+/// [`signed_at`]), so credentials signed before a key rotation stay valid.
 ///
 /// # Errors
 ///
@@ -122,10 +122,41 @@ pub(crate) fn verify_atom_with_keys(secured: &Json, keys: &AssertionKeys<'_>) ->
     credential::verify_atom_with_key(secured, &|method| keys.get(method))
 }
 
-/// The `created` time of a credential's proof, if it has a valid one.
+/// The `created` time of a credential's proof, if it has a valid one: the
+/// time of its one `eddsa-jcs-2022` proof, the proof verification checks,
+/// whether `proof` is a single proof or a proof set. `None` if there is no
+/// such proof, more than one, or it has no valid `created`.
 #[must_use]
 pub fn proof_created(secured: &Json) -> Option<Timestamp> {
-    secured.get("proof")?.get("created")?.as_str()?.parse().ok()
+    let proofs: Vec<_> = match secured.get("proof")? {
+        Json::Array(proofs) => proofs.iter().filter_map(Json::as_object).collect(),
+        Json::Object(proof) => vec![proof],
+        _ => return None,
+    };
+    let mut ours = proofs.into_iter().filter(|p| credential::is_eddsa_jcs(p));
+    let (Some(proof), None) = (ours.next(), ours.next()) else {
+        return None;
+    };
+    proof.get("created")?.as_str()?.parse().ok()
+}
+
+/// The time to check a signed document's proof at: the later of its
+/// proof's `created` ([`proof_created`]) and its `validFrom`. `None` (check
+/// against the latest version) if the proof has no `created`.
+///
+/// A `did:webvh` signature is checked against the DID version in force at
+/// this time. Readers date a statement by its `validFrom`, so a
+/// `validFrom` later than `created` must also fall in a time the key was
+/// the DID's: otherwise the holder of a rotated-out key (or of a
+/// since-deactivated DID's key) could sign with an old `created` and a
+/// far-future `validFrom`, a statement that outranks everything the DID's
+/// owner says later. Backdating `validFrom` changes nothing: `created`
+/// still picks the version.
+#[must_use]
+pub fn signed_at(secured: &Json) -> Option<Timestamp> {
+    let created = proof_created(secured)?;
+    let valid_from = secured.get("validFrom").and_then(Json::as_str).and_then(|s| s.parse().ok());
+    Some(valid_from.map_or(created, |valid_from: Timestamp| valid_from.max(created)))
 }
 
 #[cfg(test)]

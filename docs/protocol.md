@@ -175,8 +175,10 @@ safe mode finds no undefined terms (§8).
   `Multikey`. For a `did:key` issuer it is `did:key:z6Mk…#z6Mk…`, the same
   key twice. For a `did:web` or `did:webvh` issuer it MUST be listed under
   `assertionMethod` in the issuer's DID document (for `did:webvh`, the
-  version in force at the proof's `created` time). Everything else in this
-  section and §4.2 applies unchanged whatever the DID method.
+  version in force at the proof's `created` time, or at `validFrom` if that
+  is later; in a proof set, `created` is the `eddsa-jcs-2022` proof's).
+  Everything else in this section and §4.2 applies unchanged whatever the
+  DID method.
 - `proof` MAY instead be a proof set (an array). Exactly one member MUST be
   an `eddsa-jcs-2022` proof as above; verifiers MUST ignore, and preserve,
   proofs from other suites.

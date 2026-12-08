@@ -423,7 +423,7 @@ export function didDocumentUrl(did: string): string;
 export function resolveDidKey(did: string): DidDocument;
 /** Verifies a did:webvh log and resolves the DID (latest version unless `options` picks one). */
 export function resolveDidWebvh(did: string, didLog: string, options?: WebvhOptions | null): DidResolution;
-/** Verifies a credential against its issuer's resolved DID: a DID document, or a did:webvh log (checked as of the proof's `created`). */
+/** Verifies a credential against its issuer's resolved DID: a DID document, or a did:webvh log (checked as of the proof's `created`, or `validFrom` if later). */
 export function verifyWith(credential: Credential, resolved: DidDocument | DidLog): Verification;
 /** Atoms, credentials (proofs dropped) or rollups as one IETF reputation response (RFC 7071, `application/reputon+json`). */
 export function toReputons(items: Item[]): ReputonResponse;
