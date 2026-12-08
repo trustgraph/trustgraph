@@ -141,7 +141,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()>
 /// follow is refused with an error naming it (#333): one in a sticky,
 /// world-writable directory (such as `/tmp`) whose owner is neither that
 /// directory's owner nor the caller. Following it here would let another
-/// user's planted link aim the write at the caller's files.
+/// user's planted link aim the write at the caller's files. Every link on
+/// the way is checked, not only the file's own: a directory in the path
+/// (`/tmp/x` in `/tmp/x/did.jsonl`), or in a link's target, too (#350).
 pub fn write_atomic_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = link_target(path)?;
     replace_keeping(&target, bytes)
@@ -152,6 +154,16 @@ pub fn write_atomic_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// A dangling link is followed, and the file it names is made.
 pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
     create_keeping_as(path, bytes, caller_uid())
+}
+
+/// [`fs::create_dir_all`] for a directory the user named, such as
+/// `trust publish -o DIR` or the directory of `did publish -o`'s file:
+/// each symbolic link on the way to `dir` is first checked as
+/// [`write_atomic_keeping`] checks it (#333, #350), so no directory is made
+/// through another user's link.
+pub fn create_dir_keeping(dir: &Path) -> io::Result<()> {
+    check_path_as(dir, caller_uid())?;
+    fs::create_dir_all(dir)
 }
 
 /// [`create_keeping`] for the user `uid` (see [`link_target_as`]).
@@ -185,8 +197,10 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// [`link_target`] for the user `uid` (the caller's effective user id on
-/// Unix; unused elsewhere).
+/// Unix; unused elsewhere). Every link on the way to `path`, in its
+/// directories too, is checked first ([`check_path_as`], #350).
 fn link_target_as(path: &Path, uid: u32) -> io::Result<PathBuf> {
+    check_path_as(path, uid)?;
     let mut path = path.to_path_buf();
     for _ in 0..40 {
         match fs::symlink_metadata(&path) {
@@ -204,6 +218,71 @@ fn link_target_as(path: &Path, uid: u32) -> io::Result<PathBuf> {
         }
     }
     Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
+}
+
+/// Checks each symbolic link the kernel would follow to reach `path` with
+/// [`check_link`] (#350): `path` is walked one component at a time from
+/// its start (the current directory for a relative path), and each link
+/// met, in a directory of `path`, at `path` itself, or inside a link's
+/// target, is checked in the directory it really sits in, then followed.
+/// The walk ends at the first component that does not exist yet (nothing
+/// past it can be a link) and gives up after 40 links, as Linux does. Only
+/// checks: the caller still names the file as it was given.
+#[cfg(unix)]
+fn check_path_as(path: &Path, uid: u32) -> io::Result<()> {
+    use std::path::Component;
+    // `done` holds no link: each one met was followed.
+    let mut done = PathBuf::new();
+    let mut todo: Vec<PathBuf> = path.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect();
+    let mut links = 0;
+    while let Some(next) = todo.pop() {
+        match next.components().next() {
+            Some(Component::Normal(name)) => {
+                let here = done.join(name);
+                match fs::symlink_metadata(&here) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        links += 1;
+                        if links > 40 {
+                            return Err(io::Error::other(format!(
+                                "{}: too many levels of symbolic links",
+                                path.display()
+                            )));
+                        }
+                        check_link(&here, &meta, uid)?;
+                        let target = fs::read_link(&here)?;
+                        if target.has_root() {
+                            done = PathBuf::new();
+                        }
+                        todo.extend(target.components().rev().map(|c| PathBuf::from(c.as_os_str())));
+                    }
+                    Ok(_) => done = here,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) => return Err(e),
+                }
+            }
+            Some(Component::ParentDir) => {
+                // `done` is a real directory (no link in it), so its parent is
+                // the one `..` names; above the root is the root.
+                match done.components().next_back() {
+                    Some(Component::Normal(_)) => {
+                        done.pop();
+                    }
+                    Some(Component::RootDir | Component::Prefix(_)) => {}
+                    _ => done.push(".."),
+                }
+            }
+            Some(Component::CurDir) | None => {}
+            Some(Component::RootDir | Component::Prefix(_)) => done.push(&next),
+        }
+    }
+    Ok(())
+}
+
+/// [`check_path_as`] off Unix: every link is followed.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn check_path_as(_path: &Path, _uid: u32) -> io::Result<()> {
+    Ok(())
 }
 
 /// The caller's effective user id on Unix (0 elsewhere, where it is unused).
@@ -604,6 +683,95 @@ mod tests {
         create_keeping(&link, b"again").unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"made");
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    }
+
+    // A link in a middle component of an `-o` path is checked as the last
+    // one is (#350): another user's `/tmp/x` in `/tmp/x/did.jsonl` is
+    // refused, naming the link, by the file write, by `create_keeping` and
+    // by `create_dir_keeping`, also when it is reached through a link of
+    // the caller's own or a `..`; the caller's own link is followed. Uses
+    // `/tmp` as the tests above do, skipping where it cannot.
+    #[cfg(unix)]
+    #[test]
+    fn a_middle_link_another_user_owns_in_a_sticky_dir_is_refused() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        struct Cleanup<'a>(&'a Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+        let tmp = Path::new("/tmp");
+        let Ok(dir_meta) = fs::metadata(tmp) else {
+            eprintln!("skipped: no /tmp");
+            return;
+        };
+        let me = caller_uid();
+        if dir_meta.mode() & 0o1002 != 0o1002 || dir_meta.uid() == me {
+            eprintln!("skipped: /tmp is not sticky and world-writable, or this test runs as its owner");
+            return;
+        }
+        let trap = tempfile::tempdir().unwrap();
+        let link = tmp.join(format!("trust-io-middle-test-{}-{}", std::process::id(), me));
+        let _ = fs::remove_file(&link);
+        symlink(trap.path(), &link).unwrap();
+        let _cleanup = Cleanup(&link);
+        // The caller's own link to it, outside any sticky directory.
+        let mine = tempfile::tempdir().unwrap();
+        let hop = mine.path().join("hop");
+        symlink(&link, &hop).unwrap();
+
+        let other = me.wrapping_add(1);
+        let paths = [
+            link.join("did.jsonl"),
+            link.join("sub").join("did.jsonl"),
+            hop.join("did.jsonl"),
+            link.join("..").join(link.file_name().unwrap()).join("did.jsonl"),
+            mine.path().join("..").join(mine.path().file_name().unwrap()).join("hop").join("did.jsonl"),
+        ];
+        for path in &paths {
+            for err in [
+                link_target_as(path, other).unwrap_err(),
+                create_keeping_as(path, b"x", other).unwrap_err(),
+                check_path_as(path.parent().unwrap(), other).unwrap_err(),
+            ] {
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{}: {err}", path.display());
+                assert!(err.to_string().contains(&link.display().to_string()), "{err}");
+            }
+        }
+        assert_eq!(names_in(trap.path()), Vec::<String>::new(), "nothing was written through the link");
+        // The caller's own link is followed, as before.
+        assert_eq!(link_target_as(&paths[0], me).unwrap(), paths[0]);
+        create_keeping_as(&paths[2], b"made", me).unwrap();
+        assert_eq!(fs::read(trap.path().join("did.jsonl")).unwrap(), b"made");
+        create_dir_keeping(&link.join("sub")).unwrap();
+        assert!(trap.path().join("sub").is_dir());
+    }
+
+    // Only links are checked on the way (#350): a path with no link, a
+    // missing directory, `.` and `..` (above the root too) pass, as does a
+    // loop of links only when it is not on the way.
+    #[cfg(unix)]
+    #[test]
+    fn check_path_walks_plain_paths_and_stops_link_loops() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let other = caller_uid().wrapping_add(1);
+        for path in [
+            dir.path().join("file"),
+            dir.path().join("missing").join("deeper").join("file"),
+            dir.path().join(".").join("..").join("x"),
+            Path::new("/../..").join(dir.path().strip_prefix("/").unwrap()).join("file"),
+            PathBuf::from("relative/x"),
+            PathBuf::from("../x"),
+        ] {
+            check_path_as(&path, other).unwrap();
+        }
+        symlink("loop-b", dir.path().join("loop-a")).unwrap();
+        symlink("loop-a", dir.path().join("loop-b")).unwrap();
+        check_path_as(&dir.path().join("elsewhere"), other).unwrap();
+        let err = check_path_as(&dir.path().join("loop-a").join("x"), other).unwrap_err();
+        assert!(err.to_string().contains("too many levels of symbolic links"), "{err}");
     }
 
     // The protected_symlinks rule by modes and owners (#333): only a sticky

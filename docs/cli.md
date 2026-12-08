@@ -244,7 +244,11 @@ same holds for the files `trust publish -o DIR` writes: `index.json` and
 one is left as it is). On Unix, a link
 another user owns in a sticky world-writable directory such as `/tmp` is
 refused, with an error naming it, as Linux's `fs.protected_symlinks` would
-refuse it (unless that user also owns the directory).
+refuse it (unless that user also owns the directory). This holds for every
+link on the way to the file, not only the file's own: one standing for a
+directory in the path (`/tmp/x` in `-o /tmp/x/did.jsonl`, or `DIR` itself
+for `trust publish -o DIR`), or met inside another link's target. It is
+checked before any missing directory is made.
 
 See [identity](identity.md) for how these fit together.
 

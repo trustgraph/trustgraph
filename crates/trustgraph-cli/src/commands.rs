@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
@@ -761,7 +760,7 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let feed = feed::build_as(&credentials, &signer.keypair, &signer.owner(), now())?;
 
     let feed_dir = if args.well_known { args.out.join(feed::WELL_KNOWN_DIR) } else { args.out.clone() };
-    fs::create_dir_all(&feed_dir).with_context(|| format!("creating {}", feed_dir.display()))?;
+    crate::io::create_dir_keeping(&feed_dir).with_context(|| format!("creating {}", feed_dir.display()))?;
     if args.well_known {
         // GitHub Pages (Jekyll) skips dot-directories such as .well-known unless the site has a .nojekyll file.
         // Made only when missing, through the same link checks as every `-o` output (#333).
