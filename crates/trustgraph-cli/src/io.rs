@@ -328,7 +328,7 @@ fn open_keystore_file_unix(path: &Path) -> Result<Option<File>> {
     };
     if let Some(file) = &file {
         let meta = regular_file_metadata(path, file, not_a_keystore_file)?;
-        check_home_file(path, &meta)?;
+        check_keystore_file(path, &meta)?;
     }
     check_owner(dir_path, &dir_meta)?;
     Ok(file)
@@ -589,26 +589,50 @@ pub fn check_home_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     check_one_link(path, meta)
 }
 
+/// [`check_home_file`] for a keystore file (a key file, an identity record,
+/// a next key): files [`write_new`] may write, so its hard-link refusal
+/// also names the temporary file a crash there (after the link, before the
+/// temporary file is removed) leaves beside it (#434).
+#[cfg(unix)]
+pub fn check_keystore_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    check_owner(path, meta)?;
+    one_link(path, meta, true)
+}
+
 /// Refuses the file `path`, whose metadata is `meta`, when it has more
 /// than one hard link (#415): a link another user planted in a shared
 /// `--home` (macOS lets anyone link to a file they cannot read) is a file
 /// the caller owns, so it passes [`check_owner`], and `trust` would read
 /// or append to that file under the home's name. The error names `path`
-/// and says what to do, naming the temporary file a crash in [`write_new`]
-/// can leave as the likely second link (#434).
+/// and says what to do.
 #[cfg(unix)]
 pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    one_link(path, meta, false)
+}
+
+/// [`check_one_link`]; with `written_new`, for a file [`write_new`] may
+/// write, the error also names the temporary file it can leave (#434).
+/// Only there: no other write of `trust`'s links a temporary file.
+#[cfg(unix)]
+fn one_link(path: &Path, meta: &fs::Metadata, written_new: bool) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     if meta.nlink() > 1 {
+        let leftover = if written_new {
+            format!(
+                "if a `.{}.*.tmp` file is beside it, left by a write `trust` did not finish, it is likely the \
+                 second link (`ls -i` shows both with one inode number): remove it; otherwise ",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        } else {
+            String::new()
+        };
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
                 "refusing to use {}: it has {} hard links, so it may be another of your files under a second \
-                 name; if a `.{}.*.tmp` file is beside it (left by a write `trust` did not finish), that is the \
-                 second link: remove it; otherwise move this one aside (and copy it back, if it is yours)",
+                 name; {leftover}move it aside (and copy it back, if it is yours)",
                 path.display(),
                 meta.nlink(),
-                path.file_name().unwrap_or_default().to_string_lossy()
             ),
         ));
     }
@@ -1722,8 +1746,28 @@ mod tests {
         let path = dir.path().join("default.json");
         fs::write(&path, b"key").unwrap();
         fs::hard_link(&path, dir.path().join(".default.json.1.0.tmp")).unwrap();
-        let err = check_one_link(&path, &fs::metadata(&path).unwrap()).unwrap_err().to_string();
+        let err = check_keystore_file(&path, &fs::metadata(&path).unwrap()).unwrap_err().to_string();
         assert!(err.contains("it has 2 hard links"), "{err}");
         assert!(err.contains("if a `.default.json.*.tmp` file is beside it"), "{err}");
+    }
+
+    /// #434: a home file no `write_new` writes (`contacts.json`,
+    /// `following.json`, the store: renamed into place or appended to) is
+    /// refused for a second link without the temporary-file hint, which
+    /// would send the user to a file that is not there.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_link_refusal_of_a_home_file_names_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        fs::write(&path, b"{}").unwrap();
+        fs::hard_link(&path, dir.path().join("elsewhere")).unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        for err in [check_home_file(&path, &meta).unwrap_err(), check_one_link(&path, &meta).unwrap_err()] {
+            let err = err.to_string();
+            assert!(err.contains("it has 2 hard links"), "{err}");
+            assert!(err.contains("move it aside (and copy it back, if it is yours)"), "{err}");
+            assert!(!err.contains("*.tmp"), "{err}");
+        }
     }
 }

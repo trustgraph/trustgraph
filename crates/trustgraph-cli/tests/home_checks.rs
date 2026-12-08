@@ -289,3 +289,30 @@ fn contacts_identity_records_and_the_copies_file_are_not_group_writable_with_a_u
     ok(&["contact", "list"], "");
     ok(&["query"], "");
 }
+
+/// #434: the hard-link refusal of a key file names the temporary file a
+/// `write_new` crash can leave beside it; that of `contacts.json` or the
+/// store, which no `write_new` writes, does not.
+#[test]
+fn only_a_key_files_hard_link_refusal_names_a_leftover_temporary_file() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    env.run(&["add"], &env.signed("https://a.example"));
+    env.run(&["contact", "add", "alice", "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"], "");
+    let atom = env.run(&["atom", "-t", "https://c.example", "-v", "1"], "");
+    let stderr = |args: &[&str], stdin: &str| {
+        let err = env.cmd(args).write_stdin(stdin).assert().failure().get_output().stderr.clone();
+        String::from_utf8(err).unwrap()
+    };
+
+    env.hard_link("contacts.json");
+    let err = stderr(&["contact", "list"], "");
+    assert!(err.contains("hard links") && !err.contains("*.tmp"), "{err}");
+    env.hard_link("atoms.ndjson");
+    let err = stderr(&["query"], "");
+    assert!(err.contains("hard links") && !err.contains("*.tmp"), "{err}");
+
+    env.hard_link("keys/default.json");
+    let err = stderr(&["sign"], &atom);
+    assert!(err.contains("if a `.default.json.*.tmp` file is beside it"), "{err}");
+}

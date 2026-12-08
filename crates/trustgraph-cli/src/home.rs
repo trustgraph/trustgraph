@@ -234,7 +234,7 @@ impl Home {
                 // A missing file is left to `load_key`.
                 #[cfg(unix)]
                 if let Some(Err(e)) = fs::symlink_metadata(&path).ok().map(|meta| {
-                    crate::io::check_not_link(&path, &meta).and_then(|()| crate::io::check_home_file(&path, &meta))
+                    crate::io::check_not_link(&path, &meta).and_then(|()| crate::io::check_keystore_file(&path, &meta))
                 }) {
                     eprintln!("{}", crate::io::escape_controls(&format!("warning: skipped key `{name}`: {e}")));
                     continue;
