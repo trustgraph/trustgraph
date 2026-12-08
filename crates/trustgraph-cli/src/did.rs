@@ -161,18 +161,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             }
             let to_stdout = match publish(&output, &log, out) {
                 Ok(to_stdout) => to_stdout,
-                // A failed `-o` write that left the file without this log
-                // published nothing that commits to the marker this create
-                // just saved, so it goes (#363).
-                Err(e) if next.is_some() && unwritten(&output, &log) => {
-                    return Err(match home.remove_identity_key(&created_stem) {
-                        Ok(()) => e,
-                        Err(r) => anyhow::anyhow!(
-                            "{e:#}; dids/{created_stem}.key.json, the next key of that unwritten log, is left \
-                             ({r:#}): move it aside before the next `create --prerotate`"
-                        ),
-                    });
-                }
+                Err(e) if next.is_some() => return Err(failed_write(home, &created_stem, &output, &log, e)),
                 Err(e) => return Err(e),
             };
             let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, next.as_ref())).transpose()?;
@@ -336,20 +325,53 @@ fn refuse_a_stray_next_key(home: &Home, name: &str, replacing: bool, force: bool
     Ok(())
 }
 
-/// Whether a `-o` write of `log` to `output` that failed left nothing
-/// that commits to its next key (#363): `output` is a file (not `-`, where
-/// stdout may hold part of the log) that does not hold `log`. The write
-/// can fail after the file is replaced (its directory's sync): then it
-/// holds the log. Read as the write goes ([`crate::io::read_keeping`]):
-/// links checked and followed, only a regular file, at most the log's
-/// length; what cannot be read so (a FIFO, a device, a refused link) was
-/// not written.
-fn unwritten(output: &Path, log: &str) -> bool {
+/// The error of a `create --prerotate` whose `-o` write of `log` to
+/// `output` failed with `e`, after it saved its next key as `created_stem`.
+/// A failed write that left the file without this log published nothing
+/// that commits to that marker, so it goes (#363). Only a read that shows
+/// the file without the log removes it: one that fails keeps it, and the
+/// error says so.
+fn failed_write(home: &Home, created_stem: &str, output: &Path, log: &str, e: anyhow::Error) -> anyhow::Error {
+    match holds_log(output, log) {
+        Ok(false) => match home.remove_identity_key(created_stem) {
+            Ok(()) => e,
+            Err(r) => anyhow::anyhow!(
+                "{e:#}; dids/{created_stem}.key.json, the next key of that unwritten log, is left ({r:#}): move it \
+                 aside before the next `create --prerotate`"
+            ),
+        },
+        Ok(true) => e,
+        Err(r) => anyhow::anyhow!(
+            "{e:#}; dids/{created_stem}.key.json, the next key of this log, is kept: reading {} back failed ({r}), \
+             so it may hold the log, and then the file is the only copy of the key the log commits to",
+            output.display()
+        ),
+    }
+}
+
+/// Whether `output`, after a `-o` write of `log` to it failed, may hold
+/// `log` (#363): `Ok(false)` only when a read shows it does not, so the
+/// failed write left nothing that commits to the log's next key. `-` (stdout)
+/// may hold part of the log. The write can fail after the file is replaced
+/// (its directory's sync): then it holds the log. Read as the write goes
+/// ([`crate::io::read_keeping`]): links checked and followed, only a regular
+/// file, at most the log's length. No file, another kind of file (a FIFO, a
+/// device, a directory: the write replaces only a regular one) or a longer
+/// one does not hold the log. A read that fails (a refused link, a file the
+/// caller cannot read, an I/O error) shows nothing: its error is returned.
+fn holds_log(output: &Path, log: &str) -> std::io::Result<bool> {
     if output.as_os_str() == "-" {
-        return false;
+        return Ok(true);
     }
     let cap = u64::try_from(log.len()).unwrap_or(u64::MAX);
-    crate::io::read_keeping(output, cap).ok().flatten().is_none_or(|held| held != log.as_bytes())
+    Ok(crate::io::read_keeping(output, cap)?.is_some_and(|held| held == log.as_bytes()))
+}
+
+/// Whether a failed `-o` write of `log` to `output` left nothing that
+/// commits to its next key: [`holds_log`] shows the file without it.
+#[cfg(test)]
+fn unwritten(output: &Path, log: &str) -> bool {
+    matches!(holds_log(output, log), Ok(false))
 }
 
 /// The error for a `create --prerotate` of key `name` that finds `left`,
@@ -515,6 +537,30 @@ mod tests {
             fs::write(&file, log).unwrap();
             assert!(!unwritten(&dir.path().join("link"), log), "read through a link, as written");
         }
+    }
+
+    /// #363: a read-back that fails keeps the marker. A `-o` file the
+    /// write renamed into place before its directory's sync failed holds the
+    /// log; with a mode the caller cannot read (0200, kept from the file it
+    /// replaced), the read fails, and that shows nothing. Skipped, saying
+    /// so, where the caller reads it anyway (root).
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_read_back_keeps_the_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = "{\"versionId\":\"1-x\"}\n";
+        let file = dir.path().join("did.jsonl");
+        fs::write(&file, log).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o200)).unwrap();
+        if fs::read(&file).is_ok() {
+            eprintln!("skipped: this caller reads a mode-0200 file");
+            return;
+        }
+        assert!(holds_log(&file, log).is_err(), "the read fails");
+        assert!(!unwritten(&file, log), "the marker is kept");
+        fs::write(&file, "older log\n").unwrap();
+        assert!(!unwritten(&file, log), "whatever the file holds");
     }
 
     #[test]

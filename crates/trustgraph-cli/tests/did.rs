@@ -1081,3 +1081,37 @@ fn did_webvh_create_refuses_a_stray_next_key_without_force() {
     let rotate = ["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log.to_str().unwrap()];
     env.run(&rotate, "");
 }
+
+/// #363: a `create --prerotate` whose `-o` write fails keeps its marker when
+/// the read-back of the `-o` file fails (here a mode-0200 file in a
+/// directory the write cannot add to), and says so: a file it cannot read
+/// may hold the log. Skipped, saying so, where the caller reads it anyway
+/// (root).
+#[cfg(unix)]
+#[test]
+fn did_webvh_create_keeps_its_marker_when_the_read_back_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let dir = env.file("locked");
+    std::fs::create_dir(&dir).unwrap();
+    let log = dir.join("did.jsonl");
+    std::fs::write(&log, "x").unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o200)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let unlock = || std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if std::fs::read(&log).is_ok() {
+        unlock();
+        eprintln!("skipped: this caller reads a mode-0200 file");
+        return;
+    }
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "-o", log.to_str().unwrap()];
+    let assert = env.cmd().args(create).assert();
+    unlock();
+    assert
+        .failure()
+        .stderr(predicate::str::contains("dids/default.next.created.key.json, the next key of this log, is kept"))
+        .stderr(predicate::str::contains("back failed"));
+    assert!(env.file("dids/default.next.created.key.json").exists(), "the marker is kept");
+    assert!(!env.file("dids/default.json").exists());
+}
