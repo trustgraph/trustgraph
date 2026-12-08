@@ -526,13 +526,9 @@ impl ReplacedIdentity {
                 |key: &Keypair| fresh.is_some_and(|f| f.public().to_multibase() == key.public().to_multibase());
             if let Some(key) = key.filter(|key| !is_fresh(key)) {
                 let to = format!("{aside}.{suffix}");
-                match home.load_identity_key(&to)? {
-                    Some(kept) if kept.public().to_multibase() != key.public().to_multibase() => {
-                        bail!("dids/{to}.key.json holds a different key; move it aside to replace {}", identity.did)
-                    }
-                    Some(_) => {}
-                    None => home.save_identity_key(&to, &key)?,
-                }
+                // `aside` has no file of any kind ([`free_replaced_stem`], #382).
+                debug_assert!(!home.identity_key_path(&to).exists(), "dids/{to}.key.json is taken");
+                home.save_identity_key(&to, &key)?;
                 stems.push(stem);
             }
         }
