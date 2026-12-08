@@ -122,6 +122,14 @@ moves if portable, with the old DID in `alsoKnownAs`), deactivation, and
 witness approvals (`did-witness.json`) when witnesses are configured. Any
 failure rejects the whole log.
 
+An entry may carry at most 16 proofs (`webvh::MAX_ENTRY_PROOFS`); one
+proof by an authorized update key is all the spec asks for, and `trust`
+writes one. A log with an entry that carries more is rejected before any
+proof is checked, and the error names the limit: each proof is checked over
+the whole entry, so the cap bounds what one large entry costs to verify.
+Approvals in `did-witness.json` have no such cap, because each is checked
+over the `versionId` alone.
+
 A `witness` parameter may list at most 256 witnesses
 (`webvh::MAX_WITNESSES`); a log that lists more is rejected, and the error
 names the limit. Approvals from keys that are not witnesses are ignored
