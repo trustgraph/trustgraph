@@ -966,3 +966,44 @@ fn a_slow_pull_keeps_an_unfollow_and_a_follow_made_meanwhile() {
         bob.json_lines(&["following"]).iter().map(|f| f["feed"].as_str().unwrap().to_owned()).collect();
     assert_eq!(following, [hang, later]);
 }
+
+/// A slow `pull` writes an entry back only if it is still exactly as the
+/// pull read it (#275): a feed unfollowed and followed again meanwhile
+/// keeps its fresh entry, with no owner pin or pulled mark from the pull.
+#[test]
+fn a_slow_pull_keeps_a_refollow_made_meanwhile() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &[]);
+    let good = Server::serve(site.path().to_path_buf());
+    let bad = serve_badly(site.path().to_path_buf());
+    let (hang, kept) = (format!("{bad}/hang/index.json"), format!("{}/index.json", good.url));
+    bob.run(&["follow", "--no-pull", &hang]);
+    bob.run(&["follow", &kept]);
+    // The feed changes, so the next pull really updates `kept`.
+    thread::sleep(std::time::Duration::from_millis(1100)); // `updated` has one-second resolution
+    alice.rate("https://ramen.example", "0.8");
+    alice.publish(site.path(), &[]);
+
+    let pull = std::process::Command::new(assert_cmd::cargo::cargo_bin("trust"))
+        .env("TRUST_HOME", bob.home.path())
+        .env("TRUST_HTTP_TIMEOUT", "4")
+        .env_remove("TRUST_OFFLINE")
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .arg("pull")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    thread::sleep(std::time::Duration::from_millis(1500));
+    bob.run(&["unfollow", &kept]);
+    bob.run(&["follow", "--no-pull", &kept]);
+    assert_eq!(pull.wait_with_output().unwrap().status.code(), Some(1), "the hung feed fails");
+
+    let following = bob.json_lines(&["following"]);
+    assert_eq!(following.len(), 2, "{following:?}");
+    assert_eq!(following[1]["feed"], kept.as_str());
+    assert!(following[1].get("owner").is_none() && following[1].get("pulled").is_none(), "{following:?}");
+}
