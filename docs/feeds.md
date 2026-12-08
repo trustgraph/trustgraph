@@ -186,10 +186,10 @@ default one, so `https://example.com:/@alice` is the feed
 between the empty port and the last `@`: `https://first.last:/pw@host/`,
 `https://first.last:/pw/@host/` and `https://first.last:#pw/@host/` are
 refused as a user name and password. On Windows, `file://C:/x/@y` is the path
-`C:/x/@y` (a drive, when the last `@` comes right after a `/`); elsewhere
-there are no drives, so it and `file://u:/pw/@host/x` are refused the same
-way. A feed an older `trust` stored with a password (one caught as above)
-is never pulled, and shows the same way in `trust following`, `trust pull` and
+`C:/x/@y`, and `file://C:\x\@y` the path `C:\x\@y` (a drive, when the last
+`@` comes right after a `/` or `\`); elsewhere there are no drives, so they
+and `file://u:/pw/@host/x` are refused the same way. A feed an older `trust`
+stored with a password (one caught as above) is never pulled, and shows the same way in `trust following`, `trust pull` and
 `trust unfollow`, `"feed"` fields on stdout included: everything up to its
 last `@` is hidden, so an `@` in its path hides its host too
 (`https://***@alice/index.json`), since that much could be the password.
