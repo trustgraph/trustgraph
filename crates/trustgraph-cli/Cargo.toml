@@ -30,6 +30,11 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 
+# Before Rust 1.86, ENOTSUP is `ErrorKind::Uncategorized`: io.rs matches the
+# raw error number (#287).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 assert_cmd.workspace = true
 flate2.workspace = true

@@ -1777,6 +1777,7 @@ dependencies = [
  "directories",
  "flate2",
  "jiff",
+ "libc",
  "predicates",
  "rustls",
  "serde",
