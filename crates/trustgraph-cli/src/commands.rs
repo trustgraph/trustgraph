@@ -747,7 +747,7 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
         let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
         let verified = owner
             .document_for(credential)
-            .and_then(|document| did::verify_atom_with(credential, &document))
+            .and_then(|document| did::verify_atom_with(credential, document))
             .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
             .map_err(anyhow::Error::from);
         if let Some(problem) = mismatch(&stored, verified) {

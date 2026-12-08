@@ -535,7 +535,7 @@ pub fn verify_with(credential: &Json, resolved: &Json) -> Verification {
 /// The issuer's document from `resolved` (a DID document, or
 /// `{didLog, didWitness?}`), for a `did:webvh` the version in force at `at`.
 fn resolved_document(resolved: &Json, issuer: &str, at: Option<jiff::Timestamp>) -> Result<DidDocument> {
-    resolved_did(resolved, issuer)?.document_at(at)
+    resolved_did(resolved, issuer)?.document_at(at).cloned()
 }
 
 /// `did`, as the caller resolved it: its DID document, or
@@ -1110,12 +1110,12 @@ mod tests {
         let k2 = Keypair::from_seed(&[2; 32]);
         let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
         let (did, log) = webvh::create_identity("example.com", &k1, &[], false, t("2026-01-01T00:00:00Z")).unwrap();
-        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap().clone();
         let atom = TrustAtom::new(did.clone(), "https://sushi.example").with_value("0.5".parse().unwrap());
         let old = dids::sign_atom_as(&atom, &k1, &first, t("2026-01-02T00:00:00Z")).unwrap();
 
         let log = webvh::rotate_identity(&did, &log, &k1, &k2, None, t("2026-02-01T00:00:00Z")).unwrap();
-        let second = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let second = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap().clone();
         let new = dids::sign_atom_as(&atom, &k2, &second, t("2026-02-02T00:00:00Z")).unwrap();
         let resolved = json!({ "didLog": log });
         assert!(verify_with(&old, &resolved).valid, "signed before the rotation");
@@ -1337,7 +1337,7 @@ mod tests {
         let k2 = Keypair::from_seed(&[2; 32]);
         let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
         let (did, log) = webvh::create_identity("example.com", &k1, &[], false, t("2026-01-01T00:00:00Z")).unwrap();
-        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap();
+        let first = webvh::verify_log(&did, &log, None, None).unwrap().document_at(None).unwrap().clone();
         let atom = TrustAtom::new(did.clone(), "https://sushi.example").with_value("0.5".parse().unwrap());
         let old = dids::sign_atom_as(&atom, &k1, &first, t("2026-01-02T00:00:00Z")).unwrap();
         let log = webvh::rotate_identity(&did, &log, &k1, &k2, None, t("2026-02-01T00:00:00Z")).unwrap();
