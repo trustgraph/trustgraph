@@ -23,12 +23,13 @@
 //! ([`Resolver::resolve`]), so N credentials from one issuer cost one
 //! lookup even when the cache can't be written. The documents a run keeps
 //! (for a `did:webvh`, its whole log) have a total budget
-//! ([`MEMO_BUDGET`]): a lookup past it fails (#469).
+//! ([`MEMO_BUDGET`], #469): past it, the oldest are dropped and looked up
+//! again when next used, so a lookup never fails for the budget (#481).
 
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -58,12 +59,15 @@ const WEB_TTL: SignedDuration = SignedDuration::from_secs(3600);
 const MAX_WEBVH_TTL: SignedDuration = SignedDuration::from_secs(24 * 3600);
 /// For tests only: fetch from this loopback origin instead of `https://<domain>`.
 pub const ORIGIN_OVERRIDE_ENV: &str = "TRUST_DID_TEST_ORIGIN";
-/// The most bytes of DID documents, as JSON ([`weight`]), one run resolves
-/// and keeps (#469, S-2): two documents at [`MAX_BODY`]. Each `did:web` or
-/// `did:webvh` resolved is kept until the command exits (the memo, and the
-/// index of each document a signature was checked against), and a parsed
-/// document takes many times its size in memory. A lookup that would pass
-/// the budget fails.
+/// The most bytes of DID documents, as JSON ([`weight`]), one run keeps
+/// (#469, S-2): two documents at [`MAX_BODY`]. Each `did:web` or
+/// `did:webvh` resolved is kept (the memo, and the index of each document
+/// a signature was checked against), and a parsed document takes many
+/// times its size in memory. A lookup that would pass the budget drops the
+/// documents kept longest until it fits ([`Resolver::charge`]); a dropped
+/// DID is looked up again when next used. A lookup never fails for the
+/// budget (#481): that would let a large document skip an honest issuer,
+/// or ignore its `replaces`.
 const MEMO_BUDGET: usize = 16 * 1024 * 1024;
 /// The most characters of a served document an error repeats (#469, S-3),
 /// as the core's errors do (#431): the error is kept for the run, and
@@ -73,7 +77,7 @@ const MAX_ECHO_CHARS: usize = 100;
 #[cfg(test)]
 thread_local! {
     /// A smaller [`MEMO_BUDGET`] for the resolvers of this thread's test.
-    static TEST_MEMO_BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
+    pub(crate) static TEST_MEMO_BUDGET: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// [`MEMO_BUDGET`], or a test's own (`TEST_MEMO_BUDGET`).
@@ -213,6 +217,44 @@ fn is_webvh(did: &str) -> bool {
     Method::of(did).is_ok_and(|m| m == Method::WebVh)
 }
 
+/// The DIDs whose documents the memo keeps and counts against
+/// [`MEMO_BUDGET`], with their [`weight`], oldest first.
+#[derive(Debug, Default)]
+struct Kept {
+    /// Each counted DID's weight, and the number of the lookup that kept it.
+    weights: HashMap<String, (u64, usize)>,
+    /// The counted DIDs by that number, oldest first. An entry whose number
+    /// is no longer its DID's was released, or replaced by a later one.
+    order: VecDeque<(u64, String)>,
+    /// The number of the next lookup kept.
+    next: u64,
+}
+
+impl Kept {
+    /// Counts `did`'s document, of `size`, as the newest.
+    fn keep(&mut self, did: &str, size: usize) {
+        let number = self.next;
+        self.next += 1;
+        self.weights.insert(did.to_owned(), (number, size));
+        self.order.push_back((number, did.to_owned()));
+    }
+
+    /// Stops counting `did`'s document. Returns its size, if it was counted.
+    fn release(&mut self, did: &str) -> Option<usize> {
+        self.weights.remove(did).map(|(_, size)| size)
+    }
+
+    /// The DID counted longest, if any (still counted: the caller releases it).
+    fn oldest(&mut self) -> Option<String> {
+        while let Some((number, did)) = self.order.pop_front() {
+            if self.weights.get(&did).is_some_and(|(kept, _)| *kept == number) {
+                return Some(did);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Debug)]
 pub struct Resolver {
     home: Home,
@@ -232,12 +274,14 @@ pub struct Resolver {
     cache_refused: RefCell<HashSet<String>>,
     /// What each `did:web` and `did:webvh` resolved to in this run, or why
     /// it did not resolve. Shared, so a hit costs a reference count, not a
-    /// copy of a whole `did:webvh` log.
+    /// copy of a whole `did:webvh` log. A document dropped for the budget
+    /// ([`Self::charge`]) is no longer here.
     resolved: RefCell<HashMap<String, Result<Rc<Resolved>, String>>>,
-    /// The [`weight`] of every document `resolved` took in this run,
-    /// replaced ones included (an index may still hold them), counted
-    /// against [`MEMO_BUDGET`].
+    /// The [`weight`] of the documents `resolved` keeps (and the indexes
+    /// hold) now, counted against [`MEMO_BUDGET`].
     memo_bytes: Cell<usize>,
+    /// Which documents `memo_bytes` counts, oldest first ([`Kept`]).
+    kept: RefCell<Kept>,
     /// The issuers' documents that signatures in this run were checked
     /// against, indexed from the second signature on (#361).
     indexes: DocumentIndexes,
@@ -263,8 +307,18 @@ impl Resolver {
             cache_refused: RefCell::default(),
             resolved: RefCell::default(),
             memo_bytes: Cell::new(0),
+            kept: RefCell::default(),
             indexes: DocumentIndexes::default(),
         })
+    }
+
+    /// For tests: caches `document`, a `did:web` DID document, in `home`
+    /// as fetched just now.
+    #[cfg(test)]
+    pub(crate) fn cache_web_document(home: &Home, document: &Json) {
+        let did = document["id"].as_str().unwrap_or_default().to_owned();
+        let entry = Cached { did, fetched: Timestamp::now(), body: document.to_string(), witness: None };
+        Self::new(home, true).unwrap_or_else(|e| panic!("{e:#}")).store(&entry);
     }
 
     /// Whether the network is off limits (`--offline`).
@@ -282,9 +336,8 @@ impl Resolver {
     /// ([`Self::resolve`]). Online, a lookup fails before a fetch only for
     /// a DID that does not parse, which fails the same way again, or a
     /// refused `did:webvh` cache entry ([`Self::cache_file`]), which a
-    /// refetch would read again for each credential (#468, S-5), or a copy
-    /// read from the cache that would take the run past [`MEMO_BUDGET`]
-    /// ([`Self::charge`]), which a refetch is counted against too.
+    /// refetch would read again for each credential (#468, S-5). The
+    /// budget never fails a lookup ([`Self::charge`]).
     pub fn with_resolved<T>(&self, did: &str, check: impl Fn(&Rc<Resolved>) -> Result<T>) -> Result<T> {
         let first = check(&self.resolve(did)?);
         let remote = Method::of(did).is_ok_and(|m| m == Method::Web || m == Method::WebVh);
@@ -306,12 +359,10 @@ impl Resolver {
     /// earlier outcome stands.
     ///
     /// The result is shared with the memo: a repeat lookup hands out the
-    /// same value, without copying it.
-    ///
-    /// # Errors
-    ///
-    /// Also when the document would take the run past [`MEMO_BUDGET`]
-    /// ([`Self::charge`]).
+    /// same value, without copying it. Except that a document the memo
+    /// dropped for [`MEMO_BUDGET`] ([`Self::charge`]) is looked up again
+    /// (offline, read from the cache again): the budget never fails a
+    /// lookup (#481).
     pub fn resolve(&self, did: &str) -> Result<Rc<Resolved>> {
         let (did, rest) = did::split_did_url(did);
         if !rest.is_empty() {
@@ -332,7 +383,7 @@ impl Resolver {
         let outcome =
             if method == Method::Web { self.resolve_web(did) } else { self.resolve_webvh(did).map(Resolved::Log) };
         let outcome = outcome
-            .and_then(|resolved| self.charge(did, resolved))
+            .map(|resolved| self.charge(did, resolved))
             .map(Rc::new)
             .map_err(|err| self.explain_own_did(did, err));
         let mut resolved = self.resolved.borrow_mut();
@@ -343,23 +394,39 @@ impl Resolver {
     }
 
     /// Counts `resolved`, just looked up for `did`, against the run's
-    /// [`MEMO_BUDGET`] (#469, S-2), and returns it. One that would pass the
-    /// budget is dropped, and the lookup fails, its error kept as any is.
-    /// A log given with `--log` ([`Self::add_webvh_log`]) is the user's
-    /// own, and is not counted.
-    fn charge(&self, did: &str, resolved: Resolved) -> Result<Resolved> {
-        let (size, used, budget) = (weight(&resolved), self.memo_bytes.get(), memo_budget());
-        let total = used.saturating_add(size);
-        if total > budget {
-            let what = if matches!(resolved, Resolved::Log(_)) { "log" } else { "DID document" };
-            bail!(
-                "{did}: not resolved: its {what} is {size} bytes as JSON, and with the {used} bytes this run \
-                 already resolved that passes the limit of {budget} bytes per run; verify its credentials in a run \
-                 of their own"
-            );
+    /// [`MEMO_BUDGET`] (#469, S-2), and returns it for the memo to keep.
+    /// The document it replaces (a refetch) is no longer counted. When the
+    /// documents kept would pass the budget, those kept longest are dropped
+    /// from the memo, with their indexes, until it fits (#481): never the
+    /// lookup, which would skip an honest issuer, or ignore its `replaces`.
+    /// A dropped DID is looked up again when next used. One document that
+    /// alone passes the budget is kept alone, until the next lookup that
+    /// is counted. A log given with `--log` ([`Self::add_webvh_log`]) is
+    /// the user's own, and is neither counted nor dropped.
+    fn charge(&self, did: &str, resolved: Resolved) -> Resolved {
+        let size = weight(&resolved);
+        self.release(did);
+        let budget = memo_budget();
+        while self.memo_bytes.get().saturating_add(size) > budget {
+            let Some(oldest) = self.kept.borrow_mut().oldest() else { break };
+            self.release(&oldest);
+            self.resolved.borrow_mut().remove(&oldest);
         }
-        self.memo_bytes.set(total);
-        Ok(resolved)
+        self.kept.borrow_mut().keep(did, size);
+        self.memo_bytes.set(self.memo_bytes.get().saturating_add(size));
+        resolved
+    }
+
+    /// Stops counting the document the memo keeps for `did`, if it is
+    /// counted, and drops the indexes of the one it keeps (counted or
+    /// not), so that neither holds it once the memo lets it go.
+    fn release(&self, did: &str) {
+        if let Some(size) = self.kept.borrow_mut().release(did) {
+            self.memo_bytes.set(self.memo_bytes.get().saturating_sub(size));
+        }
+        if let Some(Ok(kept)) = self.resolved.borrow().get(did) {
+            self.indexes.forget(kept);
+        }
     }
 
     /// Adds the likely cause to a failed lookup of the user's own DID: a
@@ -954,25 +1021,32 @@ impl Resolver {
 /// (#361). A lone signature is checked against the document as it is
 /// (one pass over its key lists), as before: indexing it would cost more.
 ///
-/// Each document is told apart by its address. Its entry holds the
-/// [`Resolved`] it belongs to, so while the entry exists the document stays
-/// where it is and no other document can take its address. A refetched DID
-/// is a new [`Resolved`], with new documents and new entries.
+/// Each document is told apart by its address, under the [`Resolved`] it
+/// belongs to. That owner's entry holds it, so while the entry exists the
+/// document stays where it is and no other document can take its address.
+/// A refetched DID is a new [`Resolved`], with new documents and a new
+/// entry. [`Self::forget`] drops an owner's entry, so that a document the
+/// memo dropped is not kept here (#481).
 #[derive(Debug, Default)]
 pub struct DocumentIndexes {
-    seen: RefCell<HashMap<*const DidDocument, Seen>>,
+    seen: RefCell<HashMap<*const Resolved, Seen>>,
 }
 
-/// A document [`DocumentIndexes`] has seen.
+/// An owner whose documents [`DocumentIndexes`] has seen.
 #[derive(Debug)]
 struct Seen {
-    /// What the document belongs to: held, so its address stays its own.
+    /// What the documents belong to: held, so their addresses stay their own.
     _owner: Rc<Resolved>,
-    /// The index, built on the document's second use.
-    index: Option<Rc<IndexedDocument>>,
+    /// Each document seen, and its index, built on the document's second use.
+    documents: HashMap<*const DidDocument, Option<Rc<IndexedDocument>>>,
 }
 
 impl DocumentIndexes {
+    /// Drops what was seen of `owner`'s documents, and their indexes.
+    pub fn forget(&self, owner: &Rc<Resolved>) {
+        self.seen.borrow_mut().remove(&Rc::as_ptr(owner));
+    }
+
     /// Verifies a signed Trust Atom credential by `owner`, against the
     /// document in force when it was signed ([`Resolved::document_for`]):
     /// as [`did::verify_atom_with`], with the same results and errors.
@@ -1014,17 +1088,23 @@ impl DocumentIndexes {
         if Method::of(&document.id).is_ok_and(|m| m == Method::Key) {
             return plain(document);
         }
-        let index = match self.seen.borrow_mut().entry(std::ptr::from_ref(document)) {
+        let mut seen = self.seen.borrow_mut();
+        let documents = &mut seen
+            .entry(Rc::as_ptr(owner))
+            .or_insert_with(|| Seen { _owner: Rc::clone(owner), documents: HashMap::new() })
+            .documents;
+        let index = match documents.entry(std::ptr::from_ref(document)) {
             Entry::Vacant(entry) => {
-                entry.insert(Seen { _owner: Rc::clone(owner), index: None });
+                entry.insert(None);
                 None
             }
-            Entry::Occupied(mut entry) => Some(Rc::clone(entry.get_mut().index.get_or_insert_with(|| {
+            Entry::Occupied(mut entry) => Some(Rc::clone(entry.get_mut().get_or_insert_with(|| {
                 #[cfg(test)]
                 tests::INDEXED_DOCUMENTS.with(|n| n.set(n.get() + 1));
                 Rc::new(IndexedDocument::new(document.clone()))
             }))),
         };
+        drop(seen);
         match index {
             None => plain(document),
             Some(index) => indexed(&index),
@@ -2477,9 +2557,9 @@ mod tests {
     }
 
     /// #469, S-2: the documents a run resolves are counted against its
-    /// budget (here a document and a half): a lookup that would pass it
-    /// fails, saying so, and keeps nothing; the documents resolved before
-    /// it are still shared; a new run resolves the one refused.
+    /// budget (here a document and a half). Since #481 a lookup that would
+    /// pass it no longer fails: it drops the document kept longest, which
+    /// is looked up again when next used, so the run keeps one document.
     #[test]
     fn a_run_resolves_documents_up_to_its_budget() {
         let tmp = tempdir().unwrap();
@@ -2493,13 +2573,11 @@ mod tests {
         TEST_MEMO_BUDGET.with(|b| b.set(Some(budget)));
 
         let kept = resolver.resolve(first).unwrap();
-        let err = format!("{:#}", resolver.resolve(second).unwrap_err());
-        assert!(err.contains(&format!("{second}: not resolved")), "{err}");
-        assert!(err.contains(&format!("passes the limit of {budget} bytes per run")), "{err}");
-        assert_eq!(format!("{:#}", resolver.resolve(second).unwrap_err()), err, "the refusal is kept for the run");
-        assert!(Rc::ptr_eq(&kept, &resolver.resolve(first).unwrap()), "the first document is still shared");
-        assert_eq!(resolver.memo_bytes.get(), size, "the refused document is not counted");
-        Resolver::new(&home, true).unwrap().resolve(second).unwrap();
+        let next = resolver.resolve(second).unwrap();
+        assert!(Rc::ptr_eq(&next, &resolver.resolve(second).unwrap()), "the second document is shared");
+        assert_eq!(resolver.memo_bytes.get(), size, "the first document was dropped for it");
+        assert!(!Rc::ptr_eq(&kept, &resolver.resolve(first).unwrap()), "the first document is looked up again");
+        assert_eq!(resolver.memo_bytes.get(), size, "and drops the second");
         TEST_MEMO_BUDGET.with(|b| b.set(None));
     }
 
@@ -2507,6 +2585,7 @@ mod tests {
     /// 1000 `watchers` in v2, about 50 KB, with documents of about 1 KB) is
     /// counted against the budget, and so passes one of 16 KiB; a version
     /// that keeps the list (v3) does not count it again, as it is kept once.
+    /// Since #481 such a log still resolves, and is the one document kept.
     #[test]
     fn a_webvh_log_padded_through_its_parameters_counts_against_the_budget() {
         let tmp = tempdir().unwrap();
@@ -2527,14 +2606,44 @@ mod tests {
         assert!(weigh(&v3) - weigh(&v2) < list, "a version that keeps them does not count them again");
 
         let resolver = Resolver::new(&home, true).unwrap();
-        resolver.store(&Cached { did: did.clone(), fetched: Timestamp::now(), body: v3, witness: None });
+        resolver.store(&Cached { did: did.clone(), fetched: Timestamp::now(), body: v3.clone(), witness: None });
         TEST_MEMO_BUDGET.with(|b| b.set(Some(16 * 1024)));
-        let err = resolver.resolve(&did).map(|_| ()).map_err(|e| format!("{e:#}"));
+        let outcome = resolver.resolve(&did).map(|_| ()).map_err(|e| format!("{e:#}"));
         TEST_MEMO_BUDGET.with(|b| b.set(None));
-        let err = err.unwrap_err();
-        assert!(err.contains(&format!("{did}: not resolved: its log is")), "{err}");
-        assert!(err.contains("passes the limit of 16384 bytes per run"), "{err}");
-        assert_eq!(resolver.memo_bytes.get(), 0, "the refused log is not counted");
+        outcome.unwrap();
+        assert_eq!(resolver.memo_bytes.get(), weigh(&v3), "the log is counted, and kept alone");
+    }
+
+    /// #481: past its budget a run drops the documents it kept longest,
+    /// with their indexes, instead of failing a lookup: every issuer still
+    /// verifies, what the run keeps stays within the budget, and a dropped
+    /// issuer is looked up again (here, offline, from the cache).
+    #[test]
+    fn past_its_budget_a_run_drops_the_oldest_documents_and_still_verifies_every_issuer() {
+        let tmp = tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let dids = ["did:web:a.example", "did:web:b.example", "did:web:c.example"];
+        let resolver = Resolver::new(&home, true).unwrap();
+        for did in dids {
+            let body = issuer_document(did, 0).to_string();
+            resolver.store(&Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness: None });
+        }
+        let size = weight(&Resolved::Document(Box::new(DidDocument::from_json(&issuer_document(dids[0], 0)).unwrap())));
+        TEST_MEMO_BUDGET.with(|b| b.set(Some(2 * size + size / 2)));
+        let verifies = |did: &str, n: usize| resolver.verify(&signed_by(did, n).0).valid;
+        assert!(verifies(dids[0], 0) && verifies(dids[0], 1), "a is verified and indexed");
+        let first = resolver.resolve(dids[0]).unwrap();
+        assert!(verifies(dids[1], 0) && verifies(dids[2], 0), "b and c verify past the budget");
+        let kept = resolver.memo_bytes.get();
+        let indexed = resolver.indexes.seen.borrow().len();
+        let held = Rc::strong_count(&first);
+        TEST_MEMO_BUDGET.with(|b| b.set(None));
+        assert_eq!(kept, 2 * size, "a was dropped for c");
+        assert!(!resolver.resolved.borrow().contains_key(dids[0]), "the memo dropped a");
+        assert_eq!(indexed, 2, "and so did the indexes: only b and c are held");
+        assert_eq!(held, 1, "nothing but this test holds a's document");
+        assert!(verifies(dids[0], 2), "a verifies again");
+        assert!(!Rc::ptr_eq(&first, &resolver.resolve(dids[0]).unwrap()), "looked up again");
     }
 
     /// #468, S-4: when `cache/did` itself cannot be read, a `did:webvh`

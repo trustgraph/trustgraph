@@ -1175,4 +1175,146 @@ mod tests {
         supersession(&store, &atoms).unwrap();
         assert_eq!(HELD_IDS.with(Cell::get), 2, "one hash per distinct replaces ID the store holds a copy for");
     }
+
+    /// A `did:web` issuer whose DID document is cached in a trust home.
+    struct WebIssuer {
+        did: String,
+        key: Keypair,
+        document: did::DidDocument,
+        /// The document's size as compact JSON, as the resolver's budget
+        /// counts it.
+        weight: usize,
+    }
+
+    impl WebIssuer {
+        /// The issuer on `host`, signing with the key of `seed`, its
+        /// document padded with `extra` keys of no one, and cached in `home`
+        /// as fetched just now.
+        fn cached(home: &Home, host: &str, seed: u8, extra: usize) -> Self {
+            let did = format!("did:web:{host}");
+            let key = Keypair::from_seed(&[seed; 32]);
+            let other = Keypair::from_seed(&[seed.wrapping_add(100); 32]).public().to_multibase();
+            let mut methods: Vec<Json> = (0..extra)
+                .map(|n| json!({ "id": format!("#pad-{n}"), "type": "Multikey", "publicKeyMultibase": other }))
+                .collect();
+            methods
+                .push(json!({ "id": "#key-1", "type": "Multikey", "publicKeyMultibase": key.public().to_multibase() }));
+            let document = json!({ "id": did, "verificationMethod": methods, "assertionMethod": ["#key-1"] });
+            Resolver::cache_web_document(home, &document);
+            let document = did::DidDocument::from_json(&document).unwrap();
+            let weight = serde_json::to_string(&document).unwrap().len();
+            Self { did, key, document, weight }
+        }
+
+        /// `atom` (whose source is this issuer), signed.
+        fn sign(&self, atom: &TrustAtom) -> Record {
+            let credential = did::sign_atom_as(atom, &self.key, &self.document, Timestamp::UNIX_EPOCH).unwrap();
+            Record { id: atom.id().unwrap(), atom: atom.clone(), credential: Some(credential) }
+        }
+
+        /// An atom of this issuer about `target`, valued `value`, at `seconds`.
+        fn atom(&self, target: &str, value: &str, seconds: i64) -> TrustAtom {
+            TrustAtom::new(self.did.as_str(), target)
+                .with_value(value.parse().unwrap())
+                .with_timestamp(Timestamp::from_second(seconds).unwrap())
+        }
+    }
+
+    /// A trust home in `dir` holding Mallory's padded document and Alice's,
+    /// with a run budget that keeps either one but not both.
+    fn padded_and_honest(dir: &Path) -> (Home, WebIssuer, WebIssuer) {
+        let home = Home::new(Some(dir.to_path_buf())).unwrap();
+        let mallory = WebIssuer::cached(&home, "mallory.example", 42, 200);
+        let alice = WebIssuer::cached(&home, "alice.example", 41, 0);
+        assert!(mallory.weight > 10 * alice.weight, "Mallory's document is padded");
+        crate::resolver::TEST_MEMO_BUDGET.with(|b| b.set(Some(mallory.weight + alice.weight / 2)));
+        (home, mallory, alice)
+    }
+
+    /// Runs `trust --home <home> --offline <args>` in this thread (so with
+    /// its test budget), and returns the outcome and what it wrote.
+    fn run_offline(home: &Home, args: &[&str]) -> (Outcome, String) {
+        let home = home.dir().to_str().unwrap();
+        let cli =
+            <Cli as clap::Parser>::try_parse_from(["trust", "--home", home, "--offline"].iter().chain(args)).unwrap();
+        let mut written = Vec::new();
+        let outcome = run(cli, &mut Output::new(&mut written, false)).unwrap();
+        (outcome, String::from_utf8(written).unwrap())
+    }
+
+    /// #481 (arc #8, S-1): in the default `trust lens`, a padded document
+    /// resolved first (for Mallory's own atom carrying a `replaces`, stored
+    /// ahead) no longer makes Alice's lookup fail the run's budget, so her
+    /// withdrawal of her rating of Mallory still counts.
+    #[test]
+    fn a_withdrawal_stays_withdrawn_when_a_padded_issuer_is_resolved_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, mallory, alice) = padded_and_honest(dir.path());
+        let mut planted = mallory.atom("https://example.com/anything", "1", 1);
+        planted.replaces = Some(ContentId::of_bytes(b"nothing"));
+        let rating = alice.sign(&alice.atom(&mallory.did, "1", 2));
+        let mut withdrawal = alice.atom("https://example.com/corrected", "1", 3);
+        withdrawal.replaces = rating.credential_id().unwrap();
+        let mut store = home.open_store().unwrap();
+        store.add_all(vec![mallory.sign(&planted), rating, alice.sign(&withdrawal)]).unwrap();
+        drop(store);
+
+        let (outcome, lens) = run_offline(&home, &["lens", &alice.did]);
+        crate::resolver::TEST_MEMO_BUDGET.with(|b| b.set(None));
+        assert_eq!(outcome, Outcome::Success);
+        assert!(lens.contains("https://example.com/corrected"), "{lens}");
+        assert!(!lens.contains(&format!("\"{}\"", mallory.did)), "the withdrawn rating does not count: {lens}");
+    }
+
+    /// #481: under `--signed-only`, an honest issuer stored after one with a
+    /// padded document still resolves, and its atoms are not skipped, in
+    /// `trust query` and in `trust lens`.
+    #[test]
+    fn an_honest_issuer_after_a_padded_one_still_resolves_under_signed_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, mallory, alice) = padded_and_honest(dir.path());
+        let mut store = home.open_store().unwrap();
+        let first = mallory.sign(&mallory.atom("https://example.com/anything", "1", 1));
+        store.add_all(vec![first, alice.sign(&alice.atom("https://example.com/honest", "1", 2))]).unwrap();
+        drop(store);
+
+        let (queried, query) = run_offline(&home, &["query", "--signed-only"]);
+        let (lensed, lens) = run_offline(&home, &["lens", "--signed-only", &alice.did]);
+        crate::resolver::TEST_MEMO_BUDGET.with(|b| b.set(None));
+        assert_eq!((queried, lensed), (Outcome::Success, Outcome::Success));
+        assert!(query.contains("https://example.com/honest"), "{query}");
+        assert!(lens.contains("https://example.com/honest"), "{lens}");
+    }
+
+    /// #481: `trust pull` checks every followed feed with one resolver: a
+    /// feed whose owner's document is padded, pulled first, no longer makes
+    /// a later `did:web` feed fail the run's budget.
+    #[test]
+    fn a_padded_feed_pulled_first_does_not_fail_later_feeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, mallory, alice) = padded_and_honest(&dir.path().join("home"));
+        let mut following = Following::default();
+        for (name, issuer) in [("mallory", &mallory), ("alice", &alice)] {
+            let credential = issuer.sign(&issuer.atom(&format!("https://example.com/{name}"), "1", 1)).credential;
+            let owner = did::Resolved::Document(Box::new(issuer.document.clone()));
+            let built = feed::build_as(&[credential.unwrap()], &issuer.key, &owner, now()).unwrap();
+            let feed_dir = dir.path().join(name);
+            std::fs::create_dir(&feed_dir).unwrap();
+            std::fs::write(feed_dir.join(feed::ATOMS_FILE), &built.atoms).unwrap();
+            std::fs::write(feed_dir.join(feed::INDEX_FILE), built.index.to_string()).unwrap();
+            let index = feed_dir.join(feed::INDEX_FILE);
+            let feed = Location::parse(index.to_str().unwrap()).unwrap().name();
+            following.feeds.push(Followed { feed, ..Followed::default() });
+        }
+        following.save(&home.following_path()).unwrap();
+
+        let (outcome, pulled) = run_offline(&home, &["pull"]);
+        crate::resolver::TEST_MEMO_BUDGET.with(|b| b.set(None));
+        assert_eq!(outcome, Outcome::Success, "{pulled}");
+        assert!(!pulled.contains("\"error\""), "{pulled}");
+        let store = home.open_store().unwrap();
+        let all = Query::default();
+        let targets: Vec<&str> = store.query(&all).map(|r| r.atom.target.as_str()).collect();
+        assert_eq!(targets, ["https://example.com/mallory", "https://example.com/alice"]);
+    }
 }
