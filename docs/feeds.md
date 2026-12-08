@@ -215,7 +215,11 @@ directory (`trust info` shows where):
   no `ETag`, an index with the same `atomsDigest` as last time is still
   recognised, and `atoms.ndjson` is not downloaded again. Digests are
   compared as IDs, so a `Qm…` digest remembered by an older `trust` matches
-  the same digest written `bafkrei…`.
+  the same digest written `bafkrei…`. Only a verified index updates what is
+  remembered: an index with last time's digest is not verified, so its
+  `ETag` is not kept, and the last verified one is sent again. An `ETag`
+  that is not an entity tag (`"…"` or `W/"…"`), such as `*`, is never
+  stored or sent.
 - **Owner pinning.** The owner's DID is recorded on the first pull. A later
   index signed by anyone else is rejected (unfollow and follow again to
   accept a new owner). A different owner is rejected before it is resolved.
@@ -230,6 +234,10 @@ directory (`trust info` shows where):
   work, with their owners resolved from the cache only.
 - **No rollbacks.** An index whose `validFrom` is older than the last one
   pulled is rejected, so an old copy of a feed can't be replayed.
+- **No future dates.** An index whose `validFrom` is more than 5 minutes
+  ahead of your clock is rejected by `trust follow` and `trust pull`, before
+  anything is stored. Otherwise one forward-dated index would become the
+  date every later index must beat, and lock out the owner's honest updates.
 
 State is only updated after a feed verifies completely. Atoms already pulled
 stay in the store after `trust unfollow` (the store is append-only).

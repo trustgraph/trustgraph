@@ -355,5 +355,42 @@ run "top-level keys after the jobs block" 0 "matches the 1 required checks"
 bad_last "doubled single quote in a name" "escapes in a quoted name are not supported" "  bad:\n    name: 'it''s'\n"
 bad_last "empty quoted name" "its \`name:\` is empty" "  bad:\n    name: ''\n"
 
+# #262 item 1: the list splits on spaces, so a required name with a space
+# fails with a note to rename the job.
+SP="it has a space and the list splits on spaces"
+printf 'jobs:\n  t:\n    name: t\n    strategy:\n      matrix:\n        os: [a]\n        node: [22]\n  coverage:\n    name: coverage\n' > "$WF"
+set_env "t"
+run "suffixed matrix name has a space" 1 "\`t (a, 22)\` is a check in $WF but not in AOS_CI_CHECKS_DEFAULT ($ENV); $SP"
+printf 'jobs:\n  lint:\n    name: Lint code\n  coverage:\n    name: coverage\n' > "$WF"
+set_env "Lint code"
+run "plain name with a space" 1 "\`Lint code\` is a check in $WF but not in AOS_CI_CHECKS_DEFAULT ($ENV); $SP"
+printf '%s' "$GOOD" > "$WF"; set_env "lint"
+out=$("$S" "$WF" "$ENV" 2>&1 || true)
+if printf '%s\n' "$out" | grep -qF "$SP"; then bad "no space note on a match: $out"; else ok "no space note on a match"; fi
+
+# #262 item 4: an unquoted matrix value GitHub's YAML 1.2 core schema reads
+# as a number (other than a plain integer), a boolean or null fails; quoted,
+# it is text as written.
+NS="as a number, boolean or null, not as written: quote it"
+for v in 3.10 022 1e3 2E-3 -1 +1 .5 1. 0x1F 0o17 .inf -.Inf .NaN true True FALSE '~' null NULL 1234567890123456; do
+  bad_last "unquoted matrix value $v" "GitHub (YAML 1.2) reads \`$v\` $NS" "  bad:\n    name: bad\n    strategy:\n      matrix:\n        v: [$v]\n"
+done
+# An unquoted value that starts with a YAML indicator (alias, anchor, tag)
+# is not its text either.
+for v in '*a' '&a x' '!!str 3.10'; do
+  bad_last "matrix value $v" "\`$v\` starts with a YAML indicator" "  bad:\n    name: bad\n    strategy:\n      matrix:\n        v: [$v]\n"
+done
+# shellcheck disable=SC2016 # ${{ }} is workflow text, not shell
+printf 'jobs:\n  t:\n    name: t-${{ matrix.v }}\n    strategy:\n      matrix:\n        v: [22, "3.10", '"'"'true'"'"', 18.x, 1.2.3, v3.10]\n  coverage:\n    name: coverage\n' > "$WF"
+set_env "t-22 t-3.10 t-true t-18.x t-1.2.3 t-v3.10"
+run "quoted, integer and text matrix values" 0 "matches the 6 required checks"
+
+# YAML 1.1-only forms (and `0X1F`, `0o8`, no form in either) are text under
+# YAML 1.2, which GitHub follows: they pass, and the name has them as written.
+# shellcheck disable=SC2016 # ${{ }} is workflow text, not shell
+printf 'jobs:\n  t:\n    name: t-${{ matrix.v }}\n    strategy:\n      matrix:\n        v: [yes, No, on, OFF, y, N, 1_000, 1:20, 0b101, 0X1F, 0o8, -0x1F]\n  coverage:\n    name: coverage\n' > "$WF"
+set_env "t-yes t-No t-on t-OFF t-y t-N t-1_000 t-1:20 t-0b101 t-0X1F t-0o8 t--0x1F"
+run "YAML 1.1-only matrix values are text" 0 "matches the 12 required checks"
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

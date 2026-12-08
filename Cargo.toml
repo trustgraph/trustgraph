@@ -22,6 +22,8 @@ dialoguer = { version = "0.12", default-features = false }
 directories = "6.0"
 ed25519-dalek = "3.0"
 getrandom = "0.4"
+# Unix error numbers for `trustgraph-cli`'s directory sync (#287).
+libc = "0.2"
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 rust_decimal = "1.43"
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -44,6 +46,9 @@ ureq = { version = "3.5", default-features = false, features = ["rustls-no-provi
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
 assert_cmd = "2.2"
+# Test-only: gzip bodies for the loopback HTTP size-limit tests (#269). ureq
+# already depends on it for its `gzip` feature.
+flate2 = "1.0.30"
 hex = "0.4"
 # Test-only JSON Schema (draft 2020-12) validation of schema/v1. No default
 # features: no HTTP or file $ref resolution, no TLS.

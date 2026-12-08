@@ -174,7 +174,7 @@ impl Resolver {
 
     fn resolve_web(&self, did: &str) -> Result<Resolved> {
         let parse = |body: &str| -> Result<DidDocument> {
-            let json = trustgraph_core::json::from_str(body).context("did.json is not JSON")?;
+            let json = trustgraph_core::json::from_str(crate::io::strip_bom(body)).context("did.json is not JSON")?;
             let doc = DidDocument::from_json(&json)?;
             if doc.id != did {
                 bail!("did.json is for `{}`, not `{did}`", doc.id);
@@ -209,22 +209,62 @@ impl Resolver {
         let url = web.document_url();
         self.fetched.borrow_mut().insert(did.to_owned());
         let body = self.fetch(&url)?.ok_or_else(|| anyhow!("{did}: {url} was not found"))?;
+        // A leading BOM is dropped, as from a `--log FILE` (see #246): each
+        // entry's hash covers its parsed JSON, not the file's bytes.
+        let body = crate::io::strip_bom(&body).to_owned();
         let witness = if webvh::uses_witnesses(&body) { self.fetch(&web.file_url("did-witness.json"))? } else { None };
+        let witness = witness.map(|w| crate::io::strip_bom(&w).to_owned());
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body, witness };
         let log = verify(&entry).with_context(|| format!("resolving {did} from {url}"))?;
-        self.store(&entry);
-        Ok(log)
+        Ok(self.store_webvh(&entry, log, &format!("{url} served")))
     }
 
     /// Verifies a `did:webvh` log given by the user (for example, from a
     /// file), and caches it so that later offline verification can use it.
     /// Later lookups of `did` in this run share the returned value.
+    ///
+    /// As with a fetched log, a log that does not extend the cached one is
+    /// not used: the cached log is kept, and returned ([`Self::store_webvh`]).
     pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<Rc<Resolved>> {
         let verified = webvh::verify_log(did, &log, witness.as_deref(), Some(Timestamp::now()))?;
-        self.store(&Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness });
+        let entry = Cached { did: did.to_owned(), fetched: Timestamp::now(), body: log, witness };
+        let verified = self.store_webvh(&entry, verified, "the given log is");
         let resolved = Rc::new(Resolved::Log(verified));
         self.resolved.borrow_mut().insert(did.to_owned(), Ok(Rc::clone(&resolved)));
         Ok(resolved)
+    }
+
+    /// Caches a verified `did:webvh` log, `log` (verified from `entry`), and
+    /// returns the log to use. When the cache already holds a log for the DID
+    /// that verifies, `log` replaces it only if it extends it: it holds every
+    /// cached version, with the same version ids (and so the same entry
+    /// hashes), in the same places. Otherwise the host (or the user) gave a
+    /// shorter or rewritten history, which could bring back a rotated-out
+    /// key: the cached log is kept and returned, and a warning names `source`.
+    fn store_webvh(&self, entry: &Cached, log: DidLog, source: &str) -> DidLog {
+        let did = &entry.did;
+        let prior = self
+            .read_cache(did)
+            .and_then(|c| webvh::verify_log(did, &c.body, c.witness.as_deref(), Some(Timestamp::now())).ok());
+        if let Some(prior) = prior.filter(|prior| !extends(&log, prior)) {
+            eprintln!(
+                "warning: {did}: {source} a log that does not extend the cached one (it is shorter, or its history \
+                 was rewritten: version {} instead of {}); keeping the cached log",
+                log.latest().version_id,
+                prior.latest().version_id,
+            );
+            return prior;
+        }
+        self.store(entry);
+        log
+    }
+
+    /// The cache entry for `did`, if there is one that parses. Not verified.
+    fn read_cache(&self, did: &str) -> Option<Cached> {
+        fs::read_to_string(self.cache_path(did))
+            .ok()
+            .and_then(|json| crate::io::parse_json_file::<Cached>(&json).ok())
+            .filter(|c| c.did == did)
     }
 
     /// A usable cache entry: a fresh one, or (offline) any valid one.
@@ -235,10 +275,7 @@ impl Resolver {
         fresh: impl Fn(&Cached) -> bool,
         valid: impl Fn(&Cached) -> Result<()>,
     ) -> Result<Option<Cached>> {
-        let entry = fs::read_to_string(self.cache_path(did))
-            .ok()
-            .and_then(|json| serde_json::from_str::<Cached>(&json).ok())
-            .filter(|c| c.did == did && valid(c).is_ok());
+        let entry = self.read_cache(did).filter(|c| valid(c).is_ok());
         let bypass = self.bypass_cache.borrow_mut().remove(did);
         match entry {
             Some(_) if bypass && !self.offline => Ok(None),
@@ -295,13 +332,7 @@ impl Resolver {
         if !(200..300).contains(&status) {
             bail!("fetching {url}: HTTP {status}");
         }
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY)
-            .read_to_string()
-            .map_err(crate::http::error)
-            .with_context(|| format!("reading {url}"))?;
+        let body = crate::http::read_body(&mut response, MAX_BODY).with_context(|| format!("reading {url}"))?;
         Ok(Some(body))
     }
 
@@ -381,12 +412,54 @@ impl Resolver {
     }
 }
 
+/// Whether `new` extends `old`: it holds every version of `old`, with the
+/// same version id (`<number>-<entryHash>`) at the same place. Each entry
+/// hash covers the one before it, so this pins the whole shared history.
+fn extends(new: &DidLog, old: &DidLog) -> bool {
+    new.versions.len() >= old.versions.len()
+        && old
+            .versions
+            .iter()
+            .zip(&new.versions)
+            .all(|(old, new)| old.version_number == new.version_number && old.version_id == new.version_id)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
     use super::*;
     use trustgraph_core::Keypair;
+
+    /// A fork of the cached log, the same length but with a different last
+    /// version, does not replace it, through `add_webvh_log` (the path a
+    /// refetch shares, [`Resolver::store_webvh`]) or in [`extends`] (#270).
+    #[test]
+    fn a_forked_webvh_log_of_the_same_length_never_replaces_the_cached_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[1; 32]), Keypair::from_seed(&[2; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let at = |day: i64| created.checked_add(SignedDuration::from_hours(24 * day)).unwrap();
+        let cached = webvh::rotate_identity(&did, &v1, &first, &second, None, at(1)).unwrap();
+        let fork = webvh::rotate_identity(&did, &v1, &first, &second, None, at(2)).unwrap();
+        let (cached_log, fork_log) = (
+            webvh::verify_log(&did, &cached, None, None).unwrap(),
+            webvh::verify_log(&did, &fork, None, None).unwrap(),
+        );
+        assert_eq!(cached_log.versions.len(), fork_log.versions.len());
+        assert_ne!(cached_log.latest().version_id, fork_log.latest().version_id);
+        assert!(!extends(&fork_log, &cached_log), "same length, different versionId");
+        assert!(extends(&cached_log, &cached_log));
+
+        let resolver = Resolver::new(&home, true).unwrap();
+        resolver.add_webvh_log(&did, cached.clone(), None).unwrap();
+        let kept = resolver.add_webvh_log(&did, fork, None).unwrap();
+        let Resolved::Log(kept) = &*kept else { panic!("a did:webvh resolves to a log") };
+        assert_eq!(kept.latest().version_id, cached_log.latest().version_id, "the cached log is used");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, cached, "and stays in the cache");
+    }
 
     /// A repeat lookup of a `did:webvh` shares the memo's value: no copy of
     /// the verified log per hit (#187).

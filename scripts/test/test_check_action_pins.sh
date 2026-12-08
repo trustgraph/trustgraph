@@ -92,6 +92,37 @@ line "comment with no space" 2 "a shape this does not read" "      - uses: actio
 line "carriage return inside" 2 "a shape this does not read" "      - uses: actions/setup-node@$SHA\r # v7"
 line "a key in a trailing comment" 2 "a shape this does not read" "      - run: echo # uses: x@v1"
 
+# #261: a key that may be `uses` without spelling it on its line fails closed.
+H="spelled another way"
+line "explicit key" 2 "$H" "      - ? uses\n        : actions/setup-node@v7"
+line "explicit key in a flow mapping" 2 "$H" "      - {? uses : actions/setup-node@v7}"
+line "alias key" 2 "$H" "      - *k : actions/setup-node@v7"
+line "alias key, no space" 2 "$H" "        *k: actions/setup-node@v7"
+line "alias key in a flow mapping" 2 "$H" "      - {name: x, *k : actions/setup-node@v7}"
+line "alias key in a flow sequence" 2 "$H" "      - [*k : actions/setup-node@v7]"
+line "escaped key" 2 "$H" "        \"\\\\x75ses\": actions/setup-node@v7"
+line "escaped key in a flow mapping" 2 "$H" "      - {\"u\\\\u0073es\": actions/setup-node@v7}"
+line "anchored escaped key" 2 "$H" "      - &a \"\\\\x75ses\": actions/setup-node@v7"
+line "tagged escaped key" 2 "$H" "      - !!str \"\\\\x75ses\": actions/setup-node@v7"
+# Shell and YAML lines with a quoted or line-leading `:` pass (a key split
+# from its `:` across lines is a YAML syntax error GitHub rejects, so it is
+# not read; #266).
+line "workflow command in a run line" 0 "all 1 uses: lines" "      - run: echo \"::error::bad tag\""
+RUN="      - run: |\n          "
+line "cut with a quoted colon" 0 "all 1 uses: lines" "$RUN"'cut -d":" -f1 f'
+line "IFS of a quoted colon" 0 "all 1 uses: lines" "$RUN"'IFS=":" read -r a b'
+line "awk with a quoted colon" 0 "all 1 uses: lines" "$RUN"'awk -F":" NF f'
+line "emoji shortcode" 0 "all 1 uses: lines" "$RUN"'echo ":rocket: done"'
+# shellcheck disable=SC2016 # the `$` is the fixture's text, not ours
+{ line "colon builtin with a default" 0 "all 1 uses: lines" "$RUN"': "${VAR:?unset}"'
+  line "colon builtin truncating a file" 0 "all 1 uses: lines" "$RUN"': > "$GITHUB_STEP_SUMMARY"'; }
+line "env value of a quoted colon" 0 "all 1 uses: lines" "      - env:\n          SEP: \":\"\n        run: echo"
+# An alias as a whole value, a glob and a quoted escape that is not a key
+# still read.
+line "alias step" 0 "all 1 uses: lines" "      - *step"
+line "glob in a run line" 0 "all 1 uses: lines" "      - run: ls *.txt"
+line "escape in a quoted value" 0 "all 1 uses: lines" "      - run: \"echo a\\\\tb: c\""
+
 # A parse error wins over an unpinned line elsewhere: exit 2.
 printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n      - {uses: c/d@v2}\n' > "$WF"
 run "parse error and unpinned line" 2 "a shape this does not read"

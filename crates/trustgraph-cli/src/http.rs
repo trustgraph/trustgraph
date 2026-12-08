@@ -12,8 +12,12 @@
 //!   much of the total remains;
 //! - **total**: the `timeout` the caller passes to [`agent`], from the DNS
 //!   lookup to the last byte of the body.
+//!
+//! Every body is read with [`read_body`], which caps the bytes after any
+//! `Content-Encoding` is decoded (#269).
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -103,6 +107,32 @@ fn parse_seconds(var: &str, value: Option<&OsStr>, default: Duration) -> Result<
     }
 }
 
+/// Reads the whole body of `response` as UTF-8, failing with
+/// [`ureq::Error::BodyExceedsLimit`] once it passes `limit` bytes.
+///
+/// The cap counts the body as `trust` sees it, after ureq has decoded any
+/// `Content-Encoding: gzip`. ureq's own `.limit(n)` sits below the decoder
+/// and counts the compressed bytes, so a small gzip body could decode to
+/// about 1000 times the limit (#269). Never read a body any other way.
+///
+/// # Errors
+///
+/// If the body passes `limit`, is not UTF-8, or the read fails (see
+/// [`error`]).
+pub fn read_body(response: &mut ureq::http::Response<ureq::Body>, limit: u64) -> Result<String> {
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| error(ureq::Error::from(err)))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
+        return Err(error(ureq::Error::BodyExceedsLimit(limit)));
+    }
+    String::from_utf8(bytes).map_err(|err| anyhow!("the response body is not UTF-8: {err}"))
+}
+
 /// Turns a `ureq` error into one for people: a stall reads `timed out (the
 /// server stalled for <n> s)`, a spent total `timed out (the whole fetch
 /// took too long)`, and any other spent `ureq` budget `timed out (<the
@@ -149,5 +179,31 @@ mod tests {
             let err = parse(Some(value)).expect_err(value).to_string();
             assert!(err.contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"), "{value}: {err}");
         }
+    }
+
+    /// A body source that fails if read: `read_body` must stop before it.
+    struct PastTheCap;
+
+    impl Read for PastTheCap {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("read past the cap"))
+        }
+    }
+
+    fn response(body: impl Read + Send + Sync + 'static) -> ureq::http::Response<ureq::Body> {
+        ureq::http::Response::new(ureq::Body::builder().reader(body))
+    }
+
+    /// The cap takes a body of exactly `limit` bytes, refuses `limit + 1`,
+    /// and reads no further than that (#269).
+    #[test]
+    fn read_body_caps_at_the_limit_and_reads_no_further() {
+        let at = read_body(&mut response(std::io::repeat(b' ').take(4)), 4);
+        assert_eq!(at.ok().as_deref(), Some("    "));
+        let past = read_body(&mut response(std::io::repeat(b' ').take(5).chain(PastTheCap)), 4);
+        assert_eq!(
+            past.err().map(|e| e.to_string()).as_deref(),
+            Some("the response body is larger than request limit: 4")
+        );
     }
 }
