@@ -28,8 +28,8 @@
 //!
 //! The core does **no I/O**: no files, network, clock or randomness. Callers
 //! pass in seeds, timestamps and data, and get data back. The one opt-in
-//! exception is the `random` feature, which adds [`Keypair::generate`]. That keeps it
-//! portable (native, WebAssembly, embedded in other runtimes) and
+//! exception is the `random` feature, which adds `Keypair::generate`. That
+//! keeps it portable (native, WebAssembly, embedded in other runtimes) and
 //! deterministic (it can run inside reactive database queries).
 //!
 //! ```
