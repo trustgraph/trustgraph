@@ -243,3 +243,82 @@ fn versions_share_their_witness_set() {
         sets.len()
     );
 }
+
+/// A log whose entries set these `parameters`, in order: the first adds
+/// `method`, `scid` and `updateKeys`. Every entry is signed by the
+/// controller.
+fn log_with_parameters(parameters: &[Json]) -> Log {
+    let controller = key(0);
+    let template = format!("did:webvh:{SCID_PLACEHOLDER}:example.com");
+    let mut first = json!({
+        "method": METHOD_V1_0,
+        "scid": SCID_PLACEHOLDER,
+        "updateKeys": [controller.public().to_multibase()],
+    });
+    first.as_object_mut().unwrap().extend(parameters[0].as_object().unwrap().clone());
+    let preliminary = json!({
+        "versionId": SCID_PLACEHOLDER,
+        "versionTime": time(0).to_string(),
+        "parameters": first,
+        "state": webvh::identity_document(&template, &controller.public(), 1),
+    });
+    let scid = json_hash(&preliminary);
+    let mut entry: Map<String, Json> =
+        serde_json::from_str(&serde_json::to_string(&preliminary).unwrap().replace(SCID_PLACEHOLDER, &scid)).unwrap();
+    let did = entry["state"]["id"].as_str().unwrap().to_owned();
+    let state = entry["state"].clone();
+    let version_id = format!("1-{}", json_hash(&Json::Object(entry.clone())));
+    entry.insert("versionId".into(), json!(version_id));
+    let mut log = Log { did, lines: vec![signed_line(entry, &controller, time(0))], version_ids: vec![version_id] };
+    for (number, parameters) in parameters.iter().enumerate().skip(1) {
+        let number = number + 1;
+        let at = time(number as u64);
+        let mut entry = Map::new();
+        entry.insert("versionId".into(), json!(log.version_ids.last().unwrap()));
+        entry.insert("versionTime".into(), json!(at.to_string()));
+        entry.insert("parameters".into(), parameters.clone());
+        entry.insert("state".into(), state.clone());
+        let version_id = format!("{number}-{}", json_hash(&Json::Object(entry.clone())));
+        entry.insert("versionId".into(), json!(version_id));
+        log.lines.push(signed_line(entry, &controller, at));
+        log.version_ids.push(version_id);
+    }
+    log
+}
+
+/// Two witness sets: the first witnesses versions 1 and 2 (a new set takes
+/// effect after the entry that sets it), the second versions 3 and 4. The
+/// second set's witness approved only version 1, before its set took
+/// effect, so version 3 is the first short of approvals, and the error
+/// names it, not an earlier version of the first set (#301).
+#[test]
+fn the_witness_error_names_the_first_version_of_its_set() {
+    let (first_witness, second_witness) = (key(1), key(2));
+    let log = log_with_parameters(&[
+        json!({ "witness": witness_parameter(std::slice::from_ref(&first_witness), 1) }),
+        json!({ "witness": witness_parameter(std::slice::from_ref(&second_witness), 1) }),
+        json!({}),
+        json!({}),
+    ]);
+    let ids: Vec<&str> = log.version_ids.iter().map(String::as_str).collect();
+    let verified = webvh::verify_log(
+        &log.did,
+        &log.text(),
+        Some(&witness_file(&[
+            (ids[3], vec![approval(ids[3], &second_witness)]),
+            (ids[1], vec![approval(ids[1], &first_witness)]),
+        ])),
+        None,
+    )
+    .unwrap();
+    assert!(!verified.versions[1].witnessed_by.as_ref().unwrap().witnesses.contains(&second_witness.did().to_string()));
+    assert!(verified.versions[2].witnessed_by.as_ref().unwrap().witnesses.contains(&second_witness.did().to_string()));
+
+    let file = witness_file(&[
+        (ids[1], vec![approval(ids[1], &first_witness)]),
+        (ids[0], vec![approval(ids[0], &second_witness)]),
+    ]);
+    let err = webvh::verify_log(&log.did, &log.text(), Some(&file), None).unwrap_err();
+    let expected = format!("version {} has 0 of the 1 witness approvals it needs", ids[2]);
+    assert!(err.to_string().contains(&expected), "{err}");
+}

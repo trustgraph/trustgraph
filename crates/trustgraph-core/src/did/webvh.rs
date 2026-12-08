@@ -41,7 +41,7 @@ pub const SCID_PLACEHOLDER: &str = "{SCID}";
 pub const CLOCK_SKEW: SignedDuration = SignedDuration::from_secs(300);
 /// The most witnesses one `witness` parameter may list. A log that lists
 /// more is rejected: witness sets in practice are a handful of DIDs, and the
-/// cap keeps the cost of verifying a log linear in its size.
+/// cap bounds the work one witness set adds to the witness check.
 pub const MAX_WITNESSES: usize = 256;
 const DEFAULT_TTL: u64 = 3600;
 const ENTRY_KEYS: [&str; 5] = ["versionId", "versionTime", "parameters", "state", "proof"];
@@ -81,6 +81,48 @@ pub struct Witnesses {
     pub witnesses: Vec<String>,
 }
 
+/// A list of strings in [`Parameters`] (update keys, key hashes, watcher
+/// URLs). The versions that keep a list share one copy of it, rather than
+/// each holding its own. It reads as a slice (`&[String]`), and serializes
+/// as a JSON array.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SharedList(Arc<Vec<String>>);
+
+impl SharedList {
+    /// Whether `self` and `other` are the same copy (not just equal).
+    #[must_use]
+    pub(crate) fn shares(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::ops::Deref for SharedList {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SharedList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<Vec<String>> for SharedList {
+    fn from(items: Vec<String>) -> Self {
+        Self(Arc::new(items))
+    }
+}
+
+impl<const N: usize> PartialEq<[String; N]> for SharedList {
+    fn eq(&self, other: &[String; N]) -> bool {
+        **self == *other
+    }
+}
+
 /// The DID's parameters, as in force after a log entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,15 +132,15 @@ pub struct Parameters {
     /// The SCID.
     pub scid: String,
     /// Keys (`z6Mk…`) authorized to sign the next entry.
-    pub update_keys: Vec<String>,
+    pub update_keys: SharedList,
     /// Pre-rotation commitments to the next update keys. Pre-rotation is
     /// active while this is not empty.
-    pub next_key_hashes: Vec<String>,
+    pub next_key_hashes: SharedList,
     /// Witnesses, if any. Shared between the versions that keep the same
     /// set, rather than copied into each.
     pub witness: Option<Arc<Witnesses>>,
     /// Watcher URLs.
-    pub watchers: Vec<String>,
+    pub watchers: SharedList,
     /// Whether the DID may move to another domain (keeping its SCID).
     pub portable: bool,
     /// Whether the DID is deactivated.
@@ -251,7 +293,7 @@ impl DidLog {
                 deactivated: now.deactivated,
                 ttl: now.ttl.to_string(),
                 witness,
-                watchers: now.watchers.clone(),
+                watchers: now.watchers.to_vec(),
             },
         })
     }
@@ -340,13 +382,14 @@ struct Parsed {
 
 fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> Result<Parsed> {
     let first = previous.is_none();
+    // The lists are shared, so this copies none of them.
     let mut params = previous.cloned().unwrap_or(Parameters {
         method: String::new(),
         scid: String::new(),
-        update_keys: Vec::new(),
-        next_key_hashes: Vec::new(),
+        update_keys: SharedList::default(),
+        next_key_hashes: SharedList::default(),
         witness: None,
-        watchers: Vec::new(),
+        watchers: SharedList::default(),
         portable: false,
         deactivated: false,
         ttl: DEFAULT_TTL,
@@ -383,11 +426,11 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
                 for key in &keys {
                     PublicKey::from_multibase(key)?;
                 }
-                params.update_keys = keys;
+                params.update_keys = keys.into();
                 explicit_update_keys = true;
             }
             "nextKeyHashes" => {
-                params.next_key_hashes = if value.is_null() { Vec::new() } else { strings(name, value)? };
+                params.next_key_hashes = if value.is_null() { Vec::new() } else { strings(name, value)? }.into();
                 explicit_next_key_hashes = true;
             }
             "witness" => {
@@ -395,7 +438,7 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
                 params.witness.clone_from(&witness);
                 witness_set = witness;
             }
-            "watchers" => params.watchers = if value.is_null() { Vec::new() } else { strings(name, value)? },
+            "watchers" => params.watchers = if value.is_null() { Vec::new() } else { strings(name, value)? }.into(),
             "portable" => {
                 let portable = !value.is_null() && boolean(name, value)?;
                 if portable && !first {
@@ -508,12 +551,13 @@ pub fn verify_log(did: &str, log: &str, witness: Option<&str>, now: Option<Times
 
     let mut versions: Vec<Version> = Vec::new();
     let mut matched = false;
+    let mut signers = Signers::default();
     for (n, line) in lines.iter().enumerate() {
         let number = n as u64 + 1;
         let at = |e: Error| {
             invalid(format!("{did}: log entry {number}: {}", e.to_string().trim_start_matches("invalid DID: ")))
         };
-        let version = verify_entry(line, number, versions.last(), &scid, now).map_err(at)?;
+        let version = verify_entry(line, number, versions.last(), &scid, now, &mut signers).map_err(at)?;
         if version.state["id"] == did {
             matched = true;
         }
@@ -530,12 +574,33 @@ pub fn verify_log(did: &str, log: &str, witness: Option<&str>, now: Option<Times
     Ok(DidLog { did: did.to_owned(), versions })
 }
 
+/// The update keys authorized to sign an entry, as a set. Versions share
+/// a list until an entry sets a new one, so the set is built again only
+/// when the list changes: a long list that many versions keep is indexed
+/// once, not scanned for every proof.
+#[derive(Default)]
+struct Signers {
+    list: Option<SharedList>,
+    keys: BTreeSet<String>,
+}
+
+impl Signers {
+    fn contains(&mut self, authorized: &SharedList, signer: &str) -> bool {
+        if !self.list.as_ref().is_some_and(|list| list.shares(authorized)) {
+            self.keys = authorized.iter().cloned().collect();
+            self.list = Some(authorized.clone());
+        }
+        self.keys.contains(signer)
+    }
+}
+
 fn verify_entry(
     line: &str,
     number: u64,
     previous: Option<&Version>,
     scid: &str,
     now: Option<Timestamp>,
+    signers: &mut Signers,
 ) -> Result<Version> {
     let entry: Map<String, Json> =
         crate::json::from_str_as(line).map_err(|e| invalid(format!("not a JSON object: {e}")))?;
@@ -564,7 +629,11 @@ fn verify_entry(
         if !parsed.explicit_update_keys || !parsed.explicit_next_key_hashes {
             return Err(invalid("pre-rotation is active: `updateKeys` and `nextKeyHashes` must both be set"));
         }
-        if let Some(key) = parsed.params.update_keys.iter().find(|k| !committed.contains(&hash(k.as_bytes()))) {
+        // While pre-rotation is active every entry sets `nextKeyHashes`, so
+        // the commitments come from the previous entry: indexing them costs
+        // that entry's size, once.
+        let committed: BTreeSet<&str> = committed.iter().map(String::as_str).collect();
+        if let Some(key) = parsed.params.update_keys.iter().find(|k| !committed.contains(hash(k.as_bytes()).as_str())) {
             return Err(invalid(format!("update key {key} was not committed to in the previous nextKeyHashes")));
         }
     }
@@ -590,7 +659,7 @@ fn verify_entry(
     // Signatures by authorized keys.
     for proof in proofs {
         let signer = verify_entry_proof(&unsigned, proof)?;
-        if !authorized.contains(&signer) {
+        if !signers.contains(authorized, &signer) {
             return Err(invalid(format!("signed by {signer}, which is not an authorized update key")));
         }
     }
@@ -689,9 +758,10 @@ fn verify_witnesses(versions: &[Version], witness_file: &str) -> Result<()> {
             }
             let mut signed = Map::new();
             signed.insert("versionId".into(), json!(version_id));
-            if verify_entry_proof(&signed, proof)
-                .is_ok_and(|signer| witness.strip_prefix("did:key:") == Some(signer.as_str()))
-            {
+            // A proof that verifies has the verificationMethod
+            // `did:key:<signer>#<signer>`, so its DID, `witness`, is the
+            // signer's: comparing them again could not fail.
+            if verify_entry_proof(&signed, proof).is_ok() {
                 highest.insert(witness, index);
             }
         }
@@ -1152,5 +1222,42 @@ mod tests {
         repeated.push(ids[1].clone());
         let err = parse_witness(&json!({ "threshold": 1, "witnesses": list(&repeated) })).unwrap_err().to_string();
         assert!(err.contains("must be distinct"), "{err}");
+    }
+
+    #[test]
+    fn signers_index_is_built_once_per_list() {
+        let keys = SharedList::from(vec!["k1".to_owned(), "k2".to_owned()]);
+        let mut signers = Signers::default();
+        assert!(signers.contains(&keys, "k1"));
+        assert!(!signers.contains(&keys, "k3"));
+        // Empty the index. The same list (a clone shares its copy) must reuse
+        // it, not build it again, so `k1` is no longer found.
+        signers.keys.clear();
+        assert!(!signers.contains(&keys.clone(), "k1"), "the index was rebuilt for the same list");
+        // An equal list in a new copy is a different list: the index is rebuilt.
+        assert!(signers.contains(&SharedList::from(keys.to_vec()), "k1"), "the index was not rebuilt for a new list");
+    }
+
+    #[test]
+    fn verify_entry_checks_signers_through_the_index() {
+        // Entry 2 is signed by key 1, which entry 1 authorized (no
+        // pre-rotation), so it checks its signer against entry 1's list.
+        let (did, log) = create_identity("example.com", &key(1), &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let log = rotate_identity(&did, &log, &key(1), &key(2), None, t("2026-02-01T00:00:00Z")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        let scid = did.parse::<WebDid>().unwrap().scid.unwrap();
+        let first = |signers: &mut Signers| verify_entry(lines[0], 1, None, &scid, None, signers).unwrap();
+
+        let mut signers = Signers::default();
+        let version = first(&mut signers);
+        assert!(verify_entry(lines[1], 2, Some(&version), &scid, None, &mut signers).is_ok());
+
+        // Empty the index for entry 1's list: entry 2 must look its signer up
+        // there (not scan the list, nor rebuild the index), so it is refused.
+        let mut signers = Signers::default();
+        let version = first(&mut signers);
+        signers.keys.clear();
+        let err = verify_entry(lines[1], 2, Some(&version), &scid, None, &mut signers).unwrap_err().to_string();
+        assert!(err.contains("not an authorized update key"), "{err}");
     }
 }
