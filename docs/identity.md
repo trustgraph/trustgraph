@@ -225,8 +225,9 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   never longer than a day. The cache is re-verified every time it is read.
   An entry dated in the future (cached while the clock ran ahead) is stale.
   A cached `did:webvh` log dated ahead of the local clock (the clock was
-  set back) is fetched again (offline, it is not used), but the new log
-  must still extend it, or the cached log is kept and used (see below).
+  set back) is fetched again (offline, it is not used, and the error says
+  the log is dated ahead of the clock), but the new log must still extend
+  it, or the cached log is kept and used (see below).
   On Unix, an entry another user owns or a symbolic link, one others can write
   or with another hard link, or any entry in a `cache/did/` that another user
   owns or others can write, is skipped with a warning and the DID is fetched
@@ -236,7 +237,12 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   in an older copy of `cache/did/`, and so an older `did:webvh` log. Such a
   cache gets one warning per DID per run, and nothing is written to it. A
   skipped entry also gets one warning per DID per run, however often it is
-  read. A `did:webvh` entry written by a development build
+  read. But a `did:webvh` entry that is a regular file and is refused (its
+  owner, its mode, another hard link) is not skipped: it may hold the log a
+  new one must extend (see below), so the lookup fails with an error naming
+  the file: nothing is fetched, and the entry is not replaced. Check the file (with a second
+  hard link, copy it back as one file), or drop it with `trust did forget
+  DID`. A `did:webvh` entry written by a development build
   from before the cache recorded the log its domain served is ignored, and
   the DID fetched again.
 - If a signature does not verify against a cached copy (the signer may have
@@ -417,7 +423,8 @@ of an error: the file was written. `contacts.json`, `following.json` and
 temporary file and the rename can leave a `.FILE.*.tmp` beside the file:
 no `trust` command reads it, and it is safe to delete. Only a key file's
 temporary file (in `keys/`, or of a `dids/*.key.json`) is `0600` and holds
-a secret; the others hold none and get a plain new file's mode. If a key
+a secret; the others hold none and, on Unix, are `0644` less the umask, so
+never group- or world-writable. If a key
 file or `dids/NAME.json` is a symbolic link, a save replaces the link with a
 regular file and leaves the file it pointed to unchanged. A linked
 `contacts.json` or `following.json` is read before it is saved, and on Unix
