@@ -408,5 +408,15 @@ mod tests {
         assert!(matches!(*first, Resolved::Log(_)));
         assert!(Rc::ptr_eq(&added, &first), "the lookup shares what add_webvh_log memoized");
         assert!(Rc::ptr_eq(&first, &second), "a repeat lookup shares the first one's value");
+
+        // A lookup that reads the log itself (here from the cache, offline)
+        // stores the very value it returns: the second lookup, a memo hit,
+        // shares it rather than a copy (#264).
+        let fresh = Resolver::new(&home, true).unwrap();
+        let looked_up = fresh.resolve(&did).unwrap();
+        let hit = fresh.resolve(&did).unwrap();
+        assert!(matches!(*looked_up, Resolved::Log(_)));
+        assert!(!Rc::ptr_eq(&looked_up, &first), "a new resolver has its own memo");
+        assert!(Rc::ptr_eq(&looked_up, &hit), "the memo keeps the first lookup's value, not a copy");
     }
 }

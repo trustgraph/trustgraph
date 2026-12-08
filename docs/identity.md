@@ -152,7 +152,7 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   home signs for it), the error says so: it is most likely not published
   yet. `trust lens --signed-only` and `trust query --signed-only` skip
   your own ratings until it is.
-- `--offline` (or `TRUST_OFFLINE=1`) never touches the network and uses the
+- `--offline` (or `TRUST_OFFLINE=true`) never touches the network and uses the
   cache, however old. `trust follow` and `trust pull` then only read local
   feeds.
 - To verify offline without ever fetching, load a log you were given:
