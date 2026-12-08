@@ -336,6 +336,15 @@ mod tests {
         fs::write(&path, json.replacen('{', "{\"did\": \"did:web:evil.example\",", 1)).unwrap();
         let err = format!("{:#}", home.load_identity("a").unwrap_err());
         assert!(err.contains("duplicate key `did`"), "{err}");
+
+        // Inside the untyped `didDocument`, where plain serde_json kept the last value.
+        let document = Some(serde_json::json!({"id": "did:web:example.com"}));
+        home.save_identity("a", &Identity { did_document: document, ..identity }).unwrap();
+        let twice =
+            fs::read_to_string(&path).unwrap().replacen("\"id\":", "\"id\": \"did:web:evil.example\", \"id\":", 1);
+        fs::write(&path, twice).unwrap();
+        let err = format!("{:#}", home.load_identity("a").unwrap_err());
+        assert!(err.contains("duplicate key `id`"), "{err}");
     }
 
     /// The names in `dir`, sorted.
