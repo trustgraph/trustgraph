@@ -146,7 +146,7 @@ impl Home {
 
     /// A key kept for an identity (a pre-rotation key, or a retired one):
     /// `dids/<stem>.key.json`.
-    fn identity_key_path(&self, stem: &str) -> PathBuf {
+    pub(crate) fn identity_key_path(&self, stem: &str) -> PathBuf {
         self.dids_dir().join(format!("{stem}.key.json"))
     }
 

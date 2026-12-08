@@ -156,6 +156,42 @@ pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
     create_keeping_as(path, bytes, caller_uid())
 }
 
+/// The bytes of the file a user-named `path` names, found as
+/// [`write_atomic_keeping`] finds the file it writes: each symbolic link
+/// on the way checked ([`link_target`], #333, #350) and followed, so what
+/// is read is what a write there replaced. `Ok(None)` when no file is
+/// there, or it is not a regular file (a FIFO, a device, a directory), or
+/// it holds more than `cap` bytes (#363): only a regular file is opened,
+/// without following a link and without blocking, and at most `cap` bytes
+/// are read, so the read can neither hang nor grow without bound.
+///
+/// # Errors
+///
+/// A link the checks refuse, or a read that fails.
+pub fn read_keeping(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    let target = link_target(path)?;
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() || meta.len() > cap {
+        return Ok(None);
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // Swapped since for a link or a FIFO: refused, and never waited on.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(&target)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+}
+
 /// [`fs::create_dir_all`] for a directory the user named, such as
 /// `trust publish -o DIR` or the directory of `did publish -o`'s file:
 /// each symbolic link on the way to `dir` is first checked as
@@ -615,6 +651,36 @@ mod tests {
         symlink("loop-b", dir.path().join("loop-a")).unwrap();
         symlink("loop-a", dir.path().join("loop-b")).unwrap();
         assert!(write_atomic_keeping(&dir.path().join("loop-a"), b"x").is_err());
+    }
+
+    // #363: `read_keeping` reads a regular file, through a link as the
+    // write goes, and never opens a FIFO or a device (a FIFO with no
+    // writer would block the read forever, `/dev/zero` never ends), nor
+    // reads past its cap.
+    #[cfg(unix)]
+    #[test]
+    fn read_keeping_reads_only_a_regular_file_up_to_its_cap() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("did.jsonl");
+        fs::write(&file, "log").unwrap();
+        assert_eq!(read_keeping(&file, 3).unwrap(), Some(b"log".to_vec()));
+        assert_eq!(read_keeping(&file, 2).unwrap(), None, "past the cap");
+        let link = dir.path().join("link");
+        symlink("did.jsonl", &link).unwrap();
+        assert_eq!(read_keeping(&link, 3).unwrap(), Some(b"log".to_vec()), "a link is read through");
+        assert_eq!(read_keeping(&dir.path().join("missing"), 3).unwrap(), None);
+        assert_eq!(read_keeping(dir.path(), 3).unwrap(), None, "a directory");
+
+        let fifo = dir.path().join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success(), "mkfifo");
+        assert_eq!(read_keeping(&fifo, 3).unwrap(), None, "a FIFO is not opened");
+        symlink("fifo", dir.path().join("to-fifo")).unwrap();
+        assert_eq!(read_keeping(&dir.path().join("to-fifo"), 3).unwrap(), None, "nor through a link");
+        if Path::new("/dev/zero").exists() {
+            assert_eq!(read_keeping(Path::new("/dev/zero"), 3).unwrap(), None, "a device");
+        }
     }
 
     // A link another user owns in a sticky world-writable directory is

@@ -163,13 +163,8 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
                 Ok(to_stdout) => to_stdout,
                 // A failed `-o` write that left the file without this log
                 // published nothing that commits to the marker this create
-                // just saved, so it goes (#363). The write can fail after
-                // the file is replaced (its directory's sync), and stdout
-                // may hold part of the log: then the marker stays.
-                Err(e) if next.is_some() && output.as_os_str() != "-" => {
-                    if fs::read_to_string(&output).ok().as_deref() == Some(log.as_str()) {
-                        return Err(e);
-                    }
+                // just saved, so it goes (#363).
+                Err(e) if next.is_some() && unwritten(&output, &log) => {
                     return Err(match home.remove_identity_key(&created_stem) {
                         Ok(()) => e,
                         Err(r) => anyhow::anyhow!(
@@ -331,7 +326,7 @@ fn refuse_to_replace(home: &Home, name: &str, force: bool) -> Result<Option<Iden
 /// not commit to it. An identity `--force` replaces has its keys moved
 /// aside instead ([`ReplacedIdentity`]).
 fn refuse_a_stray_next_key(home: &Home, name: &str, replacing: bool, force: bool) -> Result<()> {
-    let stray = home.dids_dir().join(format!("{name}.next.key.json"));
+    let stray = home.identity_key_path(&format!("{name}.next"));
     if !replacing && !force && fs::symlink_metadata(&stray).is_ok() {
         bail!(
             "dids/{name}.next.key.json holds a next key, but key `{name}` has no identity; move it aside to keep it \
@@ -339,6 +334,22 @@ fn refuse_a_stray_next_key(home: &Home, name: &str, replacing: bool, force: bool
         );
     }
     Ok(())
+}
+
+/// Whether a `-o` write of `log` to `output` that failed left nothing
+/// that commits to its next key (#363): `output` is a file (not `-`, where
+/// stdout may hold part of the log) that does not hold `log`. The write
+/// can fail after the file is replaced (its directory's sync): then it
+/// holds the log. Read as the write goes ([`crate::io::read_keeping`]):
+/// links checked and followed, only a regular file, at most the log's
+/// length; what cannot be read so (a FIFO, a device, a refused link) was
+/// not written.
+fn unwritten(output: &Path, log: &str) -> bool {
+    if output.as_os_str() == "-" {
+        return false;
+    }
+    let cap = u64::try_from(log.len()).unwrap_or(u64::MAX);
+    crate::io::read_keeping(output, cap).ok().flatten().is_none_or(|held| held != log.as_bytes())
 }
 
 /// The error for a `create --prerotate` of key `name` that finds `left`,
@@ -475,6 +486,36 @@ fn publish<W: Write>(path: &Path, contents: &str, out: &mut Output<W>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #363: after a failed `-o` write, `create` keeps its next-key marker
+    /// when the file holds the log (the write failed after replacing it) or
+    /// the log went to stdout (`-o -`), and drops it otherwise: a missing
+    /// file, another file's bytes, a directory, a FIFO (never opened, so
+    /// never waited on).
+    #[test]
+    fn a_failed_write_keeps_the_marker_only_where_the_log_may_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = "{\"versionId\":\"1-x\"}\n";
+        let file = dir.path().join("did.jsonl");
+        assert!(!unwritten(Path::new("-"), log), "stdout may hold the log");
+        assert!(unwritten(&file, log), "no file");
+        fs::write(&file, log).unwrap();
+        assert!(!unwritten(&file, log), "the file holds the log");
+        fs::write(&file, "older log\n").unwrap();
+        assert!(unwritten(&file, log));
+        fs::write(&file, format!("{log}more")).unwrap();
+        assert!(unwritten(&file, log), "longer than the log");
+        assert!(unwritten(dir.path(), log), "a directory");
+        #[cfg(unix)]
+        {
+            let fifo = dir.path().join("fifo");
+            assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+            assert!(unwritten(&fifo, log), "a FIFO");
+            std::os::unix::fs::symlink(&file, dir.path().join("link")).unwrap();
+            fs::write(&file, log).unwrap();
+            assert!(!unwritten(&dir.path().join("link"), log), "read through a link, as written");
+        }
+    }
 
     #[test]
     fn locations() {

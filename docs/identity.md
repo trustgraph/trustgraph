@@ -83,7 +83,9 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   to `NAME.next.key.json` if the current log commits to it, else move it
   aside: if the stopped `create` published its log, it is the only copy of
   the key that log commits to. A `create` whose `-o` file write fails
-  removes the one it saved, as no log commits to it.
+  removes the one it saved when the file does not hold its log, as no log
+  commits to it; it keeps it when the write failed after the file was
+  replaced, or with `-o -`, where stdout may hold the log.
 - Without `--force`, `create` also refuses a `dids/NAME.next.key.json` left
   where the key has no identity: it is key material. Move it aside, or use
   `--force` to replace it.
