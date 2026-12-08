@@ -865,3 +865,61 @@ fn follow_rejects_duplicate_keys_in_the_index_and_atoms() {
     assert_eq!(bob.run(&["query"]), "");
     assert_eq!(bob.run(&["following"]), "");
 }
+
+/// Re-signs the feed in `dir` with its `validFrom` moved to `updated`.
+fn redate(dir: &Path, key: &Keypair, updated: jiff::Timestamp) {
+    let index: Json = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
+    let mut index = FeedIndex::from_credential(&index).unwrap();
+    index.updated = updated.round(jiff::Unit::Second).unwrap();
+    fs::write(dir.join("index.json"), feed::sign_index(&index, key).unwrap().to_string()).unwrap();
+}
+
+#[test]
+fn refuses_a_feed_index_dated_in_the_future_and_stores_nothing() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    alice.publish(dir.path(), &[]);
+    bob.run(&["follow", path]);
+    let following_path = bob.home.path().join("following.json");
+    let before = fs::read(&following_path).unwrap();
+
+    // A signed index dated far ahead would become the rollback floor.
+    alice.rate("https://ramen.example", "0.5");
+    alice.publish(dir.path(), &[]);
+    let future: jiff::Timestamp = "2099-01-01T00:00:00Z".parse().unwrap();
+    redate(dir.path(), &alice.keypair(), future);
+    bob.cmd()
+        .arg("pull")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("2099-01-01T00:00:00Z").and(predicate::str::contains("in the future")));
+    bob.cmd().args(["pull", path]).assert().failure().stderr(predicate::str::contains("in the future"));
+    assert_eq!(fs::read(&following_path).unwrap(), before, "following.json is unchanged");
+    assert_eq!(bob.targets(), ["https://sushi.example"]);
+
+    // Following it fresh is refused too, and records nothing.
+    let carol = User::new();
+    carol.cmd().args(["follow", path]).assert().failure().stderr(predicate::str::contains("in the future"));
+    assert_eq!(carol.run(&["following"]), "");
+
+    // The next honest index is still accepted.
+    alice.publish(dir.path(), &[]);
+    bob.run(&["pull"]);
+    let mut targets = bob.targets();
+    targets.sort();
+    assert_eq!(targets, ["https://ramen.example", "https://sushi.example"]);
+}
+
+#[test]
+fn accepts_a_feed_index_dated_within_the_clock_skew() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let dir = tempfile::tempdir().unwrap();
+    alice.publish(dir.path(), &[]);
+    let ahead = jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_secs(60)).unwrap();
+    redate(dir.path(), &alice.keypair(), ahead);
+    bob.run(&["follow", dir.path().to_str().unwrap()]);
+    assert_eq!(bob.targets(), ["https://sushi.example"]);
+}
