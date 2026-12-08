@@ -17,7 +17,7 @@ use trustgraph_core::{Error, Keypair};
 const LOOKUPS: usize = 2_000;
 
 /// Rounds of each document, interleaved.
-const ROUNDS: usize = 5;
+const ROUNDS: usize = 20;
 
 /// An indexed document with this `id`: `#k` is an assertion key, and
 /// `#missing` is listed but not defined.
