@@ -384,7 +384,8 @@ fn refuse_to_replace_an_update_key(home: &Home, name: &str) -> Result<()> {
         Ok(old) => old,
         Err(e) => {
             let path = home.keys_dir().join(format!("{name}.json"));
-            return match fs::metadata(&path) {
+            // Not following a link: a dangling one is there, and refuses (S-6).
+            return match fs::symlink_metadata(&path) {
                 Err(m) if m.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 _ => Err(e).with_context(|| {
                     format!(
@@ -503,32 +504,34 @@ const KEY_FILE_CAP: u64 = 1 << 20;
 /// where the key has no identity), read before `create --force` writes
 /// anything, to copy aside ([`keep_a_stray_next_key`], #374). A file it
 /// cannot read as a regular file of at most [`KEY_FILE_CAP`] bytes (a
-/// directory, a FIFO, a link the checks refuse) stops the `create` before
-/// its `-o` write: it is left for the user to move. So does one another
-/// user owns, on Unix ([`crate::io::check_owner`], #381): they may have
-/// chosen its key.
+/// directory, a FIFO) stops the `create` before its `-o` write: it is left
+/// for the user to move. So does one the checks of
+/// [`crate::io::open_keystore_file`] refuse, on Unix: a symbolic link
+/// (S-5), one another user owns (#381: they may have chosen its key), one
+/// others can write (#417), or one with another hard link (#415).
 fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
+    use std::io::Read;
     let stem = format!("{name}.next");
     let from = home.identity_key_path(&stem);
+    let cannot = || {
+        anyhow::anyhow!(
+            "dids/{stem}.key.json is not a key file `trust` can copy aside; move it aside, then create again"
+        )
+    };
     match fs::symlink_metadata(&from) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", from.display())),
+        Ok(meta) if !meta.is_file() && !meta.file_type().is_symlink() => return Err(cannot()),
         Ok(_) => {}
     }
-    // One another user owns is not copied, so not made the caller's (#381):
-    // checked on the file opened, the one read.
-    #[cfg(unix)]
-    let check = |meta: &fs::Metadata| crate::io::check_owner(&from, meta);
-    #[cfg(not(unix))]
-    let check = |_: &fs::Metadata| -> std::io::Result<()> { Ok(()) };
-    let read = crate::io::read_keeping_checked(&from, KEY_FILE_CAP, check)
-        .with_context(|| format!("reading {}", from.display()))?;
-    match read {
-        Some(bytes) => Ok(Some(bytes)),
-        None => {
-            bail!("dids/{stem}.key.json is not a key file `trust` can copy aside; move it aside, then create again")
-        }
+    // Checked on the file opened, the one read, and no link followed.
+    let Some(file) = crate::io::open_keystore_file(&from)? else { return Ok(None) };
+    let mut bytes = Vec::new();
+    file.take(KEY_FILE_CAP + 1).read_to_end(&mut bytes).with_context(|| format!("reading {}", from.display()))?;
+    if bytes.len() as u64 > KEY_FILE_CAP {
+        return Err(cannot());
     }
+    Ok(Some(bytes))
 }
 
 /// Copies `bytes`, a stray next key of key `name` ([`read_a_stray_next_key`]),

@@ -169,10 +169,19 @@ header and payload, in the feeds, store and DID documents and logs that
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. On Unix, `contacts.json`, `following.json` and the store
 (`atoms.ndjson`) are refused, with an error naming the file, when another user
-owns them (in a shared `--home`, they could have chosen what is in them); so
-is any of them that is not a regular file: `trust` never waits on a FIFO
-there, and follows no symbolic link there, for a read or for the store's
-append. `$TRUST_KEY` selects the key. Several `trust add` runs can
+owns them, or when others can write them (group- or world-writable: `chmod
+go-w` them); in a shared `--home`, they could have chosen what is in them. So
+is any of them that is not a regular file, or that has another hard link
+(another user's link to a file of yours passes the owner check: move it
+aside): `trust` never waits on a FIFO there, and follows no symbolic link
+there, for a read or for the store's append. Every command that uses the home
+first refuses one that others could rename or replace: a home others can
+write, or one under a directory that another user (not root) owns, or that is
+group- or world-writable and not sticky (`/tmp`, which is sticky, is fine).
+`trust` makes the store, `contacts.json`, its keys and identities, and its
+directories there without group or world write, whatever the umask
+(`following.json` and the DID cache follow your umask for now: with a umask
+of `002`, `chmod go-w` them). `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
 so an atom is stored once. A run's new atoms go in as one append: if the
 write fails (a full disk), none of them stay stored. If a crashed run leaves

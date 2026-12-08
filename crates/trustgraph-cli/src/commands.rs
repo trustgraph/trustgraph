@@ -40,6 +40,9 @@ pub enum Outcome {
 
 pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
     let home = Home::new(cli.home)?;
+    if !matches!(cli.command, Command::Id(_) | Command::Info | Command::Completions { .. }) {
+        home.check()?;
+    }
     match cli.command {
         Command::Key(cmd) => key(&home, cmd, out),
         Command::Rate(args) => rate(&home, args, out),

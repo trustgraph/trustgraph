@@ -57,7 +57,7 @@ impl Contacts {
         }
         let mut json = serde_json::to_string_pretty(&self.names)?;
         json.push('\n');
-        crate::io::write_atomic(&self.path, json.as_bytes(), crate::io::FileMode::Default)
+        crate::io::write_atomic(&self.path, json.as_bytes(), crate::io::FileMode::Home)
             .with_context(|| format!("writing {}", self.path.display()))
     }
 

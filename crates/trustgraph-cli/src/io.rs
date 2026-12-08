@@ -124,9 +124,12 @@ pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 ///   a directory) is refused with an error naming it. On Unix it is opened
 ///   without blocking, so a FIFO there is never waited on for a writer
 ///   ([`open_regular_with`]).
-/// - On Unix, a file another user owns is refused, with an error naming it
-///   and saying what to do ([`check_owner`], #391): in a shared `--home`
-///   they may have chosen what is in it.
+/// - On Unix, a file another user owns, or one others can write, is
+///   refused, with an error naming it and saying what to do
+///   ([`check_owner`], #391, #417): in a shared `--home` they may have
+///   chosen what is in it. So is a file with more than one hard link
+///   ([`check_one_link`], #415): another user's link to a file of the
+///   caller's passes the owner check.
 ///
 /// # Errors
 ///
@@ -146,12 +149,13 @@ pub fn open_home_file(path: &Path) -> Result<Option<File>> {
 ///
 /// # Errors
 ///
-/// A link, a file that is not a regular one or another user's, each
-/// refused with an error naming it, or one that cannot be opened.
+/// A link, a file that is not a regular one, another user's, one others
+/// can write or one with another hard link, each refused with an error
+/// naming it, or one that cannot be opened.
 pub fn open_home_file_with(path: &Path, options: &mut fs::OpenOptions) -> Result<Option<File>> {
     let Some((file, meta)) = open_regular_with(path, options, false, not_a_home_file)? else { return Ok(None) };
     #[cfg(unix)]
-    check_owner(path, &meta)?;
+    check_home_file(path, &meta)?;
     #[cfg(not(unix))]
     let _ = meta;
     Ok(Some(file))
@@ -260,7 +264,9 @@ fn not_a_home_file(path: &Path) -> String {
 ///   (a FIFO, a device, a directory) is refused with an error naming it.
 /// - A file another user owns is refused (#381, #384), and then a directory
 ///   another user owns (#390), also when the file is missing: each with an
-///   error naming it and saying what to do ([`check_owner`]).
+///   error naming it and saying what to do ([`check_owner`]). So is a file
+///   or directory others can write (#417), and a file with more than one
+///   hard link ([`check_one_link`], #415).
 ///
 /// # Errors
 ///
@@ -322,7 +328,7 @@ fn open_keystore_file_unix(path: &Path) -> Result<Option<File>> {
     };
     if let Some(file) = &file {
         let meta = regular_file_metadata(path, file, not_a_keystore_file)?;
-        check_owner(path, &meta)?;
+        check_home_file(path, &meta)?;
     }
     check_owner(dir_path, &dir_meta)?;
     Ok(file)
@@ -367,6 +373,29 @@ pub enum FileMode {
     Private,
     /// As a plain new file: `0666` less the umask on Unix.
     Default,
+    /// A file in the trust home (#417): `0644` less the umask on Unix, so
+    /// never group- or world-writable, which [`check_owner`] refuses.
+    Home,
+}
+
+/// Sets the mode a new file is opened with for `mode` (narrowed by the
+/// umask): [`FileMode::Default`] leaves the open's own `0666`.
+fn open_mode(options: &mut fs::OpenOptions, mode: FileMode) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        match mode {
+            FileMode::Private => {
+                options.mode(0o600);
+            }
+            FileMode::Home => {
+                options.mode(0o644);
+            }
+            FileMode::Default => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (options, mode);
 }
 
 /// Writes a file whole or not at all. The bytes go to a new temporary file
@@ -466,7 +495,8 @@ pub fn read_keeping_checked(
 /// each symbolic link on the way to `dir` is first checked as
 /// [`write_atomic_keeping`] checks it (#333, #350), so no directory is made
 /// through another user's link. Every directory made in the trust home
-/// (`--home`, `TRUST_HOME`: one the user names too) is made with it (#372).
+/// (`--home`, `TRUST_HOME`: one the user names too) is made with it (#372),
+/// each one `0755` less the umask on Unix ([`create_dir_all`]).
 pub fn create_dir_keeping(dir: &Path) -> io::Result<()> {
     create_dir_keeping_as(dir, caller_uid())
 }
@@ -479,13 +509,36 @@ pub fn check_path(path: &Path) -> io::Result<()> {
 }
 
 /// Refuses `path`, whose metadata (links followed) is `meta`, unless the
-/// caller owns it (#378): a directory another user made beforehand, such
-/// as `keys/` in a shared `--home`, is theirs to read and fill, and a key
-/// file another user owns holds a secret they may have chosen (#381). The
-/// same user as the link checks ([`check_path`]). The error names `path`
-/// and says what to do.
+/// caller owns it (#378) and no one else can write it (#417): a directory
+/// another user made beforehand, such as `keys/` in a shared `--home`, is
+/// theirs to read and fill, and a key file another user owns holds a
+/// secret they may have chosen (#381). A file or directory that is group-
+/// or world-writable (`mode & 0o022`) lets others change it, or rename
+/// what is in it, between runs: it is refused too, a directory also when
+/// it is sticky, as nothing in the trust home is anyone else's to add. The
+/// error names `path` and says what to do.
 #[cfg(unix)]
 pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    check_uid(path, meta)?;
+    if meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use {}: it is group- or world-writable, so others could have changed what is in it; \
+                 `chmod go-w` it, after checking it",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The owner half of [`check_owner`]: refuses `path` unless the caller
+/// owns it, whatever its mode. The same user as the link checks
+/// ([`check_path`]).
+#[cfg(unix)]
+pub fn check_uid(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     if meta.uid() != caller_uid() {
         return Err(io::Error::new(
@@ -501,11 +554,113 @@ pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
+/// [`check_owner`], then [`check_one_link`]: the checks of a file in the
+/// trust home, made on the file opened.
+#[cfg(unix)]
+pub fn check_home_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    check_owner(path, meta)?;
+    check_one_link(path, meta)
+}
+
+/// Refuses the file `path`, whose metadata is `meta`, when it has more
+/// than one hard link (#415): a link another user planted in a shared
+/// `--home` (macOS lets anyone link to a file they cannot read) is a file
+/// the caller owns, so it passes [`check_owner`], and `trust` would read
+/// or append to that file under the home's name. The error names `path`
+/// and says what to do.
+#[cfg(unix)]
+pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.nlink() > 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use {}: it has {} hard links, so it may be another of your files under a second \
+                 name; move it aside (and copy it back, if it is yours)",
+                path.display(),
+                meta.nlink()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses the trust home `home` when someone else could rename or replace
+/// it, or what is in it (#405, #417): the home itself, when there, must
+/// pass [`check_owner`]; and each directory above it, on the path as given
+/// (made absolute) and on its real path (links followed), must be owned by
+/// the caller or root, and not be group- or world-writable unless it is
+/// sticky (such as `/tmp`, where only an entry's owner can rename it). The
+/// walk goes up to `/`: a directory anywhere above can rename the whole
+/// tree under it. A link on the way is not checked itself (it cannot be
+/// changed in place); the directory it sits in is, and its target is on
+/// the real path. The error names the directory and says what to do.
+///
+/// # Errors
+///
+/// A directory refused as above, or one that cannot be read.
+#[cfg(unix)]
+pub fn check_home(home: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let home = std::path::absolute(home)?;
+    match fs::metadata(&home) {
+        Ok(meta) => check_owner(&home, &meta)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut dirs: Vec<PathBuf> = home.ancestors().skip(1).map(Path::to_path_buf).collect();
+    if let Some(there) = home.ancestors().find(|dir| dir.exists()) {
+        dirs.extend(fs::canonicalize(there)?.ancestors().skip(usize::from(there == home)).map(Path::to_path_buf));
+    }
+    for dir in dirs {
+        let meta = match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_symlink() => continue,
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let why = if meta.uid() != caller_uid() && meta.uid() != 0 {
+            format!("another user (uid {}) owns {}", meta.uid(), dir.display())
+        } else if meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0 {
+            format!("{} is group- or world-writable, and not sticky", dir.display())
+        } else {
+            continue;
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use the trust home {}: {why}, so others could rename or replace the home; use a trust \
+                 home in a directory only you (or root) can change (--home, TRUST_HOME), or `chmod go-w` it",
+                home.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// [`check_home`] off Unix: nothing is checked.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+pub fn check_home(_home: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// [`create_dir_keeping`] for the user `uid` (see [`link_target_as`]): the
 /// whole path is checked before any directory is made.
 fn create_dir_keeping_as(dir: &Path, uid: u32) -> io::Result<()> {
     check_path_as(dir, uid)?;
-    fs::create_dir_all(dir)
+    create_dir_all(dir)
+}
+
+/// [`fs::create_dir_all`], making each directory `0755` less the umask on
+/// Unix: never group- or world-writable, as [`check_owner`] and
+/// [`check_home`] would refuse (#417).
+pub fn create_dir_all(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
+    builder.create(dir)
 }
 
 /// [`create_keeping`] for the user `uid` (see [`link_target_as`]).
@@ -860,13 +1015,7 @@ pub fn write_new(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
 fn write_new_in_place(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    if mode == FileMode::Private {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
+    open_mode(&mut options, mode);
     let mut file = options.open(path)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
@@ -908,11 +1057,7 @@ fn create_temp(path: &Path, mode: FileMode) -> io::Result<(PathBuf, File)> {
         let temp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
-        #[cfg(unix)]
-        if mode == FileMode::Private {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
+        open_mode(&mut options, mode);
         match options.open(&temp) {
             // A leftover from a crashed run with the same process id: try the next name.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 100 => {}
