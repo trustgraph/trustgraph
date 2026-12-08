@@ -35,7 +35,7 @@ run() {
 line() {
   # shellcheck disable=SC2059 # the line is a printf format on purpose
   { printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@%s # v7\n' "$SHA"
-    printf "$4"; printf '\n'; } > "$WF"
+    printf -- "$4"; printf '\n'; } > "$WF"
   run "$1" "$2" "$3"
 }
 
@@ -203,8 +203,12 @@ line "CRLF lines in a run block" 0 "all 1 uses: lines" '      - run: |\r\n      
 line "A with a ring (C3 85)" 0 "all 1 uses: lines" '      - name: \303\205ngstr\303\266m'
 line "ellipsis (E2 80 A6)" 0 "all 1 uses: lines" '      - name: wait\342\200\246'
 # Bytes in any locale: a UTF-8 space (U+3000) after a `:` is no space, so
-# no header.
-LC_ALL=C.UTF-8 line "ideographic space after a colon" 0 "all 1 uses: lines" '      - name: a:\343\200\200| b'
+# no header. It needs a UTF-8 locale to test that (#303).
+if locale -a 2>/dev/null | grep -ixE 'c\.utf-?8' >/dev/null; then
+  LC_ALL=C.UTF-8 line "ideographic space after a colon" 0 "all 1 uses: lines" '      - name: a:\343\200\200| b'
+else
+  echo "skip - ideographic space after a colon: no C.UTF-8 locale"
+fi
 # A `: |` or `: >` inside a closed quoted value or a trailing comment is no
 # header; a header with a quote in its comment still is.
 line "pipe after a colon in a quoted value" 0 "all 1 uses: lines" '      - run: "grep -c x: | wc -l"'
@@ -247,6 +251,58 @@ if [ "$got" = 2 ] && printf '%s\n' "$out" | grep -qF 'no workflow files'; then o
 printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n' > "$repo/.github/workflows/w.yaml"
 got=0; out=$("$repo/$S" 2>&1) || got=$?
 if [ "$got" = 1 ] && printf '%s\n' "$out" | grep -qF 'a/b@v1'; then ok ".yaml workflow"; else bad ".yaml workflow: exit $got: $out"; fi
+
+# #303: a quote opens a scalar only where a node starts. Inside a plain key
+# it is text, so the key's value can open a quote that hides a header.
+WF=$work/ci.yml
+HID='\nx: |\n  "\n        uses: actions/setup-node@v7'
+line "quote after a blank in a plain key" 2 "$Q" "      - a 'b: \"c'$HID"
+line "quote after a colon in a plain key" 2 "$Q" "      - a:'b: \"c'$HID"
+line "quote after a comma in a plain key" 2 "$Q" "      - a, 'b: \"c'$HID"
+line "quote after a tab in a plain key" 2 "$Q" "      - a\t'b: \"c'$HID"
+line "quote after a comma in a flow value" 2 "$Q" "      - with: {a: foo 'x, \"y'}$HID"
+line "quote after a document marker" 2 "$Q" "--- \"a$HID"
+line "open quote after a tag" 2 "$Q" '      - name: !!str "x'
+# A quote inside an anchor or tag, and a flow collection over lines, fail.
+T="an anchor or tag with a quote in it"
+line "quote in a tag" 2 "$T" "      - !a:'x b: \"c'$HID"
+line "quote in a tag in a flow sequence" 2 "$T" "      - with: [!a,'x \"y']$HID"
+line "quote in an anchor" 2 "$T" "      - name: &a'x \"y'$HID"
+line "flow mapping over two lines" 2 "a flow collection" "      - with: {a: foo,\n          'x, \"y'}$HID"
+line "flow sequence over two lines" 2 "a flow collection" "      - with: [a,\n          b]"
+# Quotes inside plain values, after a tag, and closed flow collections pass.
+line "quote after a blank in a plain value" 0 "all 1 uses: lines" "      - name: it 'quoted"
+line "quote after a tab in a plain value" 0 "all 1 uses: lines" '      - name: a\t"b'
+line "quoted value after a tag" 0 "all 1 uses: lines" "      - name: !!str 'x'"
+line "closed flow collections" 0 "all 1 uses: lines" "      - with: {a: \"b\", c: [d, 'e'], f: {}}"
+line "anchor at a flow sequence's end" 0 "all 1 uses: lines" '      - with: [x, &a]'
+# shellcheck disable=SC2016 # the `$` is the fixture's text, not ours
+line "expression in a plain value" 0 "all 1 uses: lines" '      - if: ${{ a }}'
+# A header comment needs no blank before its `#` (Ruby Psych reads it).
+line "comment right after |" 0 "all 1 uses: lines" "      - run: |# x\n          uses: a/b@v1"
+line "comment right after >2-" 0 "all 1 uses: lines" "      - run: >2-#x\n            uses: a/b@v1"
+# A NUL byte or a UTF-16 or UTF-32 byte-order mark fails the file: bash
+# `read` drops NULs, so the file would read as other text.
+E="an encoding this does not read"
+U16="jobs:\n  a:\n    steps:\n      - run: |\n          x\342\200\250      - uses: a/b@v1\n"
+# shellcheck disable=SC2059 # the text is a printf format on purpose
+{ printf "$U16" | iconv -f UTF-8 -t UTF-16 > "$WF"
+  run "UTF-16 with a byte-order mark" 2 "$E"
+  printf "$U16" | iconv -f UTF-8 -t UTF-16LE > "$WF"
+  run "UTF-16LE, no byte-order mark" 2 "$E"
+  printf "$U16" | iconv -f UTF-8 -t UTF-32BE > "$WF"
+  run "UTF-32BE, no byte-order mark" 2 "$E"; }
+line "a NUL in a UTF-8 line" 2 "$E" '      - name: a\000b'
+printf '\377\376jobs: {}\n' > "$WF"
+run "UTF-16LE byte-order mark, no NUL" 2 "$E"
+printf '\376\377jobs: {}\n' > "$WF"
+run "UTF-16BE byte-order mark, no NUL" 2 "$E"
+# A UTF-8 byte-order mark is read at the file's start and fails elsewhere.
+printf '\357\273\277- uses: a/b@v1\n' > "$WF"
+run "UTF-8 byte-order mark at the start" 1 "\`a/b@v1\` is not pinned"
+printf '\357\273\277? uses\n: a/b@v1\n' > "$WF"
+run "explicit key after a UTF-8 byte-order mark" 2 "$H"
+line "UTF-8 byte-order mark after the start" 2 "a byte-order mark (U+FEFF)" '---\n\357\273\277? uses\n: a/b@v1'
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
