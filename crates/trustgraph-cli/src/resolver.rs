@@ -337,12 +337,17 @@ impl Resolver {
     ) -> Result<DidLog> {
         let did = &entry.did;
         let path = self.cache_path(did);
-        let locked = crate::io::create_dir_keeping(&self.cache_dir)
-            .with_context(|| format!("creating {}", self.cache_dir.display()))
-            // A cache directory another user could fill takes no lock and no
-            // entry (#406), and is not read either ([`Self::cache_usable`]
-            // warns once).
-            .and_then(|()| if self.cache_usable(did) { crate::store::lock(&path).map(Some) } else { Ok(None) });
+        // A cache directory another user could fill takes no lock and no
+        // entry (#406), and is not read either ([`Self::cache_usable`] warns
+        // once). It is checked before anything is made in it, so nothing is
+        // made through a linked `cache/` or in a home another user owns.
+        let locked = if self.cache_usable(did) {
+            crate::io::create_dir_keeping(&self.cache_dir)
+                .with_context(|| format!("creating {}", self.cache_dir.display()))
+                .and_then(|()| crate::store::lock(&path).map(Some))
+        } else {
+            Ok(None)
+        };
         let lock = match locked {
             Ok(lock) => lock,
             // Caching is best effort (see `store`): a cache that cannot be
@@ -539,12 +544,13 @@ impl Resolver {
     /// [`Self::store`] does.
     fn write_cache(&self, entry: &Cached, served: Option<String>) {
         let path = self.cache_path(&entry.did);
+        // Never into a cache another user could fill (#406): skipped, and
+        // [`Self::cache_usable`] warns once. Checked before the directory is
+        // made, so nothing is made in it either.
+        if !self.cache_usable(&entry.did) {
+            return;
+        }
         let written = crate::io::create_dir_keeping(&self.cache_dir).and_then(|()| {
-            // Never into a cache another user could fill (#406): skipped,
-            // and [`Self::cache_usable`] warns once.
-            if !self.cache_usable(&entry.did) {
-                return Ok(());
-            }
             // Whole or not at all: a crash never leaves half an entry (#289).
             let file = CacheFile { entry, served };
             crate::io::write_atomic(&path, &serde_json::to_vec(&file).unwrap_or_default(), crate::io::FileMode::Default)
@@ -1768,5 +1774,53 @@ mod tests {
         let warnings = take_warnings();
         assert!(warnings.len() == 1 && warnings[0].contains("another user"), "{warnings:?}");
         assert!(!resolver.cache_path(did).exists(), "no entry is written");
+    }
+
+    /// #406, round 2: on Unix, with a trust home another user owns and no
+    /// `cache/` yet, a `did:webvh` lookup warns once and makes nothing in
+    /// the home: the cache is checked before its directory is made, online
+    /// and for a log given with `--log`.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_another_user_owns_gets_no_cache_dir() {
+        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().join("home"))).unwrap();
+        fs::create_dir(home.dir()).unwrap();
+        let _other = crate::io::AsUser::other();
+        let once = |warnings: Vec<String>| {
+            assert!(
+                warnings.len() == 1
+                    && warnings[0].contains(&format!("not using the cached copy of {}", h.did))
+                    && warnings[0].contains("another user"),
+                "{warnings:?}"
+            );
+        };
+        take_warnings();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2), "the domain's log is used");
+        once(take_warnings());
+        assert!(!home.cache_dir().exists(), "no cache directory is made");
+        h.give(&home, &h.v3);
+        once(take_warnings());
+        assert!(!home.cache_dir().exists(), "no cache directory is made");
+    }
+
+    /// #405, round 2: on Unix, with `cache/` a symbolic link and no `did/`
+    /// behind it, a `did:webvh` lookup makes nothing through the link.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_made_through_a_linked_cache_dir() {
+        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().join("home"))).unwrap();
+        fs::create_dir(home.dir()).unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.cache_dir()).unwrap();
+        take_warnings();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2), "the domain's log is used");
+        h.give(&home, &h.v3);
+        let warnings = take_warnings();
+        let refusal = format!("refusing to use {}: it is a symbolic link", home.cache_dir().display());
+        assert!(warnings.iter().all(|w| w.contains(&refusal)), "{warnings:?}");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing is made through the link");
     }
 }
