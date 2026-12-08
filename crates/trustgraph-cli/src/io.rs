@@ -352,9 +352,9 @@ fn check_path_as(_path: &Path, _uid: u32) -> io::Result<()> {
 }
 
 /// The caller's effective user id on Unix (0 elsewhere, where it is unused).
-/// In tests, the user an `AsUser` guard names while it lives.
+/// In Unix tests, the user an `AsUser` guard names while it lives.
 fn caller_uid() -> u32 {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     if let Some(uid) = TEST_UID.with(std::cell::Cell::get) {
         return uid;
     }
@@ -364,19 +364,19 @@ fn caller_uid() -> u32 {
     0
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     /// The user [`caller_uid`] gives in tests on this thread, when set.
     static TEST_UID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
-/// In tests: while it lives, the link checks on this thread ([`check_link`])
+/// In Unix tests: while it lives, the link checks on this thread ([`check_link`])
 /// act for another user, so a test can show a caller's own link refused
 /// where another user's would be (#372).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct AsUser(Option<u32>);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl AsUser {
     /// Acts for a user other than the caller (its uid plus one).
     pub(crate) fn other() -> Self {
@@ -385,7 +385,7 @@ impl AsUser {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for AsUser {
     fn drop(&mut self) {
         TEST_UID.with(|uid| uid.set(self.0));
