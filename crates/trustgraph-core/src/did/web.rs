@@ -20,6 +20,8 @@ use crate::{Error, Result};
 
 /// Length of a `did:webvh` SCID: a base58btc SHA2-256 multihash (`Qm…`).
 const SCID_LEN: usize = 46;
+/// The longest DNS label, in characters (RFC 1035 §2.3.4).
+const MAX_LABEL_LEN: usize = 63;
 const BASE58_ALPHABET: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 /// A parsed `did:web` or `did:webvh` DID.
@@ -194,7 +196,14 @@ fn to_ascii_host(name: &str) -> std::result::Result<String, String> {
         if label.is_ascii() {
             labels.push(label);
         } else {
-            let chars: Vec<char> = label.chars().collect();
+            // Punycode is quadratic in the label, so refuse a long one
+            // first (#421). Its encoding is never shorter than the label
+            // (one character or more for each), so no label refused here
+            // could pass the 63-character check below.
+            let chars: Vec<char> = label.chars().take(MAX_LABEL_LEN + 1).collect();
+            if chars.len() > MAX_LABEL_LEN {
+                return Err("domain label too long".into());
+            }
             labels.push(format!("xn--{}", punycode(&chars).ok_or("domain label too long")?));
         }
     }
@@ -204,7 +213,12 @@ fn to_ascii_host(name: &str) -> std::result::Result<String, String> {
     }
     for label in &labels {
         let valid_chars = label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if label.is_empty() || label.len() > 63 || !valid_chars || label.starts_with('-') || label.ends_with('-') {
+        if label.is_empty()
+            || label.len() > MAX_LABEL_LEN
+            || !valid_chars
+            || label.starts_with('-')
+            || label.ends_with('-')
+        {
             return Err(format!("invalid domain label `{label}`"));
         }
     }

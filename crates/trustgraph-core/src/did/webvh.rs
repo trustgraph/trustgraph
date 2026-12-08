@@ -30,7 +30,10 @@ use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use super::web::WebDid;
-use super::{DID_CONTEXT, DidDocument, MULTIKEY_CONTEXT, Method, Relationship, VerificationMethod, split_did_url};
+use super::{
+    DID_CONTEXT, DidDocument, MULTIKEY_CONTEXT, Method, Relationship, VerificationMethod, ed25519_multikey,
+    split_did_url,
+};
 use crate::{Did, Error, Keypair, PublicKey, Result, canonical, credential};
 
 /// The `method` parameter value for did:webvh v1.0, the version supported.
@@ -441,7 +444,7 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
             "updateKeys" => {
                 let keys = if value.is_null() { Vec::new() } else { strings(name, value)? };
                 for key in &keys {
-                    PublicKey::from_multibase(key)?;
+                    ed25519_multikey(key)?;
                 }
                 params.update_keys = keys.into();
                 explicit_update_keys = true;
