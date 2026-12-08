@@ -303,11 +303,7 @@ impl Resolver {
         if lock.is_some() {
             // Tests check the lock is still held at the write (#320).
             #[cfg(test)]
-            tests::LOCKED_AT_WRITE.with(|seen| {
-                let mut lock_file = path.clone().into_os_string();
-                lock_file.push(".lock");
-                seen.borrow_mut().push(std::path::Path::new(&lock_file).exists());
-            });
+            tests::LOCKED_AT_WRITE.with(|seen| seen.borrow_mut().push(crate::store::lock_path(&path).exists()));
             self.store(entry);
         }
         Ok(log)
@@ -629,9 +625,36 @@ mod tests {
         resolver.add_webvh_log(&did, v2.clone(), None).unwrap();
         assert_eq!(LOCKED_AT_WRITE.with(|seen| seen.borrow().clone()), [true, true], "both writes held the lock");
         assert_eq!(resolver.read_cache(&did).unwrap().body, v2);
-        let mut lock_file = resolver.cache_path(&did).into_os_string();
-        lock_file.push(".lock");
-        assert!(!std::path::Path::new(&lock_file).exists(), "and released it after");
+        assert!(!crate::store::lock_path(&resolver.cache_path(&did)).exists(), "and released it after");
+    }
+
+    /// A resolve that read the cached log (`v1`) before its fetch, and then
+    /// fetched a fork of the next version, checks the fork against the log
+    /// the cache holds when it takes the lock (`v2`, cached meanwhile by
+    /// another run), not against the `v1` it read first (#320). The log it
+    /// read is reused only when the cache still holds the same bytes (#274).
+    #[test]
+    fn a_resolve_checks_its_fetch_against_the_log_cached_meanwhile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let (first, second) = (Keypair::from_seed(&[15; 32]), Keypair::from_seed(&[16; 32]));
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        let at = |day: i64| created.checked_add(SignedDuration::from_hours(24 * day)).unwrap();
+        let v2 = webvh::rotate_identity(&did, &v1, &first, &second, None, at(1)).unwrap();
+        let fork = webvh::rotate_identity(&did, &v1, &first, &second, None, at(2)).unwrap();
+        let entry =
+            |body: &str| Cached { did: did.clone(), fetched: Timestamp::now(), body: body.to_owned(), witness: None };
+        let (v1_entry, v2_entry, fork_entry) = (entry(&v1), entry(&v2), entry(&fork));
+        let (v1_log, fork_log) = (verify_webvh(&v1_entry).unwrap(), verify_webvh(&fork_entry).unwrap());
+        assert!(extends(&fork_log, &v1_log), "the fork extends the log the resolve read");
+        let v2_id = verify_webvh(&v2_entry).unwrap().latest().version_id.clone();
+
+        let resolver = Resolver::new(&home, false).unwrap();
+        resolver.store(&v2_entry);
+        let kept = resolver.store_webvh(&fork_entry, fork_log, Some((v1_entry, v1_log)), "the host served").unwrap();
+        assert_eq!(kept.latest().version_id, v2_id, "the log cached meanwhile is used");
+        assert_eq!(resolver.read_cache(&did).unwrap().body, v2, "and the cache keeps it");
     }
 
     /// A repeat lookup of a `did:webvh` shares the memo's value: no copy of

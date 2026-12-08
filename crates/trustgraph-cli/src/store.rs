@@ -408,7 +408,7 @@ fn adds_to(record: &Record, held: &Record) -> bool {
 }
 
 /// The lock file for the store at `path`: the same name plus `.lock`.
-fn lock_path(path: &Path) -> PathBuf {
+pub(crate) fn lock_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
     PathBuf::from(name)
