@@ -89,7 +89,12 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   with `-o -`, where stdout may hold the log.
 - Without `--force`, `create` also refuses a `dids/NAME.next.key.json` left
   where the key has no identity: it is key material. Move it aside, or use
-  `--force` to replace it.
+  `--force`: once the log is written, it is copied as it is to
+  `dids/NAME.replaced-N.next.key.json` (stderr names the file), and the
+  stray file is removed, or replaced by the new next key, only after the
+  new identity is saved. A stray file `trust` cannot copy (not a regular
+  file) stops the `create` before it writes anything. A `NAME.replaced-N`
+  number is taken while any `dids/NAME.replaced-N.*` file is there.
 
 `trust did show` prints the DID and where to publish the log:
 
@@ -311,7 +316,7 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `dids/NAME.next.key.json` | The committed next key (pre-rotation) |
 | `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway: the next `trust did webvh rotate` finishes it (`NAME.next.created.key.json`: the same for `create --prerotate`) |
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
-| `dids/NAME.replaced-N.*` | An identity that `create --force` replaced, with its kept keys |
+| `dids/NAME.replaced-N.*` | An identity that `create --force` replaced, with its kept keys; or (`NAME.replaced-N.next.key.json` alone) a next key it found where the key had no identity |
 | `cache/did/*.json` | Fetched DID documents and logs |
 
 Key files are written `0600` on Unix, also when `--force` replaces a looser
