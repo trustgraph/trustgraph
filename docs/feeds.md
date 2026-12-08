@@ -190,8 +190,9 @@ refused as a user name and password. On Windows, `file://C:/x/@y` is the path
 `@` comes right after a `/` or `\`); elsewhere there are no drives, so they
 and `file://u:/pw/@host/x` are refused the same way. A feed an older `trust`
 stored with a password (one caught as above) is never pulled, and shows the
-same way in `trust following`, `trust pull` and `trust unfollow`, `"feed"` fields on stdout included: everything up to its
-last `@` is hidden, so an `@` in its path hides its host too
+same way in `trust following`, `trust pull` and `trust unfollow`, `"feed"`
+fields on stdout included: everything up to its last `@` is hidden, so an
+`@` in its path hides its host too
 (`https://***@alice/index.json`), since that much could be the password.
 `trust unfollow` finds it by its URL without the password, or, typed with
 `***`, as `trust following` shows it, unless two followed feeds differ only in
