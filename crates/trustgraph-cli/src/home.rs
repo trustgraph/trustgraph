@@ -225,7 +225,8 @@ fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
 /// is made `0700`, and an existing `dir` that others can read or enter is
 /// tightened to owner-only: it holds secret keys. Each symbolic link on the
 /// way to `dir`, `dir` too, is checked first ([`crate::io::check_path`],
-/// #372).
+/// #372). On Unix, a `dir` another user owns is refused, and left as it
+/// is ([`crate::io::check_owner`], #378).
 fn create_private_dir(dir: &Path) -> Result<()> {
     let creating = || format!("creating {}", dir.display());
     crate::io::check_path(dir).with_context(creating)?;
@@ -248,7 +249,9 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(dir).with_context(creating)?.permissions();
+        let meta = fs::metadata(dir).with_context(creating)?;
+        crate::io::check_owner(dir, &meta).with_context(creating)?;
+        let mut permissions = meta.permissions();
         if permissions.mode() & 0o077 != 0 {
             permissions.set_mode(permissions.mode() & 0o700);
             fs::set_permissions(dir, permissions).with_context(|| format!("making {} private", dir.display()))?;
@@ -535,5 +538,50 @@ mod tests {
         // The caller's own link there is followed.
         home.save_key("k", &alice, false).unwrap();
         assert_eq!(tmp.made(), ["home"]);
+    }
+
+    /// #378: an existing `keys/` or `dids/` that another user owns (one
+    /// planted in a shared `--home`) is refused, naming it and saying what
+    /// to do, and left as it is; the caller's own is taken and made
+    /// private, and a fresh one is made `0700`.
+    #[cfg(unix)]
+    #[test]
+    fn private_dirs_another_user_owns_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh");
+        create_private_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+
+        let home = Home::new(Some(dir.path().join("home"))).unwrap();
+        for planted in [home.keys_dir(), home.dids_dir()] {
+            fs::create_dir_all(&planted).unwrap();
+            fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let key = Keypair::from_seed(&[4; 32]);
+        let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("save_key", home.keys_dir(), home.save_key("k", &key, false).unwrap_err()),
+            ("save_identity_key", home.dids_dir(), home.save_identity_key("k.next", &key).unwrap_err()),
+            ("save_identity", home.dids_dir(), home.save_identity("k", &identity).unwrap_err()),
+        ];
+        drop(other);
+        for (call, planted, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains(&format!("refusing to use {}: another user", planted.display())), "{call}: {err}");
+            assert!(err.contains("use a trust home you own (--home, TRUST_HOME)"), "{call}: {err}");
+        }
+        for planted in [home.keys_dir(), home.dids_dir()] {
+            assert_eq!(mode(&planted), 0o755, "{} is left as it is", planted.display());
+            assert_eq!(fs::read_dir(&planted).unwrap().count(), 0, "nothing is written in {}", planted.display());
+        }
+
+        // The caller's own directories are taken, and made private.
+        home.save_key("k", &key, false).unwrap();
+        assert_eq!(mode(&home.keys_dir()), 0o700);
+        home.save_identity("k", &identity).unwrap();
+        assert_eq!(mode(&home.dids_dir()), 0o700);
     }
 }
