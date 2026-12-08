@@ -229,6 +229,10 @@ directory (`trust info` shows where):
   work, with their owners resolved from the cache only.
 - **No rollbacks.** An index whose `validFrom` is older than the last one
   pulled is rejected, so an old copy of a feed can't be replayed.
+- **No future dates.** An index whose `validFrom` is more than 5 minutes
+  ahead of your clock is rejected by `trust follow` and `trust pull`, before
+  anything is stored. Otherwise one forward-dated index would become the
+  date every later index must beat, and lock out the owner's honest updates.
 
 State is only updated after a feed verifies completely. Atoms already pulled
 stay in the store after `trust unfollow` (the store is append-only).
