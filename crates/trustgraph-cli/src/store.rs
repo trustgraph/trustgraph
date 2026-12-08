@@ -118,6 +118,12 @@ pub struct Store {
     /// Tests only: write this many bytes of a batch, then fail.
     #[cfg(test)]
     fail_write_after: Option<usize>,
+    /// Unix tests only: called with the store's path just before the
+    /// append opens it (`false`) and before the re-open that cuts a failed
+    /// append back (`true`), after the read under the lock: so a test can
+    /// plant a link or a FIFO there that only those opens' own checks see.
+    #[cfg(all(test, unix))]
+    before_open: Option<fn(&Path, bool)>,
 }
 
 /// The most signed credentials the store keeps for one atom besides its
@@ -306,6 +312,8 @@ impl Store {
             lock_timeout,
             #[cfg(test)]
             fail_write_after: None,
+            #[cfg(all(test, unix))]
+            before_open: None,
         };
         store.load_copies(true)?;
         let Some(bytes) = read_home_bytes(&store.path)? else { return Ok(store) };
@@ -716,10 +724,15 @@ impl Store {
             text.push_str(&serde_json::to_string(record)?);
             text.push('\n');
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
+        #[cfg(all(test, unix))]
+        if let Some(plant) = self.before_open {
+            plant(&self.path, false);
+        }
+        // Checked on the handle before it is written to (#410): a link (live
+        // or dangling) is not followed, and a FIFO, another user's file or
+        // anything but a regular file is refused, each naming the file.
+        let mut file = crate::io::open_home_file_with(&self.path, OpenOptions::new().create(true).append(true))
+            .and_then(|file| file.context("its directory is gone"))
             .with_context(|| format!("writing {}", self.path.display()))?;
         let before = file.metadata().with_context(|| format!("reading {}", self.path.display()))?.len();
         #[cfg(test)]
@@ -728,16 +741,20 @@ impl Store {
         let fail_after = None;
         if let Err(e) = write_batch(&mut file, text.as_bytes(), fail_after) {
             drop(file);
+            #[cfg(all(test, unix))]
+            if let Some(plant) = self.before_open {
+                plant(&self.path, true);
+            }
             // A separate handle: on Windows an append-only one cannot truncate.
-            let rollback = OpenOptions::new()
-                .write(true)
-                .open(&self.path)
-                .and_then(|f| f.set_len(before).and_then(|()| f.sync_data()));
+            // Opened with the append's checks (#410): what is cut is the store.
+            let rollback = crate::io::open_home_file_with(&self.path, OpenOptions::new().write(true))
+                .and_then(|f| f.context("it is gone"))
+                .and_then(|f| Ok(f.set_len(before).and_then(|()| f.sync_data())?));
             let e = anyhow::Error::new(e).context(format!("writing {}", self.path.display()));
             return Err(match rollback {
                 Ok(()) => e.context("nothing from this run was stored"),
                 Err(r) => e.context(format!(
-                    "could not undo a partial write ({r}): {} may end with part of this run's records after byte \
+                    "could not undo a partial write ({r:#}): {} may end with part of this run's records after byte \
                      {before}; the next open skips an incomplete line",
                     self.path.display()
                 )),
@@ -1584,5 +1601,122 @@ mod tests {
             let refused = format!("opening {}: it is not a regular file", file.display());
             assert!(err.contains(&refused), "{call}: {err}");
         }
+    }
+
+    /// #409: on Unix, `atoms.ndjson`, its copies file, `contacts.json` and
+    /// `following.json` are not followed when they are symbolic links: in a
+    /// shared `--home`, another user's link could aim the read, and the
+    /// write after it, at a file the caller owns (a key file). A link, live
+    /// or dangling, is refused, naming it, and the file it names is left as
+    /// it was, or not made.
+    #[cfg(unix)]
+    #[test]
+    fn home_files_that_are_links_are_refused() {
+        use std::os::unix::fs::symlink;
+        type Load = fn(&crate::home::Home) -> Result<()>;
+        let loads: [(&str, Load); 4] = [
+            ("Store::open", |home| home.open_store().map(drop)),
+            ("Store::open (copies)", |home| home.open_store().map(drop)),
+            ("Contacts::load", |home| home.contacts().map(drop)),
+            ("Following::load", |home| crate::feeds::Following::load(&home.following_path()).map(drop)),
+        ];
+        let files = |home: &crate::home::Home| {
+            let store = home.store_path();
+            [store.clone(), copies_path(&store), home.contacts_path(), home.following_path()]
+        };
+        for (n, (call, load)) in loads.iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = crate::home::Home::new(Some(dir.path().to_path_buf())).unwrap();
+            let file = &files(&home)[n];
+            let target = dir.path().join("key.json");
+            let secret = r#"{"secretKeyMultibase": "z3u2secret"}"#;
+            fs::write(&target, secret).unwrap();
+            symlink(&target, file).unwrap();
+            let err = format!("{:#}", load(&home).unwrap_err());
+            let refused = format!("refusing to use {}: it is a symbolic link", file.display());
+            assert!(err.contains(&refused), "{call}: {err}");
+            assert!(err.contains("use a trust home you own"), "{call}: {err}");
+            assert_eq!(fs::read_to_string(&target).unwrap(), secret, "{call}");
+
+            fs::remove_file(file).unwrap();
+            let missing = dir.path().join("missing");
+            symlink(&missing, file).unwrap();
+            let err = format!("{:#}", load(&home).unwrap_err());
+            assert!(err.contains(&refused), "{call}, a dangling link: {err}");
+            assert!(!missing.exists(), "{call}: nothing is made through a dangling link");
+        }
+    }
+
+    /// #410: the store's append checks what it opened, not only what the
+    /// read before it (under the lock) saw: a link swapped in after that
+    /// read, live or dangling, is not followed, and a FIFO is refused at
+    /// once, never waited on for a reader, each naming the store. The file a
+    /// link names (a shell startup file, say) is left as it was, or not
+    /// made. Each append runs on its own thread, so one that blocks fails
+    /// the test instead of hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn the_store_append_refuses_a_link_a_dangling_link_or_a_fifo() {
+        use std::os::unix::fs::symlink;
+        fn swap(path: &Path, name: &str) {
+            fs::remove_file(path).unwrap();
+            symlink(path.with_file_name(name), path).unwrap();
+        }
+        type Plant = fn(&Path, bool);
+        let plants: [(&str, Plant); 3] = [
+            ("a link", |path, _| swap(path, "zshrc")),
+            ("a dangling link", |path, _| swap(path, "missing")),
+            ("a FIFO", |path, _| {
+                fs::remove_file(path).unwrap();
+                assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success(), "mkfifo");
+            }),
+        ];
+        for (what, plant) in plants {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("atoms.ndjson");
+            let startup = dir.path().join("zshrc");
+            fs::write(&startup, "export A=1\n").unwrap();
+            let mut store = Store::open(&path).unwrap();
+            assert!(store.add(record("urn:a", "urn:b")).unwrap());
+            store.before_open = Some(plant);
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || sent.send(store.add(record("urn:a", "urn:c")).map_err(|e| format!("{e:#}"))));
+            let result = received.recv_timeout(Duration::from_secs(10));
+            let err = result.unwrap_or_else(|_| panic!("{what}: waited on it")).unwrap_err();
+            let refused = if what == "a FIFO" {
+                format!("opening {}: it is not a regular file", path.display())
+            } else {
+                format!("refusing to use {}: it is a symbolic link", path.display())
+            };
+            assert!(err.contains(&format!("writing {}", path.display())) && err.contains(&refused), "{what}: {err}");
+            assert_eq!(fs::read_to_string(&startup).unwrap(), "export A=1\n", "{what}");
+            assert!(!dir.path().join("missing").exists(), "{what}: nothing is made through a dangling link");
+        }
+    }
+
+    /// #410: the re-open that cuts a failed append back checks what it
+    /// opened as the append does: a link swapped in after the append is not
+    /// followed, so the file it names is not cut or grown, and the error
+    /// says the undo failed and why.
+    #[cfg(unix)]
+    #[test]
+    fn a_rollback_does_not_follow_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let startup = dir.path().join("zshrc");
+        fs::write(&startup, "export A=1\n").unwrap();
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(record("urn:a", "urn:b")).unwrap());
+        store.fail_write_after = Some(5);
+        store.before_open = Some(|path, rollback| {
+            if rollback {
+                fs::remove_file(path).unwrap();
+                std::os::unix::fs::symlink(path.with_file_name("zshrc"), path).unwrap();
+            }
+        });
+        let err = format!("{:#}", store.add(record("urn:a", "urn:c")).unwrap_err());
+        let refused = format!("refusing to use {}: it is a symbolic link", path.display());
+        assert!(err.contains("could not undo a partial write") && err.contains(&refused), "{err}");
+        assert_eq!(fs::read_to_string(&startup).unwrap(), "export A=1\n");
     }
 }

@@ -341,7 +341,7 @@ impl Resolver {
     /// The cache entry for `did`, if there is one that parses. Not verified.
     ///
     /// An entry that is not a regular file is skipped, and on Unix so is
-    /// one another user owns, or any entry in a cache directory another
+    /// one another user owns or a symbolic link, or any entry in a cache directory another
     /// user owns (#391, S-5): in a shared `--home`, they could have planted
     /// a `did:web` document with their own key. Each is skipped with a
     /// warning, so the DID is fetched again.

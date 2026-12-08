@@ -171,7 +171,8 @@ contacts and the store live in the platform data directory, or in
 (`atoms.ndjson`) are refused, with an error naming the file, when another user
 owns them (in a shared `--home`, they could have chosen what is in them); so
 is any of them that is not a regular file: `trust` never waits on a FIFO
-there. `$TRUST_KEY` selects the key. Several `trust add` runs can
+there, and follows no symbolic link there, for a read or for the store's
+append. `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,
 so an atom is stored once. A run's new atoms go in as one append: if the
 write fails (a full disk), none of them stay stored. If a crashed run leaves

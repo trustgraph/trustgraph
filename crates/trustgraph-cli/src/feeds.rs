@@ -854,4 +854,26 @@ mod tests {
             assert!(err.contains(&format!("opening {}: it is not a regular file", fifo.display())), "{err}");
         }
     }
+
+    /// #409 refuses a link at a file in the trust home, but a followed
+    /// local feed is not one: its `index.json` and `atoms.ndjson` are
+    /// still read through a symbolic link (`open_regular_or`, which follows).
+    #[cfg(unix)]
+    #[test]
+    fn a_local_feed_is_read_through_symbolic_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let feed = dir.path().join("feed");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(&feed).unwrap();
+        fs::write(real.join(INDEX_FILE), "{}").unwrap();
+        fs::write(real.join(ATOMS_FILE), "the atoms\n").unwrap();
+        for name in [INDEX_FILE, ATOMS_FILE] {
+            std::os::unix::fs::symlink(real.join(name), feed.join(name)).unwrap();
+        }
+        let Fetch::Fetched(fetched) = fetch(&Location::Local(feed.join(INDEX_FILE)), None).unwrap() else {
+            panic!("a local feed is never NotModified");
+        };
+        assert_eq!(fetched.atoms.as_deref(), Some("the atoms\n"));
+    }
 }

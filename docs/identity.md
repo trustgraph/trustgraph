@@ -224,8 +224,8 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   kept for an hour; a `did:webvh` for its `ttl` (default an hour), but
   never longer than a day. The cache is re-verified every time it is read.
   An entry dated in the future (cached while the clock ran ahead) is stale.
-  On Unix, an entry another user owns, or any entry in a `cache/did/` that
-  another user owns, is skipped with a warning and the DID is fetched
+  On Unix, an entry another user owns or a symbolic link, or any entry in a
+  `cache/did/` that another user owns, is skipped with a warning and the DID is fetched
   again: in a shared `--home`, they could have planted a `did:web` document
   with their own key.
 - If a signature does not verify against a cached copy (the signer may have
@@ -387,9 +387,12 @@ temporary file and the rename can leave a `.FILE.*.tmp` beside the file:
 no `trust` command reads it, and it is safe to delete. Only a key file's
 temporary file (in `keys/`, or of a `dids/*.key.json`) is `0600` and holds
 a secret; the others hold none and get a plain new file's mode. If a key
-file, `contacts.json`, `following.json` or `dids/NAME.json` is a symbolic
-link, a save replaces the link with a regular file and leaves the file it
-pointed to unchanged.
+file or `dids/NAME.json` is a symbolic link, a save replaces the link with a
+regular file and leaves the file it pointed to unchanged. A linked
+`contacts.json` or `following.json` is read before it is saved, and on Unix
+that read refuses the link, naming it: the command fails, and neither the
+link nor the file it points to changes. On other systems the link is
+followed to read, and the save replaces it as above.
 
 Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;
