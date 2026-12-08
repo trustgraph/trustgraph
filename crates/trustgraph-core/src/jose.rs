@@ -47,7 +47,7 @@
 use jiff::Timestamp;
 use serde_json::{Map, Value as Json, json};
 
-use crate::did::{DidDocument, IndexedDocument, split_did_url};
+use crate::did::{DidDocument, IndexedDocument, bounded, split_did_url};
 use crate::{ContentId, Error, Keypair, PublicKey, Result, TrustAtom, canonical, credential};
 
 /// The media type of a credential secured with JOSE.
@@ -74,7 +74,8 @@ pub const LEGACY_ALG: &str = "EdDSA";
 pub fn sign_atom(atom: &TrustAtom, keypair: &Keypair, created: Timestamp) -> Result<String> {
     let did = keypair.did();
     if atom.source != did.as_str() {
-        return Err(Error::InvalidAtom(format!("atom source `{}` does not match signing key `{did}`", atom.source)));
+        let source = bounded(&atom.source);
+        return Err(Error::InvalidAtom(format!("atom source `{source}` does not match signing key `{did}`")));
     }
     sign_with_kid(atom, keypair, &did.verification_method(), created)
 }
@@ -95,13 +96,14 @@ pub fn sign_atom(atom: &TrustAtom, keypair: &Keypair, created: Timestamp) -> Res
 /// assertion key of the document.
 pub fn sign_atom_as(atom: &TrustAtom, keypair: &Keypair, document: &DidDocument, created: Timestamp) -> Result<String> {
     if atom.source != document.id {
-        return Err(Error::InvalidAtom(format!("atom source `{}` is not `{}`", atom.source, document.id)));
+        let (source, id) = (bounded(&atom.source), bounded(&document.id));
+        return Err(Error::InvalidAtom(format!("atom source `{source}` is not `{id}`")));
     }
     let kid = document.assertion_method_for(&keypair.public()).ok_or_else(|| {
         Error::InvalidKey(format!(
             "{} is not an assertionMethod key of `{}`",
             keypair.public().to_multibase(),
-            document.id
+            bounded(&document.id)
         ))
     })?;
     sign_with_kid(atom, keypair, &kid, created)
@@ -183,6 +185,7 @@ pub fn verify_indexed(jwt: &str, document: &IndexedDocument) -> Result<Verified>
 fn verify_as(jwt: &str, did: &str, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result<Verified> {
     if let Some(issuer) = claimed_issuer(jwt) {
         if issuer != did {
+            let (did, issuer) = (bounded(did), bounded(&issuer));
             return Err(Error::Verification(format!("the DID document is for `{did}`, but the issuer is `{issuer}`")));
         }
     }
@@ -221,9 +224,9 @@ fn verify_with_key(jwt: &str, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result
     }
     let signer = split_did_url(kid).0;
     if atom.source != signer {
+        let (source, signer) = (bounded(&atom.source), bounded(signer));
         return Err(Error::Verification(format!(
-            "issuer `{}` did not sign this credential (signed by `{signer}`)",
-            atom.source
+            "issuer `{source}` did not sign this credential (signed by `{signer}`)"
         )));
     }
     Ok(Verified { atom, credential: payload, kid: kid.to_owned() })
@@ -286,6 +289,7 @@ fn check_header(header: &Map<String, Json>) -> Result<()> {
     match header.get("alg").and_then(Json::as_str) {
         Some(ALG | LEGACY_ALG) => {}
         Some(alg) => {
+            let alg = bounded(alg);
             return Err(bad(&format!("`alg` must be `{ALG}` (or the deprecated `{LEGACY_ALG}`), not `{alg}`")));
         }
         None => return Err(bad("the header has no string `alg`")),
@@ -319,7 +323,8 @@ fn decode_object(segment: &str, what: &str) -> Result<Map<String, Json>> {
     // the last one, while another verifier might read the first.
     match crate::json::from_slice(&bytes) {
         Ok(Json::Object(object)) => Ok(object),
-        Err(e) if e.is_data() => Err(bad(&format!("the {what} is not valid: {e}"))),
+        // The error can quote the input (a duplicate key's name), so it is bounded (#473).
+        Err(e) if e.is_data() => Err(bad(&format!("the {what} is not valid: {}", bounded(&e.to_string())))),
         _ => Err(bad(&format!("the {what} is not a JSON object"))),
     }
 }
@@ -655,5 +660,87 @@ mod tests {
         assert!(!result.valid);
         let err = result.error.unwrap();
         assert!(err.contains("duplicate key `value`"), "{err}");
+    }
+
+    /// `long` is echoed in `err` only as its first `MAX_ECHO_CHARS`
+    /// characters and `…`, so the error stays short (#473).
+    fn assert_bounded(err: &str, long: &str) {
+        use crate::did::MAX_ECHO_CHARS;
+        let cut: String = long.chars().take(MAX_ECHO_CHARS).collect();
+        assert!(err.contains(&format!("{cut}…")), "{err}");
+        assert!(!err.contains(long), "echoed whole: {} chars", err.len());
+        assert!(err.chars().count() < 4 * MAX_ECHO_CHARS, "{} chars", err.chars().count());
+    }
+
+    /// The issuer is read from the payload before the signature is checked,
+    /// and the document's id comes from whoever served it: a mismatch names
+    /// both, each cut to the bound (#473).
+    #[test]
+    fn verify_with_bounds_the_issuer_and_document_id_it_echoes() {
+        let long_id = format!("did:web:{}", "d".repeat(10_000));
+        let mut doc = DidDocument::for_did_key(&alice().did());
+        doc.id.clone_from(&long_id);
+        let err = verify_with(&jwt(), &doc).unwrap_err().to_string();
+        assert_bounded(&err, &long_id);
+        assert!(err.contains(&format!("but the issuer is `{}`", alice().did().as_str())), "{err}");
+
+        let long_issuer = format!("did:web:{}", "i".repeat(10_000));
+        let (header, mut payload) = segments(&jwt());
+        payload["issuer"] = Json::String(long_issuer.clone());
+        let forged = forge(&header, &payload, &alice());
+        let key_doc = DidDocument::for_did_key(&alice().did());
+        let err = verify_with(&forged, &key_doc).unwrap_err().to_string();
+        assert_bounded(&err, &long_issuer);
+        assert!(err.contains(&format!("the DID document is for `{}`", key_doc.id)), "{err}");
+
+        // Both long: both cut, still both named.
+        let err = verify_with(&forged, &doc).unwrap_err().to_string();
+        assert_bounded(&err, &long_id);
+        assert_bounded(&err, &long_issuer);
+    }
+
+    /// A header `alg` and a duplicate key's name are the JWT's own text,
+    /// echoed before the signature is checked: both are cut (#473).
+    #[test]
+    fn header_and_decode_errors_bound_what_they_echo() {
+        let (mut header, payload) = segments(&jwt());
+        let long_alg = "A".repeat(10_000);
+        header["alg"] = Json::String(long_alg.clone());
+        let err = verify(&forge(&header, &payload, &alice())).unwrap_err().to_string();
+        assert_bounded(&err, &long_alg);
+
+        let (header, payload) = segments(&jwt());
+        let long_key = "k".repeat(10_000);
+        let twice = payload.to_string().replacen('{', &format!(r#"{{"{long_key}":1,"{long_key}":2,"#), 1);
+        let err = verify(&forge_text(&header.to_string(), &twice, &alice())).unwrap_err().to_string();
+        assert!(err.contains("the payload is not valid: duplicate key `k"), "{err}");
+        // The decode error is cut whole, so less of the key shows.
+        let shown = crate::did::bounded(err.split_once("is not valid: ").unwrap().1).into_owned();
+        assert!(err.ends_with(&shown) && shown.ends_with('…'), "{err}");
+        assert!(err.chars().count() < 4 * crate::did::MAX_ECHO_CHARS, "{} chars", err.chars().count());
+    }
+
+    /// Signing as a document whose id is not the atom's source names both,
+    /// each cut to the bound, as `did::sign_atom_as` does (#431, #473).
+    #[test]
+    fn signing_errors_bound_the_document_id_and_source() {
+        let long_id = format!("did:web:{}", "d".repeat(10_000));
+        let mut doc = web_doc(&alice());
+        doc.id.clone_from(&long_id);
+        let err = sign_atom_as(&atom(), &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap_err().to_string();
+        assert_bounded(&err, &long_id);
+        assert!(err.contains(&format!("atom source `{}`", atom().source)), "{err}");
+
+        let mut long_atom = atom();
+        long_atom.source.clone_from(&long_id);
+        let err = sign_atom_as(&long_atom, &Keypair::from_seed(&[9; 32]), &doc, Timestamp::UNIX_EPOCH)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not an assertionMethod key of"), "{err}");
+        assert_bounded(&err, &long_id);
+
+        // The did:key signer names the source it refused, cut too.
+        let err = sign_atom(&long_atom, &alice(), Timestamp::UNIX_EPOCH).unwrap_err().to_string();
+        assert_bounded(&err, &long_id);
     }
 }
