@@ -557,7 +557,8 @@ mod tests {
     /// own next version (`v2`). The first run then checks the fork against
     /// `v2`, as the cache holds it now, not against the `v1` it read first,
     /// and keeps `v2`. (Without the lock it cached the fork before `v2`
-    /// existed, and used it: the 300 ms only makes that ordering certain.)
+    /// existed, and used it: the 300 ms makes that ordering likely. With
+    /// the lock the test passes in any ordering.)
     #[test]
     fn racing_webvh_caches_keep_the_log_cached_meanwhile() {
         let tmp = tempfile::tempdir().unwrap();
