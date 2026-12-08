@@ -141,8 +141,8 @@ pub enum KeyCommand {
         #[arg(default_value = "default", value_parser = parse_key_name)]
         name: String,
         /// Replace an existing key with the same name (refuses an update key
-        /// of the name's did:webvh identity: rotate it with `trust did webvh
-        /// rotate` instead)
+        /// of a did:webvh identity of the name, current or replaced: rotate
+        /// the current one's with `trust did webvh rotate` instead)
         #[arg(long)]
         force: bool,
     },
@@ -166,8 +166,8 @@ pub enum KeyCommand {
         #[arg(default_value = "default", value_parser = parse_key_name)]
         name: String,
         /// Replace an existing key with the same name (refuses an update key
-        /// of the name's did:webvh identity: rotate it with `trust did webvh
-        /// rotate` instead)
+        /// of a did:webvh identity of the name, current or replaced: rotate
+        /// the current one's with `trust did webvh rotate` instead)
         #[arg(long)]
         force: bool,
     },
