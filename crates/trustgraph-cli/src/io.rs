@@ -162,7 +162,13 @@ pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// [`write_atomic_keeping`] checks it (#333, #350), so no directory is made
 /// through another user's link.
 pub fn create_dir_keeping(dir: &Path) -> io::Result<()> {
-    check_path_as(dir, caller_uid())?;
+    create_dir_keeping_as(dir, caller_uid())
+}
+
+/// [`create_dir_keeping`] for the user `uid` (see [`link_target_as`]): the
+/// whole path is checked before any directory is made.
+fn create_dir_keeping_as(dir: &Path, uid: u32) -> io::Result<()> {
+    check_path_as(dir, uid)?;
     fs::create_dir_all(dir)
 }
 
@@ -225,18 +231,31 @@ fn link_target_as(path: &Path, uid: u32) -> io::Result<PathBuf> {
 /// its start (the current directory for a relative path), and each link
 /// met, in a directory of `path`, at `path` itself, or inside a link's
 /// target, is checked in the directory it really sits in, then followed.
-/// The walk ends at the first component that does not exist yet (nothing
-/// past it can be a link) and gives up after 40 links, as Linux does. Only
+/// Past a component that does not exist yet nothing can be a link, so the
+/// walk goes on lexically there: a `..` returns to the directory before it,
+/// where the checks resume, so `missing/../link` checks `link` before any
+/// directory is made (#350). Gives up after 40 links, as Linux does. Only
 /// checks: the caller still names the file as it was given.
 #[cfg(unix)]
 fn check_path_as(path: &Path, uid: u32) -> io::Result<()> {
     use std::path::Component;
     // `done` holds no link: each one met was followed.
     let mut done = PathBuf::new();
+    // How many of `done`'s last components do not exist yet: each is a
+    // directory still to be made, never a link.
+    let mut missing = 0usize;
     let mut todo: Vec<PathBuf> = path.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect();
     let mut links = 0;
     while let Some(next) = todo.pop() {
         match next.components().next() {
+            Some(Component::Normal(name)) if missing > 0 => {
+                done.push(name);
+                missing += 1;
+            }
+            Some(Component::ParentDir) if missing > 0 => {
+                done.pop();
+                missing -= 1;
+            }
             Some(Component::Normal(name)) => {
                 let here = done.join(name);
                 match fs::symlink_metadata(&here) {
@@ -256,7 +275,10 @@ fn check_path_as(path: &Path, uid: u32) -> io::Result<()> {
                         todo.extend(target.components().rev().map(|c| PathBuf::from(c.as_os_str())));
                     }
                     Ok(_) => done = here,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        done = here;
+                        missing = 1;
+                    }
                     Err(e) => return Err(e),
                 }
             }
@@ -787,6 +809,65 @@ mod tests {
         check_path_as(&dir.path().join("elsewhere"), other).unwrap();
         let err = check_path_as(&dir.path().join("loop-a").join("x"), other).unwrap_err();
         assert!(err.to_string().contains("too many levels of symbolic links"), "{err}");
+    }
+
+    // Past a directory that does not exist yet the walk goes on (#350): a
+    // `..` returns to where the checks resume, so another user's link
+    // reached as `missing/../link` is refused before any directory is made,
+    // and plain paths through a missing directory still pass.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_past_a_missing_directory_and_dot_dot_is_checked_first() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        struct Cleanup<'a>(&'a Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let other = caller_uid().wrapping_add(1);
+        for path in [
+            dir.path().join("missing").join("..").join("file"),
+            dir.path().join("missing").join("deeper").join("..").join("..").join("x"),
+            dir.path().join("missing").join("..").join("..").join("x"),
+            dir.path().join("missing").join(".").join("deeper").join("x"),
+        ] {
+            check_path_as(&path, other).unwrap();
+        }
+        symlink("loop-b", dir.path().join("loop-a")).unwrap();
+        symlink("loop-a", dir.path().join("loop-b")).unwrap();
+        let err = check_path_as(&dir.path().join("missing").join("..").join("loop-a").join("x"), other).unwrap_err();
+        assert!(err.to_string().contains("too many levels of symbolic links"), "{err}");
+
+        let tmp = Path::new("/tmp");
+        let Ok(dir_meta) = fs::metadata(tmp) else {
+            eprintln!("skipped: no /tmp");
+            return;
+        };
+        let me = caller_uid();
+        if dir_meta.mode() & 0o1002 != 0o1002 || dir_meta.uid() == me {
+            eprintln!("skipped: /tmp is not sticky and world-writable, or this test runs as its owner");
+            return;
+        }
+        let trap = tempfile::tempdir().unwrap();
+        let tag = format!("{}-{}", std::process::id(), me);
+        let link = tmp.join(format!("trust-io-missing-test-{tag}"));
+        let new = tmp.join(format!("trust-io-missing-new-{tag}"));
+        let _ = fs::remove_file(&link);
+        symlink(trap.path(), &link).unwrap();
+        let _cleanup = Cleanup(&link);
+        let sub = new.join("..").join(link.file_name().unwrap()).join("sub");
+        for err in [
+            check_path_as(&sub, other).unwrap_err(),
+            create_dir_keeping_as(&sub, other).unwrap_err(),
+            create_keeping_as(&sub.join("did.jsonl"), b"x", other).unwrap_err(),
+        ] {
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+            assert!(err.to_string().contains(&link.display().to_string()), "{err}");
+        }
+        assert!(!new.exists(), "no directory was made");
+        assert_eq!(names_in(trap.path()), Vec::<String>::new(), "nothing was made through the link");
     }
 
     // The protected_symlinks rule by modes and owners (#333): only a sticky

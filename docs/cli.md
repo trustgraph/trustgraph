@@ -252,7 +252,8 @@ refuse it (unless that user also owns the directory). This holds for every
 link on the way to the file, not only the file's own: one standing for a
 directory in the path (`/tmp/x` in `-o /tmp/x/did.jsonl`, or `DIR` itself
 for `trust publish -o DIR`), or met inside another link's target. It is
-checked before any missing directory is made.
+checked before any missing directory is made, also past one
+(`-o /tmp/new/../x/did.jsonl` checks `/tmp/x` before making `/tmp/new`).
 
 See [identity](identity.md) for how these fit together.
 
