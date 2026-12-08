@@ -872,3 +872,99 @@ fn control_characters_in_a_credential_never_reach_verify_stdout() {
     assert!(result["error"].as_str().unwrap().contains(r"\u{9b}2K\u{202e}"), "{result}");
     assert!(!stdout.contains('\u{9b}') && !stdout.contains('\u{202e}'), "{stdout:?}");
 }
+
+/// Creates the default key and its did:webvh identity, with pre-rotation,
+/// writing the log to `did.jsonl`; then leaves the state of a `create` that
+/// stopped after saving the identity (#344, S-4): the committed next key is
+/// still `dids/default.next.created.key.json`. Returns that file's text.
+fn stopped_create(env: &Env) -> String {
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log.to_str().unwrap()]].concat(), "");
+    std::fs::rename(env.file("dids/default.next.key.json"), env.file("dids/default.next.created.key.json")).unwrap();
+    env.read("dids/default.next.created.key.json")
+}
+
+/// The `did` of a key file's text.
+fn key_did(text: &str) -> Json {
+    serde_json::from_str::<Json>(text).unwrap()["did"].clone()
+}
+
+/// #344 (S-4): `rotate` finishes a `create` that stopped after saving the
+/// identity: it rotates to the key left in `NAME.next.created`.
+#[test]
+fn did_webvh_rotate_finishes_a_create_that_stopped() {
+    let env = Env::new();
+    let created = stopped_create(&env);
+    let log = env.file("did.jsonl");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log.to_str().unwrap()], "");
+    assert_eq!(key_did(&env.read("keys/default.json")), key_did(&created), "it rotates to the created key");
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+    assert!(env.file("dids/default.next.key.json").exists(), "the fresh next key is committed");
+}
+
+/// #344 (S-4): a `create --force --prerotate` never replaces the next key a
+/// stopped `create` left in `NAME.next.created`, even when its own `-o`
+/// write then fails: the identity it would replace can still rotate.
+#[test]
+fn did_webvh_create_force_never_replaces_a_created_next_key() {
+    let env = Env::new();
+    let created = stopped_create(&env);
+    let dir = env.file("adir");
+    std::fs::create_dir(&dir).unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.org", "--force", "--prerotate", "-o"];
+    env.cmd()
+        .args([&args[..], &[dir.to_str().unwrap()]].concat())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("default.next.created.key.json"));
+    assert_eq!(env.read("dids/default.next.created.key.json"), created, "the created next key is kept");
+    let log = env.file("did.jsonl");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log.to_str().unwrap()], "");
+    assert_eq!(key_did(&env.read("keys/default.json")), key_did(&created));
+}
+
+/// #344 (S-4): a `create --force` that succeeds moves the next key a
+/// stopped `create` left in `NAME.next.created` aside with the identity it
+/// replaces. The fresh next key of a `create --force --prerotate` is the
+/// new identity's: it is not moved aside with the old one.
+#[test]
+fn did_webvh_create_force_moves_a_created_next_key_aside() {
+    let env = Env::new();
+    let created = stopped_create(&env);
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let create = ["did", "webvh", "create", "--force", "--version-time", "2026-02-01T00:00:00Z", "-o", log];
+    env.run(&[&create[..], &["--domain", "example.org"]].concat(), "");
+    let aside = env.read("dids/default.replaced-1.next.created.key.json");
+    assert_eq!(key_did(&aside), key_did(&created), "kept with its identity");
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+
+    env.run(&[&create[..], &["--domain", "example.net", "--prerotate"]].concat(), "");
+    assert!(env.file("dids/default.replaced-2.json").exists());
+    assert!(!env.file("dids/default.replaced-2.next.created.key.json").exists(), "the fresh key stays");
+    assert!(!env.file("dids/default.next.created.key.json").exists());
+    let next = env.read("dids/default.next.key.json");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log], "");
+    assert_eq!(key_did(&env.read("keys/default.json")), key_did(&next), "the new identity rotates to it");
+}
+
+/// #344 (S-4): `did web create --force` moves the identity it replaces, and
+/// its kept keys, aside to `dids/NAME.replaced-N.*`.
+#[test]
+fn did_web_create_force_moves_the_old_identity_aside() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "-o"];
+    env.run(&[&args[..], &[log.to_str().unwrap()]].concat(), "");
+    let identity = env.read("dids/default.json");
+    let next = env.read("dids/default.next.key.json");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--domain", "example.org", "--force", "-o", doc.to_str().unwrap()], "");
+    assert_eq!(env.read("dids/default.replaced-1.json"), identity);
+    assert_eq!(key_did(&env.read("dids/default.replaced-1.next.key.json")), key_did(&next));
+    assert!(!env.file("dids/default.next.key.json").exists());
+    assert_eq!(env.json(&["did", "show"], "")[0]["did"], "did:web:example.org");
+}

@@ -77,6 +77,10 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
 - `--force` replaces the key's identity. Once the log is written, the old
   identity and its kept keys move to `dids/NAME.replaced-N.*`: its next key
   may be the only copy of the key its published log commits to.
+  `--prerotate` stops, and writes nothing, while
+  `dids/NAME.next.created.key.json` (left by a `create` that stopped) is
+  there: move it aside, or rename it to `NAME.next.key.json` if the
+  current log commits to it.
 
 `trust did show` prints the DID and where to publish the log:
 

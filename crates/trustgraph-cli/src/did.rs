@@ -113,7 +113,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             let did = WebDid::new(None, &host, port, &path)?;
             let document = webvh::identity_document(&did.to_string(), &keypair.public(), 1);
             let to_stdout = publish(&output, &(serde_json::to_string_pretty(&document)? + "\n"), out)?;
-            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old)).transpose()?;
+            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, None)).transpose()?;
             home.save_identity(&name, &Identity { did: did.to_string(), did_log: None, did_document: Some(document) })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
             if !to_stdout {
@@ -148,12 +148,22 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             // write fails (#344): the new next key is saved under its own
             // name, and the old identity and its keys are copied aside
             // before the new one is saved and the old files are removed.
+            // `NAME.next.created` is never replaced: one a `create` left
+            // (it stopped after the publish) may be the only copy of the key
+            // a published log commits to, and `rotate` finishes from it.
             let created_stem = format!("{name}.next.created");
             if let Some(next) = &next {
+                if home.load_identity_key(&created_stem)?.is_some() {
+                    bail!(
+                        "dids/{created_stem}.key.json holds the next key of a `create` that stopped; if the log of \
+                         key `{name}`'s identity commits to it, rename it to dids/{name}.next.key.json, else move \
+                         it aside, to create"
+                    );
+                }
                 home.save_identity_key(&created_stem, next)?;
             }
             let to_stdout = publish(&output, &log, out)?;
-            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old)).transpose()?;
+            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, next.as_ref())).transpose()?;
             home.save_identity(&name, &Identity { did: did.clone(), did_log: Some(log), did_document: None })?;
             moved.map(|moved| moved.finish(home)).transpose()?;
             if let Some(next) = &next {
@@ -310,8 +320,10 @@ struct ReplacedIdentity {
 impl ReplacedIdentity {
     /// Copies `identity`, the identity of key `name`, and its keys aside.
     /// The identity is copied last, so a free `N` never holds a partial copy
-    /// that a later run could take for a whole one.
-    fn copy(home: &Home, name: &str, identity: &Identity) -> Result<Self> {
+    /// that a later run could take for a whole one. `fresh` is the next key
+    /// the new identity commits to, already saved: it is not the old
+    /// identity's, so it is neither copied nor removed.
+    fn copy(home: &Home, name: &str, identity: &Identity, fresh: Option<&Keypair>) -> Result<Self> {
         let mut n = 1;
         while home.load_identity(&format!("{name}.replaced-{n}"))?.is_some() {
             n += 1;
@@ -320,7 +332,10 @@ impl ReplacedIdentity {
         let mut stems = Vec::new();
         for suffix in kept_key_suffixes(home, name)? {
             let stem = format!("{name}.{suffix}");
-            if let Some(key) = home.load_identity_key(&stem)? {
+            let key = home.load_identity_key(&stem)?;
+            let is_fresh =
+                |key: &Keypair| fresh.is_some_and(|f| f.public().to_multibase() == key.public().to_multibase());
+            if let Some(key) = key.filter(|key| !is_fresh(key)) {
                 let to = format!("{aside}.{suffix}");
                 match home.load_identity_key(&to)? {
                     Some(kept) if kept.public().to_multibase() != key.public().to_multibase() => {
@@ -343,9 +358,10 @@ impl ReplacedIdentity {
 }
 
 /// The suffixes of the keys kept for the identity of key `name`: `next`,
-/// `next.pending` and each `retired-N` (`dids/NAME.<suffix>.key.json`).
+/// `next.pending`, `next.created` and each `retired-N`
+/// (`dids/NAME.<suffix>.key.json`).
 fn kept_key_suffixes(home: &Home, name: &str) -> Result<Vec<String>> {
-    let mut suffixes = vec!["next".to_owned(), "next.pending".to_owned()];
+    let mut suffixes = vec!["next".to_owned(), "next.pending".to_owned(), "next.created".to_owned()];
     let entries = match fs::read_dir(home.dids_dir()) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(suffixes),
