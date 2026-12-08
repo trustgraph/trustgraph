@@ -403,10 +403,25 @@ write `trust` did not finish, is likely the other link: remove that), or a
 file or directory there that others
 can write (group- or world-writable: `chmod go-w` it). Commands that use
 it stop with an error naming it, and `trust key list` skips a key file with
-a warning; have it removed. A key file or identity record that is not a
+a warning; have it removed. A command that writes a key or identity there
+(`trust key new`, `trust did webvh rotate`, …) makes a `keys/` or `dids/`
+of yours that others can write private instead, and warns on stderr,
+naming it and its old mode: until then someone else could have renamed or
+replaced the files in it, so check the keys in it. A key file or identity record that is not a
 regular file (a FIFO, a device, a directory) is refused, with an error
 naming it; `trust key list`, which reads only key files, refuses such a key
 file too. `trust` never waits on a FIFO there.
+
+**macOS ACLs (interim, until #439 lands).** These checks read only a file's
+owner and its mode bits, not an access control list (ACL). On macOS an ACL
+is kept apart from the mode: an entry on the home, on `keys/` or `dids/`, or
+on a file in them (often inherited from a directory above the home) can let
+other users read or change it while the mode says `0600` or `0700`, and
+every check passes. `trust` does not clear or refuse such an entry yet. To
+see ACLs, run `ls -lde <home>` and `ls -le <home> <home>/keys <home>/dids`:
+an entry is a numbered line under the file. To clear them, run
+`chmod -N <path>`, or `chmod -R -N <home>` for the whole home.
+
 A key file
 is written whole: `trust` writes a temporary file (`.NAME.json.*.tmp`)
 beside it, syncs it, and renames it over the old one,

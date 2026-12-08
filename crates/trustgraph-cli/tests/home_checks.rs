@@ -105,6 +105,50 @@ fn a_hard_link_in_the_home_is_refused_and_its_file_left_as_it_was() {
     assert_eq!(fs::read(&outside).unwrap(), bytes);
 }
 
+/// #443: a directory at `keys/NAME.json` (two or more links, as every
+/// directory has) is refused by `key list` as not a regular file, not
+/// skipped as a file with another hard link.
+#[test]
+fn key_list_refuses_a_directory_at_a_key_file_as_not_a_regular_file() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    fs::create_dir(env.file("keys/other.json")).unwrap();
+    let err = env.cmd(&["key", "list"]).assert().failure().get_output().stderr.clone();
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("other.json: it is not a regular file") && !err.contains("hard links"), "{err}");
+}
+
+/// #443: `key new` makes a `keys/` that others can write private, and
+/// warns, naming it and its old mode; one others can only read or enter is
+/// made private without a word.
+#[test]
+fn key_new_warns_when_it_makes_a_keys_directory_others_can_write_private() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let mode = || fs::metadata(env.file("keys")).unwrap().permissions().mode() & 0o7777;
+    let key_new = |name: &str| {
+        let err = env.cmd(&["key", "new", name]).assert().success().get_output().stderr.clone();
+        String::from_utf8(err).unwrap()
+    };
+
+    env.chmod("home/keys", 0o777);
+    let err = key_new("other");
+    let keys = env.file("keys");
+    assert!(err.contains(&format!("warning: {} was group- or world-writable (mode 0777)", keys.display())), "{err}");
+    assert_eq!(mode(), 0o700);
+    env.run(&["key", "list"], "");
+
+    env.chmod("home/keys", 0o755);
+    let err = key_new("third");
+    assert!(!err.contains("writable"), "{err}");
+    assert_eq!(mode(), 0o700);
+
+    env.chmod("home/keys", 0o770);
+    let err = key_new("fourth");
+    assert!(err.contains("was group- or world-writable (mode 0770)"), "{err}");
+    assert_eq!(mode(), 0o700);
+}
+
 /// S-5: a symbolic link at a stray `dids/NAME.next.key.json` is refused by
 /// `did webvh create --force`, not followed and copied aside.
 #[test]

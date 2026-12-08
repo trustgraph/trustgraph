@@ -12,11 +12,10 @@
 //!
 //! This module only computes URLs; fetching them is up to the caller.
 
-use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
-use super::split_did_url;
+use super::{bounded, split_did_url};
 use crate::{Error, Result};
 
 /// Length of a `did:webvh` SCID: a base58btc SHA2-256 multihash (`Qm…`).
@@ -24,8 +23,6 @@ const SCID_LEN: usize = 46;
 /// The longest DNS label, in characters (RFC 1035 §2.3.4).
 const MAX_LABEL_LEN: usize = 63;
 const BASE58_ALPHABET: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-/// The most characters of an input an error message repeats (#431).
-const MAX_ECHO_CHARS: usize = 100;
 
 /// A parsed `did:web` or `did:webvh` DID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -265,16 +262,6 @@ fn percent_decode(s: &str) -> std::result::Result<String, String> {
     String::from_utf8(out).map_err(|_| format!("`{}` is not UTF-8", bounded(s)))
 }
 
-/// `s` for an error message: whole if it has at most [`MAX_ECHO_CHARS`]
-/// characters, else its first [`MAX_ECHO_CHARS`] and `…`. So an input of
-/// any length gives an error of bounded length (#431).
-fn bounded(s: &str) -> Cow<'_, str> {
-    match s.char_indices().nth(MAX_ECHO_CHARS) {
-        None => Cow::Borrowed(s),
-        Some((end, _)) => Cow::Owned(format!("{}…", &s[..end])),
-    }
-}
-
 /// Percent-encodes everything except RFC 3986 unreserved characters, with
 /// uppercase hex digits.
 fn percent_encode(s: &str) -> String {
@@ -360,6 +347,7 @@ fn punycode(input: &[char]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::did::MAX_ECHO_CHARS;
 
     const SCID: &str = "Qmdxt11AjZewCNXX69bpEDobgjySeZ7eFwjf4tgpF6p2Dg";
 
