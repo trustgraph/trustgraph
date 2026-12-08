@@ -216,3 +216,83 @@ fn a_signed_twice_atom_stays_until_every_credential_is_replaced() {
     carol.run(&["add"], &drops_first);
     assert_eq!(typo_current(&carol), [false, false], "every credential is replaced");
 }
+
+/// Alice signs one atom twice and adds both credentials; returns the two
+/// credentials and a signed correction that replaces the first.
+fn alice_signs_twice_and_replaces_the_first(alice: &User) -> (String, String, String) {
+    let atom = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9"], "");
+    let first = alice.run(&["sign", "--created", "2026-01-01T00:00:00Z"], &atom);
+    let second = alice.run(&["sign", "--created", "2026-01-02T00:00:00Z"], &atom);
+    let id = alice.run(&["id", "--credential"], &first);
+    let drops_first =
+        alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", id.trim(), "--sign"], "");
+    (first, second, drops_first)
+}
+
+/// #296: `publish` ships a live credential for each atom (the record's own,
+/// else another one not replaced), so a follower's lens matches the
+/// owner's: an atom the owner still sees through its second credential is
+/// not withdrawn for the follower.
+#[test]
+fn a_follower_sees_an_atom_the_owner_still_sees_through_another_credential() {
+    let (alice, bob) = (User::new(), User::new());
+    let (first, second, drops_first) = alice_signs_twice_and_replaces_the_first(&alice);
+    for credential in [&first, &second, &drops_first] {
+        assert_eq!(alice.json_lines(&["add"], credential)[0]["added"], true);
+    }
+    let mut owner = alice.targets(&["lens", "--topic", "sushi"]);
+    owner.sort();
+    assert_eq!(owner, [FIXED, TYPO], "the second credential keeps the atom for Alice");
+
+    let dir = tempfile::tempdir().unwrap();
+    alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    bob.run(&["follow", dir.path().to_str().unwrap()], "");
+    for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+        let mut follower: Vec<String> = bob.targets(args).into_iter().filter(|t| t != &alice.did).collect();
+        follower.sort();
+        assert_eq!(follower, owner, "{args:?}");
+    }
+}
+
+/// #296: under `--signed-only` another stored credential keeps an atom
+/// current only when it verifies; a tampered one is ignored with a warning.
+#[test]
+fn signed_only_ignores_another_credential_that_does_not_verify() {
+    let (alice, bob) = (User::new(), User::new());
+    let (first, second, drops_first) = alice_signs_twice_and_replaces_the_first(&alice);
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    for credential in [&first, &second, &drops_first] {
+        assert_eq!(bob.json_lines(&["add"], credential)[0]["added"], true);
+    }
+    let lens = ["lens", "--topic", "sushi", "--signed-only"];
+    assert!(bob.targets(&lens).contains(&TYPO.to_owned()), "the second credential is live");
+
+    // Tamper with the second credential's proof in Bob's store.
+    let second: Json = serde_json::from_str(&second).unwrap();
+    let lines: Vec<String> = fs::read_to_string(bob.store())
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut stored: Json = serde_json::from_str(line).unwrap();
+            if stored["credential"] == second {
+                let proof = stored["credential"]["proof"]["proofValue"].as_str().unwrap().to_owned();
+                let last = if proof.ends_with('2') { '3' } else { '2' };
+                stored["credential"]["proof"]["proofValue"] = json!(format!("{}{last}", &proof[..proof.len() - 1]));
+            }
+            stored.to_string()
+        })
+        .collect();
+    fs::write(bob.store(), lines.join("\n") + "\n").unwrap();
+
+    let out = bob.cmd().args(lens).assert().success().get_output().clone();
+    let targets: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Json>(l).unwrap()["target"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!targets.contains(&TYPO.to_owned()), "{targets:?}");
+    assert!(targets.contains(&FIXED.to_owned()), "{targets:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("warning: ignored another credential of stored atom"), "{stderr}");
+}
