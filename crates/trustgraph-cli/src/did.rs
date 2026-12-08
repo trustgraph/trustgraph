@@ -367,12 +367,15 @@ fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
 /// (`--prerotate`) or leave it beside an identity that does not commit to
 /// it, and it may be the only copy of the key a published log commits to.
 /// The caller removes or replaces the stray file only after the new
-/// identity is saved, so a failure on the way keeps it where it was.
+/// identity is saved, so a failure on the way keeps it where it was. Each
+/// symbolic link on the way to the copy is checked first
+/// ([`crate::io::check_path`], #372), as for every key file written.
 fn keep_a_stray_next_key(home: &Home, name: &str, bytes: &[u8]) -> Result<()> {
     let aside = format!("{}.next", free_replaced_stem(home, name)?);
     let to = home.identity_key_path(&aside);
-    crate::io::write_new(&to, bytes, crate::io::FileMode::Private)
-        .with_context(|| format!("writing {}", to.display()))?;
+    let writing = || format!("writing {}", to.display());
+    crate::io::check_path(&to).with_context(writing)?;
+    crate::io::write_new(&to, bytes, crate::io::FileMode::Private).with_context(writing)?;
     eprintln!(
         "{}",
         crate::io::escape_controls(&format!(
@@ -589,6 +592,26 @@ fn publish<W: Write>(path: &Path, contents: &str, out: &mut Output<W>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #374: the copy of a stray next key is written only after the links
+    /// on its path pass the `-o` check (#372): through another user's link
+    /// in `/tmp` in a `--home` path nothing is written, and the error names
+    /// the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_stray_next_key_is_not_copied_through_another_users_link() {
+        let Some(tmp) = crate::io::TmpLink::new("stray-link-test") else { return };
+        let home = Home::new(Some(tmp.link.join("home"))).unwrap();
+        fs::create_dir_all(home.dids_dir()).unwrap();
+        let other = crate::io::AsUser::other();
+        let err = format!("{:#}", keep_a_stray_next_key(&home, "k", b"key").unwrap_err());
+        drop(other);
+        assert!(err.contains("refusing to follow the symbolic link"), "{err}");
+        assert!(err.contains(&tmp.link.display().to_string()), "{err}");
+        assert!(!home.identity_key_path("k.replaced-1.next").exists());
+        keep_a_stray_next_key(&home, "k", b"key").unwrap();
+        assert_eq!(fs::read(home.identity_key_path("k.replaced-1.next")).unwrap(), b"key", "the caller's own link");
+    }
 
     /// #374: a number is taken by any `dids/NAME.replaced-N.*` file, of
     /// that key only: `N` is read whole (`10` does not take `1`), and
