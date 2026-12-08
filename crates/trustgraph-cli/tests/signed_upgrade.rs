@@ -1,0 +1,154 @@
+//! End-to-end tests for #273: a signed record and an unsigned copy of the
+//! same atom share one ID. An unsigned copy stored first must not shut out
+//! the signed record: a later `add`, `follow` or `pull` of the signed one
+//! upgrades it, and an unsigned copy never shadows a signed one, whatever
+//! the order of the store's lines.
+
+#![allow(clippy::unwrap_used)] // Panicking is how tests fail.
+
+use std::fs;
+use std::path::PathBuf;
+
+use assert_cmd::Command;
+use serde_json::{Value as Json, json};
+use tempfile::TempDir;
+
+const TYPO: &str = "https://sushi.exmaple";
+const FIXED: &str = "https://sushi.example";
+
+/// One `trust` user, with their own home directory and key.
+struct User {
+    home: TempDir,
+    did: String,
+}
+
+impl User {
+    fn new() -> Self {
+        let mut user = Self { home: tempfile::tempdir().unwrap(), did: String::new() };
+        user.json_lines(&["key", "new"], "")[0]["did"].as_str().unwrap().clone_into(&mut user.did);
+        user
+    }
+
+    fn cmd(&self) -> Command {
+        let mut cmd = Command::cargo_bin("trust").unwrap();
+        cmd.env("TRUST_HOME", self.home.path()).env_remove("TRUST_KEY").env_remove("TRUST_OFFLINE");
+        cmd
+    }
+
+    fn run(&self, args: &[&str], stdin: &str) -> String {
+        let out = self.cmd().args(args).write_stdin(stdin).assert().success().get_output().stdout.clone();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn json_lines(&self, args: &[&str], stdin: &str) -> Vec<Json> {
+        self.run(args, stdin).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn store(&self) -> PathBuf {
+        self.home.path().join("atoms.ndjson")
+    }
+
+    fn targets(&self, args: &[&str]) -> Vec<String> {
+        self.json_lines(args, "").iter().map(|a| a["target"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+/// Alice signs a sushi rating with a typo in its target, then a correction
+/// that replaces it. Returns the correction, signed, and an unsigned copy of
+/// its atom (what an attacker gets by stripping the proof).
+fn alice_corrects_a_typo(alice: &User) -> (String, String) {
+    let typo = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let typo_id = alice.run(&["id", "--credential"], &typo);
+    let fixed =
+        alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", typo_id.trim(), "--sign"], "");
+    alice.run(&["add"], &format!("{typo}{fixed}"));
+    // The atom the credential holds, as Alice's store keeps it.
+    let stored = fs::read_to_string(alice.store()).unwrap();
+    let record: Json = stored
+        .lines()
+        .map(|l| serde_json::from_str::<Json>(l).unwrap())
+        .find(|r| r["atom"]["target"] == FIXED)
+        .unwrap();
+    let unsigned = record["atom"].to_string();
+    // The stripped copy is a valid atom with the same ID as the credential.
+    let unsigned_id = alice.run(&["id"], &unsigned);
+    let signed_id = alice.json_lines(&["verify"], &fixed)[0]["id"].clone();
+    assert_eq!(json!(unsigned_id.trim()), signed_id, "same atom, same id");
+    (fixed, format!("{unsigned}\n"))
+}
+
+#[test]
+fn follow_upgrades_an_unsigned_copy_already_stored() {
+    let (alice, bob) = (User::new(), User::new());
+    let (_, unsigned) = alice_corrects_a_typo(&alice);
+    let dir = tempfile::tempdir().unwrap();
+    alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
+
+    // Bob trusts Alice on sushi, and holds an unsigned copy of her correction.
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    let added = bob.json_lines(&["add"], &unsigned);
+    assert_eq!((added[0]["added"].clone(), added[0]["signed"].clone()), (json!(true), json!(false)));
+
+    // The feed's signed correction is added over the unsigned copy.
+    let followed = &bob.json_lines(&["follow", dir.path().to_str().unwrap()], "")[0];
+    assert_eq!((followed["atoms"].clone(), followed["added"].clone()), (json!(2), json!(2)), "{followed}");
+    let signed = bob.targets(&["query", "--signed-only", "--source", &alice.did]);
+    assert!(signed.contains(&FIXED.to_owned()), "{signed:?}");
+    // One record per atom, the signed one.
+    assert_eq!(bob.targets(&["query", "--source", &alice.did]).iter().filter(|t| *t == FIXED).count(), 1);
+
+    // The correction counts, so the rating Alice withdrew is gone.
+    let lens = bob.targets(&["lens", "--topic", "sushi"]);
+    assert!(lens.contains(&FIXED.to_owned()), "{lens:?}");
+    assert!(!lens.contains(&TYPO.to_owned()), "the withdrawn rating is still current: {lens:?}");
+
+    // The store only grew: the unsigned line is still there, before the signed one.
+    let lines = fs::read_to_string(bob.store()).unwrap();
+    assert_eq!(lines.lines().count(), 4, "{lines}");
+    // Reopened, the signed record still wins, and nothing more is added.
+    assert_eq!(bob.json_lines(&["add"], &unsigned)[0]["added"], false);
+    assert!(bob.targets(&["query", "--signed-only"]).contains(&FIXED.to_owned()));
+}
+
+#[test]
+fn add_of_the_signed_record_upgrades_and_an_unsigned_copy_never_shadows_it() {
+    let (alice, bob) = (User::new(), User::new());
+    let (fixed, unsigned) = alice_corrects_a_typo(&alice);
+
+    bob.run(&["add"], &unsigned);
+    let added = bob.json_lines(&["add"], &fixed);
+    assert_eq!((added[0]["added"].clone(), added[0]["signed"].clone()), (json!(true), json!(true)));
+    // A second signed copy and another unsigned one add nothing.
+    assert_eq!(bob.json_lines(&["add"], &fixed)[0]["added"], false);
+    assert_eq!(bob.json_lines(&["add"], &unsigned)[0]["added"], false);
+    assert_eq!(fs::read_to_string(bob.store()).unwrap().lines().count(), 2);
+    assert_eq!(bob.targets(&["query", "--signed-only"]), [FIXED]);
+
+    // Both in one batch, unsigned first, in a fresh home: both lines are
+    // written and the signed one wins.
+    let carol = User::new();
+    let added = carol.json_lines(&["add"], &format!("{unsigned}{fixed}"));
+    assert_eq!(added.iter().map(|a| a["added"].clone()).collect::<Vec<_>>(), [json!(true), json!(true)]);
+    assert_eq!(carol.targets(&["query", "--signed-only"]), [FIXED]);
+    assert_eq!(carol.targets(&["query"]), [FIXED]);
+}
+
+#[test]
+fn an_unsigned_line_after_the_signed_one_does_not_shadow_it() {
+    let (alice, bob) = (User::new(), User::new());
+    let (fixed, _) = alice_corrects_a_typo(&alice);
+    bob.run(&["add"], &fixed);
+
+    // Another process (or a hand edit) appends the unsigned copy after it.
+    let signed_line = fs::read_to_string(bob.store()).unwrap();
+    let mut record: Json = serde_json::from_str(signed_line.trim()).unwrap();
+    record.as_object_mut().unwrap().remove("credential").unwrap();
+    fs::write(bob.store(), format!("{signed_line}{record}\n")).unwrap();
+
+    assert_eq!(bob.targets(&["query", "--signed-only"]), [FIXED]);
+    assert_eq!(bob.targets(&["query"]), [FIXED]);
+    // An unsigned line before the signed one: the signed one still wins.
+    fs::write(bob.store(), format!("{record}\n{signed_line}")).unwrap();
+    assert_eq!(bob.targets(&["query", "--signed-only"]), [FIXED]);
+    assert_eq!(bob.targets(&["query"]), [FIXED]);
+}

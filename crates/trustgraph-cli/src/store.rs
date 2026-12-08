@@ -13,8 +13,14 @@
 //! never holds the same record twice. A command's records go in as one
 //! batch ([`Store::add_all`]): one append under one lock, cut back on a
 //! failed write, so a run stores all of its new records or none.
+//!
+//! A signed record and an unsigned copy of the same atom share one ID. A
+//! verified signed record upgrades an unsigned one already stored: it is
+//! appended and counts as added, and in memory it takes the unsigned one's
+//! place, whatever the order of their lines. An unsigned record never
+//! replaces or shadows a signed one.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -35,7 +41,8 @@ use trustgraph_core::{ContentId, Query, Record};
 pub struct Store {
     path: PathBuf,
     records: Vec<Record>,
-    ids: HashSet<ContentId>,
+    /// Each stored ID and its record's index in `records`.
+    ids: HashMap<ContentId, usize>,
     /// One message per skipped line, as printed on stderr.
     warnings: Vec<String>,
     /// The file ends without a newline, so the next append must add one first.
@@ -153,7 +160,7 @@ impl Store {
         let mut store = Self {
             path,
             records: Vec::new(),
-            ids: HashSet::new(),
+            ids: HashMap::new(),
             warnings: Vec::new(),
             unterminated: false,
             loaded: 0,
@@ -217,10 +224,28 @@ impl Store {
         // Strict: a duplicate key in the untyped `credential` is an error too.
         let record: Record =
             trustgraph_core::json::from_str_as(line).map_err(|e| format!("not a valid record: {e}"))?;
-        if self.ids.insert(record.id) {
+        self.keep(record);
+        Ok(())
+    }
+
+    /// True if `record` is new to the store: its ID is not stored, or only
+    /// an unsigned record holds it and `record` is signed.
+    fn is_new(&self, record: &Record) -> bool {
+        self.ids.get(&record.id).is_none_or(|&i| record.is_signed() && !self.records[i].is_signed())
+    }
+
+    /// Keeps `record` in memory if it is new ([`Store::is_new`]); a signed
+    /// record takes the place of the unsigned one with its ID.
+    fn keep(&mut self, record: Record) {
+        if !self.is_new(&record) {
+            return;
+        }
+        if let Some(&i) = self.ids.get(&record.id) {
+            self.records[i] = record;
+        } else {
+            self.ids.insert(record.id, self.records.len());
             self.records.push(record);
         }
-        Ok(())
     }
 
     /// The warnings for lines skipped when the store was opened, each naming
@@ -231,7 +256,8 @@ impl Store {
     }
 
     /// Adds a record. Returns `false` (and writes nothing) if an atom with
-    /// the same ID is already stored, by this process or another.
+    /// the same ID is already stored, by this process or another, unless the
+    /// stored one is unsigned and `record` is signed: that upgrade is added.
     ///
     /// Holds the store's lock file while it reads other processes' appends,
     /// checks and writes, waiting up to [`LOCK_TIMEOUT`] (or [`LOCK_TIMEOUT_ENV`]) for another process's lock.
@@ -242,13 +268,13 @@ impl Store {
     /// Adds a batch of records, all or none: one locked append of the whole
     /// batch. Returns, for each record in order, whether it was added
     /// (`false` for one already stored, by this process or another, or
-    /// earlier in the batch).
+    /// earlier in the batch; a signed record over an unsigned one is added).
     ///
     /// When the write fails partway, the file is cut back to its length
     /// before the write, so nothing of the batch stays stored. If even that
     /// fails, the error says so and names the bytes that may remain.
     pub fn add_all(&mut self, records: Vec<Record>) -> Result<Vec<bool>> {
-        if records.iter().all(|r| self.ids.contains(&r.id)) {
+        if !records.iter().any(|r| self.is_new(r)) {
             return Ok(vec![false; records.len()]);
         }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -256,8 +282,18 @@ impl Store {
         }
         let _lock = StoreLock::acquire(lock_path(&self.path), self.lock_timeout)?;
         self.refresh()?;
-        let mut batch = HashSet::new();
-        let added: Vec<bool> = records.iter().map(|r| !self.ids.contains(&r.id) && batch.insert(r.id)).collect();
+        // Each ID this batch adds, and whether its record there is signed.
+        let mut batch: HashMap<ContentId, bool> = HashMap::new();
+        let added: Vec<bool> = records
+            .iter()
+            .map(|r| {
+                let new = self.is_new(r) && batch.get(&r.id).is_none_or(|&signed| r.is_signed() && !signed);
+                if new {
+                    batch.insert(r.id, r.is_signed());
+                }
+                new
+            })
+            .collect();
         if batch.is_empty() {
             return Ok(added);
         }
@@ -299,8 +335,7 @@ impl Store {
         self.loaded = before + text.len() as u64;
         self.unterminated = false;
         for (record, _) in records.into_iter().zip(&added).filter(|(_, added)| **added) {
-            self.ids.insert(record.id);
-            self.records.push(record);
+            self.keep(record);
         }
         Ok(added)
     }
