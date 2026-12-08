@@ -472,29 +472,35 @@ impl Store {
     }
 
     /// Reads the copies file ([`copies_path`]) into the noted copies. A
-    /// missing file notes nothing. A line that does not parse is skipped,
-    /// with a warning on stderr when `warn` is set. Past
-    /// [`MAX_COPIES_PER_SIGNATURE`] for one atom and signature, a line is
-    /// not noted (#370), with one warning when `warn` is set.
+    /// missing file notes nothing. A line that is not valid UTF-8 or does
+    /// not parse is skipped (#371), with a warning when `warn` is set, given
+    /// as a skipped store line's is (`path:line: problem`, kept in
+    /// [`Store::warnings`]). Past [`MAX_COPIES_PER_SIGNATURE`] for one atom
+    /// and signature, a line is not noted (#370), with one warning when
+    /// `warn` is set.
     fn load_copies(&mut self, warn: bool) -> Result<()> {
         let path = copies_path(&self.path);
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         let mut dropped = 0;
-        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            match trustgraph_core::json::from_str_as::<CopyLine>(line) {
-                Ok(CopyLine { copy, atom, signature }) => {
+        for (n, line) in bytes.split(|&b| b == b'\n').enumerate() {
+            let problem = match copy_line(line) {
+                CopyText::Blank => continue,
+                CopyText::Note(CopyLine { copy, atom, signature }) => {
                     if !self.copies.contains_key(&copy) && !self.note(copy, (atom, Signature::Issuer(signature))) {
                         dropped += 1;
                     }
+                    continue;
                 }
-                Err(e) if warn => {
-                    eprintln!("warning: {}:{}: not a valid copy note: {e}; line skipped", path.display(), n + 1);
-                }
-                Err(_) => {}
+                CopyText::Bad(problem) => problem,
+            };
+            if warn {
+                let warning = format!("{}:{}: {problem}; line skipped", path.display(), n + 1);
+                eprintln!("warning: {warning}");
+                self.warnings.push(warning);
             }
         }
         if dropped > 0 && warn {
@@ -512,39 +518,45 @@ impl Store {
     /// left it, plus a line for each it does not hold yet, written whole
     /// ([`crate::io::write_atomic`]). At most [`MAX_COPIES_PER_SIGNATURE`]
     /// lines per atom and signature are written (#370), the file's first:
-    /// the rest are dropped, with one warning. A line that does not parse is
-    /// kept as it is. Call it only while holding the [`StoreLock`].
+    /// the rest are dropped, with one warning. A line that is not valid
+    /// UTF-8 or does not parse is kept as it is (#371). Call it only while
+    /// holding the [`StoreLock`].
     fn save_copies(&mut self) -> Result<()> {
         if self.unsaved.is_empty() {
             return Ok(());
         }
         let path = copies_path(&self.path);
-        let old = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let old = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         let mut counts: HashMap<(ContentId, String), usize> = HashMap::new();
         let mut written: HashSet<ContentId> = HashSet::new();
         let mut dropped = 0;
-        let mut text = String::with_capacity(old.len());
+        let mut text = Vec::with_capacity(old.len());
         let mut room = |line: &CopyLine| {
             let count = counts.entry((line.atom, line.signature.clone())).or_default();
             *count += 1;
             *count <= MAX_COPIES_PER_SIGNATURE
         };
-        for line in old.lines().filter(|l| !l.trim().is_empty()) {
-            if let Ok(note) = trustgraph_core::json::from_str_as::<CopyLine>(line) {
-                if !written.insert(note.copy) {
-                    continue;
+        for line in old.split(|&b| b == b'\n') {
+            match copy_line(line) {
+                CopyText::Blank => continue,
+                CopyText::Note(note) => {
+                    if !written.insert(note.copy) {
+                        continue;
+                    }
+                    if !room(&note) {
+                        dropped += 1;
+                        continue;
+                    }
                 }
-                if !room(&note) {
-                    dropped += 1;
-                    continue;
-                }
+                // Kept as it is, bytes that are not UTF-8 too (#371).
+                CopyText::Bad(_) => {}
             }
-            text.push_str(line);
-            text.push('\n');
+            text.extend_from_slice(line.strip_suffix(b"\r").unwrap_or(line));
+            text.push(b'\n');
         }
         for copy in std::mem::take(&mut self.unsaved) {
             let Some((atom, Signature::Issuer(signature))) = self.copies.get(&copy) else { continue };
@@ -556,8 +568,8 @@ impl Store {
                 dropped += 1;
                 continue;
             }
-            text.push_str(&serde_json::to_string(&note)?);
-            text.push('\n');
+            serde_json::to_writer(&mut text, &note)?;
+            text.push(b'\n');
         }
         if dropped > 0 {
             self.copies_dropped(&format!(
@@ -566,7 +578,7 @@ impl Store {
                 path.display()
             ));
         }
-        crate::io::write_atomic(&path, text.as_bytes(), crate::io::FileMode::Default)
+        crate::io::write_atomic(&path, &text, crate::io::FileMode::Default)
             .with_context(|| format!("writing {}", path.display()))
     }
 
@@ -606,7 +618,8 @@ impl Store {
     }
 
     /// The warnings this store gave: one per line skipped when it was opened,
-    /// naming the file and line (`path:line: problem`), and at most one per
+    /// in the store or its copies file ([`copies_path`], #371), naming the
+    /// file and line (`path:line: problem`), and at most one per
     /// command for copy notes past [`MAX_COPIES_PER_SIGNATURE`], naming the
     /// file (`path: problem`), at open or later. Callers see them on stderr.
     #[cfg(test)]
@@ -649,7 +662,7 @@ impl Store {
             return Ok(vec![false; records.len()]);
         }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let _lock = StoreLock::acquire(lock_path(&self.path), self.lock_timeout)?;
         self.refresh()?;
@@ -819,6 +832,30 @@ struct CopyLine {
     copy: ContentId,
     atom: ContentId,
     signature: String,
+}
+
+/// One line of the copies file ([`copies_path`]), read.
+enum CopyText {
+    /// Empty, or only whitespace.
+    Blank,
+    /// A copy note.
+    Note(CopyLine),
+    /// Not valid UTF-8, or not a copy note: why (#371).
+    Bad(String),
+}
+
+/// Reads one line of the copies file (split on `\n`; a `\r` before it is
+/// ignored, as [`str::lines`] would).
+fn copy_line(line: &[u8]) -> CopyText {
+    let Ok(line) = std::str::from_utf8(line) else { return CopyText::Bad("not valid UTF-8".to_owned()) };
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.trim().is_empty() {
+        return CopyText::Blank;
+    }
+    match trustgraph_core::json::from_str_as::<CopyLine>(line) {
+        Ok(note) => CopyText::Note(note),
+        Err(e) => CopyText::Bad(format!("not a valid copy note: {e}")),
+    }
 }
 
 /// The lock file for the store at `path`: the same name plus `.lock`.
@@ -1261,6 +1298,45 @@ mod tests {
         assert_eq!(reopened.held_copy(&id(signed)), None);
         fs::write(copies_path(&path), format!("not json\n{}", notes())).unwrap();
         assert_eq!(Store::open(&path).unwrap().held_copy(&id(copy)), signed.credential.as_ref(), "bad line skipped");
+    }
+
+    /// #371: a line of the copies file that is not valid UTF-8 does not stop
+    /// `open`: it is skipped, and so is a line that is not a copy note, each
+    /// with a warning given as a skipped store line's is (`path:line:
+    /// problem`, in [`Store::warnings`]). The next write keeps both lines
+    /// as they are.
+    #[test]
+    fn a_copies_line_that_is_not_utf8_or_a_note_is_skipped_with_a_warning() {
+        let records = signings_and_copies(1);
+        let (signed, copy) = (&records[0], &records[1]);
+        let id = |r: &Record| r.credential_id().unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        assert!(Store::open(&path).unwrap().add(signed.clone()).unwrap());
+        assert!(!Store::open(&path).unwrap().add(copy.clone()).unwrap());
+        let note = fs::read(copies_path(&path)).unwrap();
+        let bad = b"\xff\xfe not UTF-8\nnot json\r\n".to_vec();
+        fs::write(copies_path(&path), [bad.clone(), note].concat()).unwrap();
+
+        let mut store = Store::open(&path).unwrap();
+        let file = copies_path(&path).display().to_string();
+        assert_eq!(
+            store.warnings(),
+            [
+                format!("{file}:1: not valid UTF-8; line skipped"),
+                format!("{file}:2: not a valid copy note: expected ident at line 1 column 2; line skipped"),
+            ],
+        );
+        assert_eq!(store.held_copy(&id(copy)), signed.credential.as_ref(), "the note after them is read");
+
+        let another = copy_of(signed, 1);
+        assert!(!store.add(another.clone()).unwrap());
+        let notes = fs::read(copies_path(&path)).unwrap();
+        assert!(notes.starts_with(b"\xff\xfe not UTF-8\nnot json\n"), "kept: {}", String::from_utf8_lossy(&notes));
+        assert_eq!(notes.split(|&b| b == b'\n').count(), 5, "{}", String::from_utf8_lossy(&notes));
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.warnings().len(), 2, "{:?}", reopened.warnings());
+        assert_eq!(reopened.held_copy(&id(&another)), signed.credential.as_ref());
     }
 
     /// Alice's signings of one atom at these seconds (#370 tests).

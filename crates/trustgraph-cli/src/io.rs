@@ -196,9 +196,17 @@ pub fn read_keeping(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
 /// `trust publish -o DIR` or the directory of `did publish -o`'s file:
 /// each symbolic link on the way to `dir` is first checked as
 /// [`write_atomic_keeping`] checks it (#333, #350), so no directory is made
-/// through another user's link.
+/// through another user's link. Every directory made in the trust home
+/// (`--home`, `TRUST_HOME`: one the user names too) is made with it (#372).
 pub fn create_dir_keeping(dir: &Path) -> io::Result<()> {
     create_dir_keeping_as(dir, caller_uid())
+}
+
+/// Checks each symbolic link on the way to `path` as [`create_dir_keeping`]
+/// does, and makes nothing: for a caller that makes the last directory
+/// itself (a private one, #372).
+pub fn check_path(path: &Path) -> io::Result<()> {
+    check_path_as(path, caller_uid())
 }
 
 /// [`create_dir_keeping`] for the user `uid` (see [`link_target_as`]): the
@@ -344,11 +352,89 @@ fn check_path_as(_path: &Path, _uid: u32) -> io::Result<()> {
 }
 
 /// The caller's effective user id on Unix (0 elsewhere, where it is unused).
+/// In Unix tests, the user an `AsUser` guard names while it lives.
 fn caller_uid() -> u32 {
+    #[cfg(all(test, unix))]
+    if let Some(uid) = TEST_UID.with(std::cell::Cell::get) {
+        return uid;
+    }
     #[cfg(unix)]
     return rustix::process::geteuid().as_raw();
     #[cfg(not(unix))]
     0
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// The user [`caller_uid`] gives in tests on this thread, when set.
+    static TEST_UID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// In Unix tests: while it lives, the link checks on this thread ([`check_link`])
+/// act for another user, so a test can show a caller's own link refused
+/// where another user's would be (#372).
+#[cfg(all(test, unix))]
+pub(crate) struct AsUser(Option<u32>);
+
+#[cfg(all(test, unix))]
+impl AsUser {
+    /// Acts for a user other than the caller (its uid plus one).
+    pub(crate) fn other() -> Self {
+        let other = caller_uid().wrapping_add(1);
+        Self(TEST_UID.with(|uid| uid.replace(Some(other))))
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for AsUser {
+    fn drop(&mut self) {
+        TEST_UID.with(|uid| uid.set(self.0));
+    }
+}
+
+/// In tests: the caller's link in `/tmp` (sticky, world-writable and owned
+/// by root) to an empty directory, which another user ([`AsUser::other`])
+/// may not follow. The link is removed on drop, also when a test fails.
+#[cfg(all(test, unix))]
+pub(crate) struct TmpLink {
+    /// The link.
+    pub(crate) link: PathBuf,
+    /// The directory it names.
+    pub(crate) trap: tempfile::TempDir,
+}
+
+#[cfg(all(test, unix))]
+impl TmpLink {
+    /// `None`, saying so, where `/tmp` is not sticky and world-writable or
+    /// the test runs as its owner.
+    #[allow(clippy::unwrap_used)] // Panicking is how tests fail.
+    pub(crate) fn new(tag: &str) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata("/tmp").ok();
+        if !meta.is_some_and(|meta| meta.mode() & 0o1002 == 0o1002 && meta.uid() != caller_uid()) {
+            eprintln!("skipped: /tmp is not sticky and world-writable, or this test runs as its owner");
+            return None;
+        }
+        let trap = tempfile::tempdir().unwrap();
+        let link = Path::new("/tmp").join(format!("trust-{tag}-{}-{}", std::process::id(), caller_uid()));
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(trap.path(), &link).unwrap();
+        Some(Self { link, trap })
+    }
+
+    /// The names in the directory the link names: nothing was made through
+    /// the link while they are none.
+    #[allow(clippy::unwrap_used)] // Panicking is how tests fail.
+    pub(crate) fn made(&self) -> Vec<String> {
+        fs::read_dir(self.trap.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for TmpLink {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.link);
+    }
 }
 
 /// Refuses to follow the symbolic link at `link` (whose own metadata is

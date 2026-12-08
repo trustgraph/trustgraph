@@ -11,7 +11,7 @@ These work with every command, before or after its name
 
 | flag | env var | what it does |
 | :--- | :--- | :--- |
-| `--home <DIR>` | `TRUST_HOME` | Directory for keys, contacts and the local store. Default: the platform data directory (`trust info` shows it) |
+| `--home <DIR>` | `TRUST_HOME` | Directory for keys, contacts and the local store. Default: the platform data directory (`trust info` shows it). A directory `trust` makes in it, or the home itself, is made only after the links on its path pass the `-o` link check (see [Identity](#identity-trust-did), the `-o` files) |
 | `--pretty` | | Pretty-print JSON output |
 | `--offline` | `TRUST_OFFLINE` | Never use the network: resolve `did:web` and `did:webvh` DIDs from the cache only, and follow or pull local feeds only |
 | `-h`, `--help` | | Print help (`--help` is longer than `-h` where a command has long help) |
@@ -185,7 +185,10 @@ same way. At most 16 copies are noted for one signature of an atom, so a
 feed of copies cannot grow that file without end: a later copy is not
 noted (a `replaces` naming it withdraws nothing through it), with one
 warning per command. A file that holds more (from an older `trust`) is
-read up to 16 per signature, and the next write keeps those first 16.
+read up to 16 per signature, and the next write keeps those first 16. A
+line of `atoms.ndjson.copies` that is not valid UTF-8 or not a copy note
+is skipped with a warning, as a bad line of `atoms.ndjson` is, and the
+next write keeps it as it is.
 
 ### Reading the store
 
