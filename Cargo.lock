@@ -1779,6 +1779,7 @@ dependencies = [
  "jiff",
  "libc",
  "predicates",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
