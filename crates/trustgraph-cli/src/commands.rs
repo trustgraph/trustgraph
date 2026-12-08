@@ -86,7 +86,7 @@ fn key<W: Write>(home: &Home, cmd: KeyCommand, out: &mut Output<W>) -> Result<Ou
     match cmd {
         KeyCommand::New { name, force } => {
             let keypair = Keypair::generate()?;
-            home.save_key(&name, &keypair, force)?;
+            crate::did::save_key(home, &name, &keypair, force)?;
             out.json(&json!({ "name": name, "did": keypair.did() }))?;
         }
         KeyCommand::List => {
@@ -112,7 +112,7 @@ fn key<W: Write>(home: &Home, cmd: KeyCommand, out: &mut Output<W>) -> Result<Ou
             io::stdin().read_to_string(&mut secret).context("reading secret key from stdin")?;
             // A secret saved by PowerShell or Notepad starts with a BOM, which `trim` keeps.
             let keypair = Keypair::from_secret_multibase(crate::io::strip_bom(&secret).trim())?;
-            home.save_key(&name, &keypair, force)?;
+            crate::did::save_key(home, &name, &keypair, force)?;
             out.json(&json!({ "name": name, "did": keypair.did() }))?;
         }
     }
@@ -438,7 +438,7 @@ fn supersession<'a>(store: &Store, signed: impl IntoIterator<Item = &'a TrustAto
         let Some(id) = atom.replaces else { continue };
         let found = match named.entry(id) {
             Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => *entry.insert(store.held_copy(&id).map(credential::credential_id).transpose()?),
+            Entry::Vacant(entry) => *entry.insert(store.held_copy(&id).map(held_credential_id).transpose()?),
         };
         if let Some(found) = found {
             let mut naming = (*atom).clone();
@@ -447,6 +447,14 @@ fn supersession<'a>(store: &Store, signed: impl IntoIterator<Item = &'a TrustAto
         }
     }
     Ok(Supersession::new(signed.into_iter().chain(&held)))
+}
+
+/// The ID of `held`, a credential [`supersession`] finds for a `replaces`
+/// ID ([`credential::credential_id`]). Tests count the calls (#397).
+fn held_credential_id(held: &Json) -> Result<ContentId> {
+    #[cfg(test)]
+    tests::HELD_IDS.with(|n| n.set(n.get() + 1));
+    Ok(credential::credential_id(held)?)
 }
 
 /// The ID `trust atom --replaces` names for `named` (#354): the ID of the
@@ -1112,4 +1120,56 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     entry.pulled = Some(now());
     let feed = feeds::redact_userinfo_in_message(&entry.feed);
     Ok(json!({ "feed": feed, "owner": entry.owner, "status": "updated", "atoms": count, "added": added }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        /// The credentials [`held_credential_id`] hashed on this thread.
+        pub(super) static HELD_IDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// #397: [`supersession`] hashes the credential held for each distinct
+    /// `replaces` ID once, however many atoms name it (#388). Five atoms
+    /// name two noted copies, two name an ID the store never saw and one
+    /// names none: two hashes.
+    #[test]
+    fn supersession_hashes_each_named_credential_once() {
+        let alice = Keypair::from_seed(&[21; 32]);
+        let atom = TrustAtom::new(alice.did().as_str(), "urn:b")
+            .with_value("0.5".parse().unwrap())
+            .with_timestamp(Timestamp::UNIX_EPOCH);
+        let signed = Record::from_json(credential::sign_atom(&atom, &alice, Timestamp::UNIX_EPOCH).unwrap()).unwrap();
+        let copy = |n: usize| {
+            let mut credential = signed.credential.clone().unwrap();
+            credential["proof"] = json!([credential["proof"], { "type": "Junk", "n": n }]);
+            Record::from_json(credential).unwrap()
+        };
+        let (first, second) = (copy(0), copy(1));
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("atoms.ndjson")).unwrap();
+        assert_eq!(store.add_all(vec![signed.clone(), first.clone(), second.clone()]).unwrap(), [true, false, false]);
+        let id = |r: &Record| r.credential_id().unwrap().unwrap();
+        let (first, second) = (id(&first), id(&second));
+        assert!(store.held_copy(&first).is_some() && store.held_copy(&second).is_some());
+        let unseen = id(&copy(2));
+        let naming = |replaces: Option<ContentId>| {
+            let mut atom = TrustAtom::new(alice.did().as_str(), "urn:c").with_timestamp(Timestamp::UNIX_EPOCH);
+            atom.replaces = replaces;
+            atom
+        };
+        let atoms: Vec<TrustAtom> = [first, second, first, unseen, second, first, unseen]
+            .into_iter()
+            .map(Some)
+            .chain([None])
+            .map(naming)
+            .collect();
+        HELD_IDS.with(|n| n.set(0));
+        supersession(&store, &atoms).unwrap();
+        assert_eq!(HELD_IDS.with(Cell::get), 2, "one hash per distinct replaces ID the store holds a copy for");
+    }
 }

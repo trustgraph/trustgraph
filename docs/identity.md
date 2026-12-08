@@ -74,9 +74,10 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
 - `--portable` lets the DID move to another domain later, keeping its SCID.
 - The log is written to `./did.jsonl` (`-o FILE`, or `-o -` for stdout) and
   kept in the trust home (`dids/NAME.json`).
-- `--force` replaces the key's identity. Once the log is written, the old
-  identity and its kept keys move to `dids/NAME.replaced-N.*`: its next key
-  may be the only copy of the key its published log commits to. Each kept
+- `--force` replaces the key's identity. Before the log is written, the old
+  identity and its kept keys are copied to `dids/NAME.replaced-N.*`, and the
+  old files go once the new identity is saved: its next key may be the only
+  copy of the key its published log commits to. Each kept
   key is loaded before anything is written: one that will not load (another
   user owns it, or it is not a key file) stops the `create` with nothing
   written. `--prerotate` stops, and writes nothing, while
@@ -91,17 +92,19 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   with `-o -`, where stdout may hold the log.
 - Without `--force`, `create` also refuses a `dids/NAME.next.key.json` left
   where the key has no identity: it is key material. Move it aside, or use
-  `--force`: once the log is written, it is copied as it is to
-  `dids/NAME.replaced-N.next.key.json` (stderr names the file), and the
-  stray file is removed, or replaced by the new next key, only after the
-  new identity is saved. A stray file `trust` cannot copy (not a regular
+  `--force`: before the log is written, it is copied as it is to
+  `dids/NAME.replaced-N.next.key.json` (stderr names the file once the log
+  is written), and the stray file is removed, or replaced by the new next
+  key, only after the new identity is saved. A stray file `trust` cannot copy (not a regular
   file, over 1 MiB, or reached through a link the checks refuse) stops the
   `create` before it writes anything. A `NAME.replaced-N`
   number is taken while any `dids/NAME.replaced-N.*` file is there, `NAME`
   in any case (on macOS and Windows, `Alice.replaced-1.json` and
   `alice.replaced-1.json` are one file). A copy is only ever written as a
   new file: one already at its name stops the `create` with an error
-  naming it, and is left as it was.
+  naming it, and is left as it was. A `create` that stops before it saves
+  the new identity (a copy, or the `-o` write, fails) removes the copies it
+  made, and a copy that fails stops it before the log is written.
 
 `trust did show` prints the DID and where to publish the log:
 
@@ -132,6 +135,20 @@ log already holds version N+1, so the retry also rotates once more, to
 version N+2: republish `did.jsonl` after it. A rotation never replaces a
 `dids/NAME.retired-N.key.json` that holds a different key; it stops
 instead.
+
+Two runs that change one key's identity never interleave. `trust did webvh
+rotate`, `trust did webvh create`, `trust did web create`, and `trust key
+new` / `trust key import` with `--force`, each hold `dids/NAME.json.lock`
+while they run, as the store's writers hold theirs ([the store
+lock](cli.md#the-store-lock): the same wait, `TRUST_LOCK_TIMEOUT` and `the
+store is locked: …` error). A second `rotate` started at once waits, then
+rotates from the log the first saved.
+
+`trust key new NAME --force` and `trust key import NAME --force` refuse to
+replace a key that the did:webvh log of `NAME` lists in `updateKeys`: it may
+be the only key that can update or deactivate the DID. Rotate it with
+`trust did webvh rotate` instead. To replace it anyway, move
+`dids/NAME.json` aside first.
 
 **Old signatures stay valid.** A credential is checked against the version
 of the DID in force at its proof's `created` time (*historical
@@ -187,6 +204,9 @@ The document has one `Multikey` (`#key-1`) for authentication and
 signing. To change the key, run `trust key new NAME --force`, then
 `trust did web create … --force`, and republish. Credentials signed with
 the old key then stop verifying, which is why `did:webvh` is preferred.
+This is for `did:web` only: a `did:webvh` key changes with `trust did
+webvh rotate`, and `--force` refuses to replace its update key
+([Rotate](#rotate)).
 
 ## Verifying atoms from did:web and did:webvh issuers
 
@@ -328,6 +348,7 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `dids/NAME.next.key.json` | The committed next key (pre-rotation) |
 | `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway: the next `trust did webvh rotate` finishes it (`NAME.next.created.key.json`: the same for `create --prerotate`) |
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
+| `dids/NAME.json.lock` | Held while a run changes `NAME`'s identity or its keys ([Rotate](#rotate)); one left by a crashed run is safe to delete |
 | `dids/NAME.replaced-N.*` | An identity that `create --force` replaced, with its kept keys; or (`NAME.replaced-N.next.key.json` alone) a next key it found where the key had no identity |
 | `cache/did/*.json` | Fetched DID documents and logs |
 
@@ -343,7 +364,8 @@ user owns: they may have chosen the DID it names. Commands that use it stop
 with an error naming it, and `trust key list` skips a key file with a
 warning; have it removed. A key file or identity record that is not a
 regular file (a FIFO, a device, a directory) is refused, with an error
-naming it, by `trust key list` too: `trust` never waits on a FIFO there.
+naming it; `trust key list`, which reads only key files, refuses such a key
+file too. `trust` never waits on a FIFO there.
 A key file
 is written whole: `trust` writes a temporary file (`.NAME.json.*.tmp`)
 beside it, syncs it, and renames it over the old one,
