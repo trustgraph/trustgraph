@@ -539,7 +539,7 @@ fn verify_entry_proof(signed: &mut Json, proof: &Json) -> Result<String> {
     if let Some(object) = signed.as_object_mut() {
         object.insert("proof".into(), proof.clone());
     }
-    let did = credential::verify(signed).map_err(|e| invalid(format!("entry proof: {e}")))?;
+    let did = credential::verify(signed).map_err(|e| invalid(format!("entry proof: {}", bounded(&e.to_string()))))?;
     // did:key body and fragment must be byte-for-byte equal.
     if method != did.verification_method() {
         return Err(invalid(format!("proof verificationMethod `{}` must be did:key:<key>#<key>", bounded(method))));
@@ -634,8 +634,8 @@ fn verify_entry(
     now: Option<Timestamp>,
     signers: &mut Signers,
 ) -> Result<Version> {
-    let entry: Map<String, Json> =
-        crate::json::from_str_as(line).map_err(|e| invalid(format!("not a JSON object: {e}")))?;
+    let entry: Map<String, Json> = crate::json::from_str_as(line)
+        .map_err(|e| invalid(format!("not a JSON object: {}", bounded(&e.to_string()))))?;
     if entry.len() != ENTRY_KEYS.len() || !ENTRY_KEYS.iter().all(|k| entry.contains_key(*k)) {
         return Err(invalid(format!("an entry must have exactly {}", ENTRY_KEYS.join(", "))));
     }
@@ -781,7 +781,7 @@ fn verify_signers(
 /// highest approved version; any other proof cannot change the outcome.
 fn verify_witnesses(versions: &[Version], witness_file: &str) -> Result<()> {
     let records: Vec<Json> = crate::json::from_str_as(witness_file)
-        .map_err(|e| invalid(format!("did-witness.json is not a JSON array: {e}")))?;
+        .map_err(|e| invalid(format!("did-witness.json is not a JSON array: {}", bounded(&e.to_string()))))?;
     let index_of: BTreeMap<&str, usize> =
         versions.iter().enumerate().map(|(index, v)| (v.version_id.as_str(), index)).collect();
     // Every witness of any version (each shared set is read once).
@@ -1357,5 +1357,33 @@ mod tests {
         }
         let short = verify_log(&did, &entry("1-x", time, json!({ "nope": true })), None, None).unwrap_err().to_string();
         assert!(short.ends_with("log entry 1: unknown parameter `nope`"), "{short}");
+    }
+
+    /// A log line, a proof or a did-witness.json that does not parse gives an
+    /// error of bounded length, though the wrapped error repeats the
+    /// offending value (#446).
+    #[test]
+    fn wrapped_log_errors_are_bounded() {
+        let long = "a".repeat(100_000);
+        let (did, entries) = create_identity("example.com", &key(1), &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let errors = [
+            verify_log(&did, &format!("{}\n", json!(long)), None, None).unwrap_err(),
+            verify_log(&did, &tamper(&entries, 0, |e| e["proof"][0][long.as_str()] = json!(1)), None, None)
+                .unwrap_err(),
+            verify_witnesses(&[], &json!(long).to_string()).unwrap_err(),
+        ];
+        for error in errors {
+            let error = error.to_string();
+            assert!(
+                error.chars().count() < 3 * crate::did::MAX_ECHO_CHARS,
+                "{} characters: {}",
+                error.chars().count(),
+                bounded(&error)
+            );
+            assert!(error.contains('…'), "{}", bounded(&error));
+        }
+        let short = verify_witnesses(&[], "{}").unwrap_err().to_string();
+        assert!(short.starts_with("invalid DID: did-witness.json is not a JSON array: "), "{short}");
+        assert!(!short.contains('…'), "{short}");
     }
 }

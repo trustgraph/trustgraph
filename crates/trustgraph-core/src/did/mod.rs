@@ -244,8 +244,8 @@ impl DidDocument {
     ///
     /// Returns [`Error::InvalidDid`] if `json` is not a DID document.
     pub fn from_json(json: &Json) -> Result<Self> {
-        let doc: Self =
-            serde_json::from_value(json.clone()).map_err(|e| Error::InvalidDid(format!("not a DID document: {e}")))?;
+        let doc: Self = serde_json::from_value(json.clone())
+            .map_err(|e| Error::InvalidDid(format!("not a DID document: {}", bounded(&e.to_string()))))?;
         Method::of(&doc.id)?;
         if !split_did_url(&doc.id).1.is_empty() {
             return Err(Error::InvalidDid(format!("document id `{}` is a DID URL, not a DID", bounded(&doc.id))));
@@ -927,5 +927,25 @@ mod tests {
             assert_eq!(format!("{:?}", doc.assertion_key(&id)), scanned, "{suffix:?}");
             assert_eq!(format!("{:?}", IndexedDocument::new(doc.clone()).assertion_key(&id)), scanned, "{suffix:?}");
         }
+    }
+
+    /// A document that does not parse gives an error of bounded length,
+    /// though the parser's own message repeats the offending value (#446).
+    #[test]
+    fn a_wrapped_document_error_is_bounded() {
+        let long = "a".repeat(100_000);
+        let error = DidDocument::from_json(&json!({ "id": "did:web:example.com", "verificationMethod": long }))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.chars().count() < 3 * MAX_ECHO_CHARS,
+            "{} characters: {}",
+            error.chars().count(),
+            bounded(&error)
+        );
+        assert_eq!(
+            DidDocument::from_json(&json!({})).unwrap_err().to_string(),
+            "invalid DID: not a DID document: missing field `id`"
+        );
     }
 }

@@ -30,7 +30,8 @@ use crate::{Error, Keypair, Result, TrustAtom};
 /// assertion key of the document.
 pub fn sign_atom_as(atom: &TrustAtom, keypair: &Keypair, document: &DidDocument, created: Timestamp) -> Result<Json> {
     if atom.source != document.id {
-        return Err(Error::InvalidAtom(format!("atom source `{}` is not `{}`", atom.source, document.id)));
+        let (source, id) = (bounded(&atom.source), bounded(&document.id));
+        return Err(Error::InvalidAtom(format!("atom source `{source}` is not `{id}`")));
     }
     credential::sign_atom_with_method(atom, keypair, &assertion_method(keypair, document)?, created)
 }
@@ -282,6 +283,23 @@ mod tests {
         document.id = format!("did:web:example.com:{long}");
         let error =
             verify_atom_with(&json!({ "issuer": format!("did:web:{long}") }), &document).unwrap_err().to_string();
+        assert!(error.chars().count() < 3 * crate::did::MAX_ECHO_CHARS, "{} characters", error.chars().count());
+    }
+
+    /// Signing an atom whose source is not the document's DID gives an error
+    /// of bounded length, whatever the length of either (#446).
+    #[test]
+    fn a_source_mismatch_error_is_bounded() {
+        let long = "a".repeat(100_000);
+        let keypair = Keypair::from_seed(&[1; 32]);
+        let mut document = DidDocument::for_did_key(&keypair.did());
+        let created = "2026-01-01T00:00:00Z".parse().unwrap();
+        let short = sign_atom_as(&atom("did:web:example.com"), &keypair, &document, created).unwrap_err().to_string();
+        assert!(short.ends_with(&format!("atom source `did:web:example.com` is not `{}`", document.id)), "{short}");
+        document.id = format!("did:web:example.com:{long}");
+        let error = sign_atom_as(&atom(&format!("did:web:{long}.example")), &keypair, &document, created)
+            .unwrap_err()
+            .to_string();
         assert!(error.chars().count() < 3 * crate::did::MAX_ECHO_CHARS, "{} characters", error.chars().count());
     }
 }
