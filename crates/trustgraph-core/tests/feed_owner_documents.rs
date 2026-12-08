@@ -1,8 +1,9 @@
 //! Verifying a feed checks every atom line against the owner's DID document
 //! as it was when the line was signed. The document is borrowed for each
 //! line, never copied or parsed again, so a large owner document does not
-//! make each line cost more (#343). The per-version checks of a did:webvh
-//! owner (not yet created, deactivated) still apply to each line.
+//! make each line cost more (#343). Each document is indexed once, so a
+//! long list of keys does not either (#352). The per-version checks of a
+//! did:webvh owner (not yet created, deactivated) still apply to each line.
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
@@ -146,4 +147,103 @@ fn did_webvh_version_checks_apply_to_each_line() {
     assert!(matches!(err, Error::Verification(_)), "{err}");
     let err = err.to_string();
     assert!(err.contains("atoms.ndjson line 2") && err.contains("was deactivated"), "{err}");
+}
+
+/// Entries put ahead of the signing key in a long owner document's
+/// `assertionMethod` and `verificationMethod` lists.
+const ENTRIES: usize = 20_000;
+
+/// Puts `ENTRIES` other keys ahead of the signing key in `document`'s
+/// `assertionMethod` and `verificationMethod`, so a scan of either list for
+/// the signing key walks all of them.
+fn lengthen(document: &mut Json) {
+    let other = Keypair::from_seed(&[8; 32]).public().to_multibase();
+    for (list, entry) in [
+        ("assertionMethod", &(|n: usize| json!(format!("#other-{n}"))) as &dyn Fn(usize) -> Json),
+        (
+            "verificationMethod",
+            &|n: usize| json!({ "id": format!("#other-{n}"), "type": "Multikey", "publicKeyMultibase": other }),
+        ),
+    ] {
+        let list = document[list].as_array_mut().unwrap();
+        let signing = std::mem::take(list);
+        list.extend((0..ENTRIES).map(entry));
+        list.extend(signing);
+    }
+}
+
+/// A one-key document for `did`, with the signing key as `#key-1`: what the
+/// test feeds' atoms are signed against. Signing looks the key up in the
+/// document once per atom, so signing against the long document would only
+/// slow the setup.
+fn signer(did: &str) -> DidDocument {
+    DidDocument::from_json(&json!({
+        "id": did,
+        "verificationMethod": [
+            { "id": "#key-1", "type": "Multikey", "controller": did, "publicKeyMultibase": key().public().to_multibase() }
+        ],
+        "assertionMethod": ["#key-1"],
+    }))
+    .unwrap()
+}
+
+/// A `did:web` owner whose document lists many keys ahead of the signing
+/// key. Looking the signing key up by scanning the lists for every line
+/// cost lines × entries (#352); the owner's document is now indexed once
+/// per verification. The bound is against a same-run baseline, as above.
+#[test]
+fn a_long_did_web_key_list_is_not_scanned_per_line() {
+    let did = "did:web:alice.example";
+    let document = |long: bool| {
+        let mut doc = json!({
+            "id": did,
+            "verificationMethod": [
+                { "id": "#key-1", "type": "Multikey", "controller": did, "publicKeyMultibase": key().public().to_multibase() }
+            ],
+            "assertionMethod": ["#key-1"],
+        });
+        if long {
+            lengthen(&mut doc);
+        }
+        Resolved::Document(Box::new(DidDocument::from_json(&doc).unwrap()))
+    };
+    let (small, large) = (document(false), document(true));
+    let signed = t("2026-01-01T00:00:00Z");
+    let small_feed = feed_of(&small, &signer(did), signed);
+    let large_feed = feed_of(&large, &signer(did), signed);
+
+    let baseline = timed(&small_feed, &small);
+    let lengthened = timed(&large_feed, &large);
+    assert!(
+        lengthened < baseline * 2 + Duration::from_millis(200),
+        "verifying took {lengthened:?}, against {baseline:?} with a one-key document"
+    );
+}
+
+/// The same for a `did:webvh` owner, whose documents (one per version) are
+/// each indexed once.
+#[test]
+fn a_long_did_webvh_key_list_is_not_scanned_per_line() {
+    let log = |long: bool| {
+        let template = format!("did:webvh:{SCID_PLACEHOLDER}:alice.example");
+        let mut state = webvh::identity_document(&template, &key().public(), 1);
+        if long {
+            lengthen(&mut state);
+        }
+        let mut parameters = Map::new();
+        parameters.insert("updateKeys".into(), json!([key().public().to_multibase()]));
+        let (did, log) = webvh::create(state, parameters, t("2026-01-01T00:00:00Z"), &key()).unwrap();
+        Resolved::Log(webvh::verify_log(&did, &log, None, None).unwrap())
+    };
+    let (small, large) = (log(false), log(true));
+    let signed = t("2026-01-02T00:00:00Z");
+    let small_feed = feed_of(&small, &signer(small.did()), signed);
+    let large_feed = feed_of(&large, &signer(large.did()), signed);
+
+    let baseline = timed(&small_feed, &small);
+    let lengthened = timed(&large_feed, &large);
+    assert!(
+        lengthened < baseline * 2 + Duration::from_millis(200),
+        "verifying took {lengthened:?}, against {baseline:?} with a one-key document"
+    );
 }
