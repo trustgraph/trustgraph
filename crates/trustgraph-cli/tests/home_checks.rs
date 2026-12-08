@@ -140,6 +140,11 @@ fn key_new_warns_when_it_makes_a_keys_directory_others_can_write_private() {
     let err = key_new("third");
     assert!(!err.contains("writable"), "{err}");
     assert_eq!(mode(), 0o700);
+
+    env.chmod("home/keys", 0o770);
+    let err = key_new("fourth");
+    assert!(err.contains("was group- or world-writable (mode 0770)"), "{err}");
+    assert_eq!(mode(), 0o700);
 }
 
 /// S-5: a symbolic link at a stray `dids/NAME.next.key.json` is refused by
