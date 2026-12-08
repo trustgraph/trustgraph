@@ -145,7 +145,7 @@ When one atom was signed twice (two different credentials, one atom ID),
 the second is stored too and reported as added, but the atom keeps one
 record, the first. A signed `replaces` withdraws only the credential it
 names ([protocol](protocol.md) §6), so the lens keeps the atom until every
-one of its credentials is replaced. With `--signed-only`, a credential
+one of its stored credentials is replaced. With `--signed-only`, a credential
 other than the record's counts only when it verifies; one that does not is
 ignored with a warning. `trust publish` ships one credential per atom, one
 that is not replaced when there is one, so a follower's lens matches yours.

@@ -24,7 +24,7 @@
 //! twice) are both stored. The first stays the atom's record; the others are
 //! kept beside it ([`Store::other_credentials`]). A `replaces` withdraws only
 //! the credential it names (protocol §6), so the atom stays current until
-//! every one of its credentials is replaced (#296).
+//! every one of its stored credentials is replaced (#296, #342).
 //!
 //! A credential is its issuer's signature ([`record::signature`]), not its
 //! bytes: a copy with other members added to its proof set has another
