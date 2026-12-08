@@ -19,7 +19,6 @@
 //! Contacts themselves must be absolute URIs (usually DIDs).
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -51,7 +50,7 @@ impl Contacts {
 
     fn save(&self) -> Result<()> {
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let mut json = serde_json::to_string_pretty(&self.names)?;
         json.push('\n');
@@ -135,6 +134,7 @@ pub(crate) fn is_name_shaped(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     // See #231: a contact book is read like any local JSON file: a BOM is
     // dropped, and the same name twice is refused, not read as its last value.

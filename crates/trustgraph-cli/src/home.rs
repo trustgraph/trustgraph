@@ -223,9 +223,12 @@ fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
 
 /// Creates `dir` (and its parents) if it is missing. On Unix, `dir` itself
 /// is made `0700`, and an existing `dir` that others can read or enter is
-/// tightened to owner-only: it holds secret keys.
+/// tightened to owner-only: it holds secret keys. Each symbolic link on the
+/// way to `dir`, `dir` too, is checked first ([`crate::io::check_path`],
+/// #372).
 fn create_private_dir(dir: &Path) -> Result<()> {
     let creating = || format!("creating {}", dir.display());
+    crate::io::check_path(dir).with_context(creating)?;
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent).with_context(creating)?;
     }
@@ -497,5 +500,40 @@ mod tests {
         }
         let names: Vec<_> = fs::read_dir(home.keys_dir()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["same.json"], "no temporary file is left");
+    }
+
+    /// #372: a directory made in the trust home (the home itself, `keys/`,
+    /// or the one `following.json`, `contacts.json` and the store go in)
+    /// is made only after the links on its path pass the `-o` check
+    /// (#333, #350): another user's link in `/tmp` in a `--home` path is
+    /// refused, naming it, and nothing is made through it.
+    #[cfg(unix)]
+    #[test]
+    fn home_dirs_are_not_made_through_another_users_link() {
+        let Some(tmp) = crate::io::TmpLink::new("home-link-test") else { return };
+        let home = Home::new(Some(tmp.link.join("home"))).unwrap();
+        let alice = Keypair::from_seed(&[3; 32]);
+        let atom = trustgraph_core::TrustAtom::new(alice.did().as_str(), "urn:b").with_value("0.5".parse().unwrap());
+        let record = trustgraph_core::Record::from_json(serde_json::to_value(atom).unwrap()).unwrap();
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("Following::update", crate::feeds::Following::update(&home.following_path(), |_| Ok(())).unwrap_err()),
+            ("Following::save", crate::feeds::Following::default().save(&home.following_path()).unwrap_err()),
+            ("Contacts::add", home.contacts().unwrap().add("bob", alice.did().as_str(), false).unwrap_err()),
+            ("Store::add", home.open_store().unwrap().add(record).unwrap_err()),
+            ("save_key", home.save_key("k", &alice, false).unwrap_err()),
+            // The private directory itself the link (`--home /tmp`, `keys`).
+            ("create_private_dir", create_private_dir(&tmp.link).unwrap_err()),
+        ];
+        drop(other);
+        for (call, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains("refusing to follow the symbolic link"), "{call}: {err}");
+            assert!(err.contains(&tmp.link.display().to_string()), "{call}: {err}");
+        }
+        assert_eq!(tmp.made(), Vec::<String>::new(), "nothing was made through the link");
+        // The caller's own link there is followed.
+        home.save_key("k", &alice, false).unwrap();
+        assert_eq!(tmp.made(), ["home"]);
     }
 }
