@@ -187,13 +187,17 @@ labelled with its rating (and the topic). Distrust is drawn dashed.
 `--source`, the lens `AGENT`, query filters), `@NAME` means the contact
 `NAME`, and is an error if there is no such contact. A bare `NAME` is also
 replaced when a contact by that name exists, and is used as is otherwise.
-Contact names (like key names) may only contain letters, digits, `-` and
-`_`, and may not start with `-`, so DIDs, URLs and anything else with a `:`
+Contact names (like key names) are 1 to 64 letters, digits, `-` and `_`,
+and may not start with `-`, so DIDs, URLs and anything else with a `:`
 or `/` are never replaced, and no name reads as a flag. Contacts are kept in
 `contacts.json` in the `trust` home; atoms always hold the full identifier.
+A name in that file that breaks this rule (copied in by hand) gets a
+warning, is named only by `@NAME`, and never stands for its DID in a table.
 Contacts name people, not feeds: `trust follow` and `trust pull` take a
 feed's URL, domain or path, never `@NAME`. `trust following --format table`
-shows each feed's owner by contact name.
+shows each feed's owner by contact name. Tables print control and
+bidirectional characters escaped (`\u{202e}`), as text from a feed must not
+reorder or rewrite the terminal; JSON output is unchanged.
 
 ### Flags and environment
 
