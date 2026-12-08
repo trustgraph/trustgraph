@@ -9,11 +9,27 @@
 # test-ubuntu-latest and test-macos-latest. A matrix job whose name has no
 # matrix expression gets GitHub's suffix: each combination's values in key
 # order, in parentheses, e.g. `name: test` with `os: [a, b]` and
-# `node: [22]` makes `test (a, 22)` and `test (b, 22)` (as GitHub names the
-# jobs of actions/setup-node's versions.yml). A matrix this cannot expand
+# `node: [22]` makes `test (a, 22)` and `test (b, 22)`. GitHub's docs give
+# that key order, and a real run shows it: actions/setup-node's versions.yml
+# job `allow-alpha` (keys `os`, then `node-version`) runs as
+# `allow-alpha (ubuntu-latest, 27)`. A matrix this cannot expand
 # (include, exclude, a list that is not inline, a nested or empty value, a
 # matrix job with no name, a `strategy:` not written as a block) is an
-# error, never a guess.
+# error, never a guess. So is an unquoted value that GitHub reads as a
+# boolean (`true`, `False`), null (`null`, `~`) or a number other than a
+# plain integer of up to 15 digits (`3.10` is the number 3.1; `022`, `-1`,
+# `1.`, `1e3`, `0x1F`, `0o17`, `.inf`), or one that starts with a YAML
+# indicator (`*a`, `&a x`, `!!str x`): quote it, and the name has the text
+# as written. GitHub reads plain scalars by the YAML 1.2 core schema:
+# actions/runner (b5b7986) src/Sdk/WorkflowParser/Conversion/
+# YamlObjectReader.cs, MatchNull, MatchBoolean, MatchInteger and
+# MatchFloat; that is also why a workflow's `on:` key is text. So the
+# YAML 1.1-only forms (`yes`, `No`, `off`, `y`, `1_000`, `1:20`, `0b1`,
+# `-0x1F`) are text and pass, as are near-misses such as `0X1F` and `0o8`.
+#
+# AOS_CI_CHECKS_DEFAULT is split on spaces (here and in the pr-skills
+# scripts), so a required check name with a space (`test (a, 22)`) cannot be
+# listed: it fails as missing, with a note to rename the job.
 #
 # The jobs block must be in the shape this reads, or it is an error: each job
 # id on a line of its own, `  <id>:` (two spaces, only a ` # comment` after
@@ -84,6 +100,17 @@ ci_names=$(awk -v q="'" '
     }
     sub(/[ \t]+#.*$/, "", s)
     return trim(s)
+  }
+  # 1 when GitHub reads the unquoted value v as a number (other than a
+  # plain integer, printed as written), a boolean or null, not as text:
+  # the YAML 1.2 core schema, as the header says.
+  function nonstring(v) {
+    if (v ~ /^(0|[1-9][0-9]*)$/) return length(v) > 15
+    if (v ~ /^0x[0-9A-Fa-f]+$/ || v ~ /^0o[0-7]+$/) return 1
+    # A float, which also covers every other integer (`022`, `-1`, `+1`).
+    if (v ~ /^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/) return 1
+    if (v ~ /^([-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))$/) return 1
+    return v ~ /^(~|null|Null|NULL|true|True|TRUE|false|False|FALSE)$/
   }
   function fail(msg) { print "error: " FILENAME ":" FNR ": " msg > "/dev/stderr"; bad = 1; exit 2 }
   function flush(   n, names, count, i, j, k, key, ref, vals, nv, done, out, outc, suffix, sc) {
@@ -186,6 +213,8 @@ ci_names=$(awk -v q="'" '
       part = trim(parts[j]); c = substr(part, 1, 1)
       if ((c == "\"" || c == q) && (length(part) < 2 || substr(part, length(part), 1) != c)) fail("job `" job "`: matrix." key ": a comma inside a quoted value is not supported")
       if (unquote(part) == "") fail("job `" job "`: matrix." key " has an empty value")
+      if (c != "\"" && c != q && part ~ /^([&*!|>%@`]|[-?:]([ \t]|$))/) fail("job `" job "`: matrix." key ": `" part "` starts with a YAML indicator (an alias, anchor or tag is not its text): quote it")
+      if (c != "\"" && c != q && nonstring(part)) fail("job `" job "`: matrix." key ": GitHub (YAML 1.2) reads `" part "` as a number, boolean or null, not as written: quote it")
     }
     matrix[key] = vals; nkeys++; mkeys[nkeys] = key
     next
@@ -230,7 +259,11 @@ extra=$(comm -13 <(printf '%s\n' "$required" | sort -u) <(printf '%s\n' "$listed
 # One name per line: a name with a space stays whole.
 while IFS= read -r name; do
   [ -n "$name" ] || continue
-  echo "error: \`$name\` is a check in $workflow but not in AOS_CI_CHECKS_DEFAULT ($env_file)" >&2
+  case $name in
+    *[[:space:]]*) note="; it has a space and the list splits on spaces, so rename the job (e.g. \`name: test-\${{ matrix.os }}\`)" ;;
+    *) note="" ;;
+  esac
+  echo "error: \`$name\` is a check in $workflow but not in AOS_CI_CHECKS_DEFAULT ($env_file)$note" >&2
   status=1
 done <<<"$missing"
 while IFS= read -r name; do
