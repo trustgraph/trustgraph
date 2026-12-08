@@ -92,7 +92,7 @@ pub struct SharedList(Arc<Vec<String>>);
 impl SharedList {
     /// Whether `self` and `other` are the same copy (not just equal).
     #[must_use]
-    pub fn shares(&self, other: &Self) -> bool {
+    pub(crate) fn shares(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
@@ -117,21 +117,9 @@ impl From<Vec<String>> for SharedList {
     }
 }
 
-impl PartialEq<[String]> for SharedList {
-    fn eq(&self, other: &[String]) -> bool {
-        **self == *other
-    }
-}
-
 impl<const N: usize> PartialEq<[String; N]> for SharedList {
     fn eq(&self, other: &[String; N]) -> bool {
         **self == *other
-    }
-}
-
-impl PartialEq<Vec<String>> for SharedList {
-    fn eq(&self, other: &Vec<String>) -> bool {
-        **self == **other
     }
 }
 
@@ -1234,5 +1222,42 @@ mod tests {
         repeated.push(ids[1].clone());
         let err = parse_witness(&json!({ "threshold": 1, "witnesses": list(&repeated) })).unwrap_err().to_string();
         assert!(err.contains("must be distinct"), "{err}");
+    }
+
+    #[test]
+    fn signers_index_is_built_once_per_list() {
+        let keys = SharedList::from(vec!["k1".to_owned(), "k2".to_owned()]);
+        let mut signers = Signers::default();
+        assert!(signers.contains(&keys, "k1"));
+        assert!(!signers.contains(&keys, "k3"));
+        // Empty the index. The same list (a clone shares its copy) must reuse
+        // it, not build it again, so `k1` is no longer found.
+        signers.keys.clear();
+        assert!(!signers.contains(&keys.clone(), "k1"), "the index was rebuilt for the same list");
+        // An equal list in a new copy is a different list: the index is rebuilt.
+        assert!(signers.contains(&SharedList::from(keys.to_vec()), "k1"), "the index was not rebuilt for a new list");
+    }
+
+    #[test]
+    fn verify_entry_checks_signers_through_the_index() {
+        // Entry 2 is signed by key 1, which entry 1 authorized (no
+        // pre-rotation), so it checks its signer against entry 1's list.
+        let (did, log) = create_identity("example.com", &key(1), &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let log = rotate_identity(&did, &log, &key(1), &key(2), None, t("2026-02-01T00:00:00Z")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        let scid = did.parse::<WebDid>().unwrap().scid.unwrap();
+        let first = |signers: &mut Signers| verify_entry(lines[0], 1, None, &scid, None, signers).unwrap();
+
+        let mut signers = Signers::default();
+        let version = first(&mut signers);
+        assert!(verify_entry(lines[1], 2, Some(&version), &scid, None, &mut signers).is_ok());
+
+        // Empty the index for entry 1's list: entry 2 must look its signer up
+        // there (not scan the list, nor rebuild the index), so it is refused.
+        let mut signers = Signers::default();
+        let version = first(&mut signers);
+        signers.keys.clear();
+        let err = verify_entry(lines[1], 2, Some(&version), &scid, None, &mut signers).unwrap_err().to_string();
+        assert!(err.contains("not an authorized update key"), "{err}");
     }
 }
