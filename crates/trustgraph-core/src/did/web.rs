@@ -15,11 +15,13 @@
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
-use super::split_did_url;
+use super::{bounded, split_did_url};
 use crate::{Error, Result};
 
 /// Length of a `did:webvh` SCID: a base58btc SHA2-256 multihash (`Qm…`).
 const SCID_LEN: usize = 46;
+/// The longest DNS label, in characters (RFC 1035 §2.3.4).
+const MAX_LABEL_LEN: usize = 63;
 const BASE58_ALPHABET: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 /// A parsed `did:web` or `did:webvh` DID.
@@ -136,7 +138,7 @@ impl FromStr for WebDid {
     /// `#fragment`) are not allowed: split them off with
     /// [`split_did_url`] first.
     fn from_str(did: &str) -> Result<Self> {
-        let bad = |why: &str| Error::InvalidDid(format!("`{did}`: {why}"));
+        let bad = |why: &str| Error::InvalidDid(format!("`{}`: {why}", bounded(did)));
         if !split_did_url(did).1.is_empty() {
             return Err(bad("expected a DID, not a DID URL"));
         }
@@ -194,7 +196,14 @@ fn to_ascii_host(name: &str) -> std::result::Result<String, String> {
         if label.is_ascii() {
             labels.push(label);
         } else {
-            let chars: Vec<char> = label.chars().collect();
+            // Punycode is quadratic in the label, so refuse a long one
+            // first (#421). Its encoding is never shorter than the label
+            // (one character or more for each), so no label refused here
+            // could pass the 63-character check below.
+            let chars: Vec<char> = label.chars().take(MAX_LABEL_LEN + 1).collect();
+            if chars.len() > MAX_LABEL_LEN {
+                return Err("domain label too long".into());
+            }
             labels.push(format!("xn--{}", punycode(&chars).ok_or("domain label too long")?));
         }
     }
@@ -204,8 +213,13 @@ fn to_ascii_host(name: &str) -> std::result::Result<String, String> {
     }
     for label in &labels {
         let valid_chars = label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if label.is_empty() || label.len() > 63 || !valid_chars || label.starts_with('-') || label.ends_with('-') {
-            return Err(format!("invalid domain label `{label}`"));
+        if label.is_empty()
+            || label.len() > MAX_LABEL_LEN
+            || !valid_chars
+            || label.starts_with('-')
+            || label.ends_with('-')
+        {
+            return Err(format!("invalid domain label `{}`", bounded(label)));
         }
     }
     if labels.last().is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit())) || host.starts_with("0x") {
@@ -217,13 +231,13 @@ fn to_ascii_host(name: &str) -> std::result::Result<String, String> {
 fn parse_segment(encoded: &str) -> std::result::Result<String, String> {
     let segment = percent_decode(encoded)?;
     if segment.is_empty() || segment == "." || segment == ".." {
-        return Err(format!("invalid path segment `{encoded}`"));
+        return Err(format!("invalid path segment `{}`", bounded(encoded)));
     }
     if segment.contains(['/', '\\', '\0'])
         || segment.starts_with(char::is_whitespace)
         || segment.ends_with(char::is_whitespace)
     {
-        return Err(format!("invalid path segment `{encoded}`"));
+        return Err(format!("invalid path segment `{}`", bounded(encoded)));
     }
     Ok(segment)
 }
@@ -237,7 +251,7 @@ fn percent_decode(s: &str) -> std::result::Result<String, String> {
             let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
             let byte = hex
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
-                .ok_or_else(|| format!("bad percent-encoding in `{s}`"))?;
+                .ok_or_else(|| format!("bad percent-encoding in `{}`", bounded(s)))?;
             out.push(byte);
             i += 3;
         } else {
@@ -245,7 +259,7 @@ fn percent_decode(s: &str) -> std::result::Result<String, String> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| format!("`{s}` is not UTF-8"))
+    String::from_utf8(out).map_err(|_| format!("`{}` is not UTF-8", bounded(s)))
 }
 
 /// Percent-encodes everything except RFC 3986 unreserved characters, with
@@ -333,6 +347,7 @@ fn punycode(input: &[char]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::did::MAX_ECHO_CHARS;
 
     const SCID: &str = "Qmdxt11AjZewCNXX69bpEDobgjySeZ7eFwjf4tgpF6p2Dg";
 
@@ -419,5 +434,53 @@ mod tests {
         assert_eq!(encode("bücher"), "bcher-kva");
         // RFC 3492 §7.1 (L): Japanese "3年B組金八先生".
         assert_eq!(encode("3年b組金八先生"), "3b-ww4c5e180e575a65lsy2b");
+    }
+
+    #[test]
+    fn bounded_cuts_at_a_character_boundary() {
+        let at_limit = "例".repeat(MAX_ECHO_CHARS);
+        assert_eq!(bounded(&at_limit), at_limit);
+        let over = format!("{at_limit}例");
+        assert_eq!(bounded(&over), format!("{at_limit}…"));
+        assert_eq!(bounded(""), "");
+    }
+
+    /// An attacker-sized DID gives an error of bounded length: each arm
+    /// that repeats the input, or a part of it, cuts it (#431).
+    #[test]
+    fn errors_on_a_long_did_are_bounded() {
+        let long = "a".repeat(100_000);
+        let cases = [
+            (format!("did:key:{long}"), "not a did:web or did:webvh"),
+            (format!("did:web:{long}"), "fully qualified domain name"),
+            (format!("did:web:{long}#frag"), "not a DID URL"),
+            (format!("did:webvh:{long}:example.com"), "not a base58btc multihash"),
+            (format!("did:web:{}.com", "a".repeat(200)), "invalid domain label"),
+            (format!("did:web:example.com%ZZ{long}"), "bad percent-encoding"),
+            (format!("did:web:example.com:{long}%ZZ"), "bad percent-encoding"),
+            (format!("did:web:example.com:{long}%FF"), "is not UTF-8"),
+            (format!("did:web:example.com:%20{long}"), "invalid path segment"),
+            (format!("did:web:example.com:{long}%2F"), "invalid path segment"),
+        ];
+        for (did, why) in cases {
+            let error = did.parse::<WebDid>().unwrap_err().to_string();
+            assert!(error.contains(why), "{why}: {}", bounded(&error));
+            assert!(error.chars().count() < 3 * MAX_ECHO_CHARS, "{why}: {} characters", error.chars().count());
+        }
+    }
+
+    #[test]
+    fn errors_on_a_short_did_repeat_it_whole() {
+        let error = |did: &str| did.parse::<WebDid>().unwrap_err().to_string();
+        assert_eq!(error("did:web:"), "invalid DID: `did:web:`: the domain must be a fully qualified domain name");
+        assert_eq!(
+            error("did:web:-example.com"),
+            "invalid DID: `did:web:-example.com`: invalid domain label `-example`"
+        );
+        assert_eq!(error("did:web:example.com:.."), "invalid DID: `did:web:example.com:..`: invalid path segment `..`");
+        assert_eq!(
+            error("did:web:example.com%ZZ"),
+            "invalid DID: `did:web:example.com%ZZ`: bad percent-encoding in `example.com%ZZ`"
+        );
     }
 }

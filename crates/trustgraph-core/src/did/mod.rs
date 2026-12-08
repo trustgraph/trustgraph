@@ -25,6 +25,7 @@ mod proof;
 pub mod web;
 pub mod webvh;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -42,6 +43,19 @@ pub const DID_CONTEXT: &str = "https://www.w3.org/ns/did/v1";
 pub const MULTIKEY_CONTEXT: &str = "https://w3id.org/security/multikey/v1";
 /// The verification method type for keys in DID documents.
 pub const MULTIKEY: &str = "Multikey";
+
+/// The most characters of an input an error message repeats (#431).
+pub(crate) const MAX_ECHO_CHARS: usize = 100;
+
+/// `s` for an error message: whole if it has at most [`MAX_ECHO_CHARS`]
+/// characters, else its first [`MAX_ECHO_CHARS`] and `…`. So an input of
+/// any length gives an error of bounded length (#431, #446).
+pub(crate) fn bounded(s: &str) -> Cow<'_, str> {
+    match s.char_indices().nth(MAX_ECHO_CHARS) {
+        None => Cow::Borrowed(s),
+        Some((end, _)) => Cow::Owned(format!("{}…", &s[..end])),
+    }
+}
 
 /// The DID methods this crate knows about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -70,15 +84,15 @@ impl Method {
     /// printed on, #277).
     pub fn of(did: &str) -> Result<Self> {
         if did.chars().any(char::is_control) {
-            return Err(Error::InvalidDid(format!("{did:?} is not a DID: it holds a control character")));
+            return Err(Error::InvalidDid(format!("{:?} is not a DID: it holds a control character", bounded(did))));
         }
         let (did, _) = split_did_url(did);
         let mut parts = did.splitn(3, ':');
         let (Some("did"), Some(name), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(Error::InvalidDid(format!("`{did}` is not a DID")));
+            return Err(Error::InvalidDid(format!("`{}` is not a DID", bounded(did))));
         };
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) || id.is_empty() {
-            return Err(Error::InvalidDid(format!("`{did}` is not a DID")));
+            return Err(Error::InvalidDid(format!("`{}` is not a DID", bounded(did))));
         }
         Ok(match name {
             "key" => Self::Key,
@@ -140,15 +154,43 @@ impl VerificationMethod {
         if self.kind != MULTIKEY && self.kind != "Ed25519VerificationKey2020" {
             return Err(Error::InvalidKey(format!(
                 "verification method `{}` has unsupported type `{}`",
-                self.id, self.kind
+                bounded(&self.id),
+                bounded(&self.kind)
             )));
         }
-        let multibase = self
-            .public_key_multibase
-            .as_deref()
-            .ok_or_else(|| Error::InvalidKey(format!("verification method `{}` has no publicKeyMultibase", self.id)))?;
-        PublicKey::from_multibase(multibase)
+        let multibase = self.public_key_multibase.as_deref().ok_or_else(|| {
+            Error::InvalidKey(format!("verification method `{}` has no publicKeyMultibase", bounded(&self.id)))
+        })?;
+        ed25519_multikey(multibase)
     }
+}
+
+/// The longest string [`ed25519_multikey`] decodes. An Ed25519 Multikey,
+/// `z` and the base58btc of 34 bytes, is 48 characters; the rest is margin.
+const MAX_MULTIKEY_LEN: usize = 64;
+
+/// [`PublicKey::from_multibase`] on a key read from a DID document or log,
+/// after refusing one too long to be an Ed25519 Multikey: base58 decoding
+/// is quadratic in its input (#421).
+pub(crate) fn ed25519_multikey(multibase: &str) -> Result<PublicKey> {
+    if multibase.len() > MAX_MULTIKEY_LEN {
+        return Err(Error::InvalidKey(format!(
+            "a multibase key of {} bytes is longer than an Ed25519 Multikey",
+            multibase.len()
+        )));
+    }
+    PublicKey::from_multibase(multibase)
+}
+
+/// A `did:key` read from a DID log (a did:webvh witness id), parsed after
+/// refusing one too long to hold an Ed25519 Multikey: parsing it decodes
+/// the key, and base58 decoding is quadratic in its input (#421).
+pub(crate) fn ed25519_did_key(id: &str) -> Result<Did> {
+    const DID_KEY: &str = "did:key:";
+    if id.len() > DID_KEY.len() + MAX_MULTIKEY_LEN {
+        return Err(Error::InvalidKey(format!("a did:key of {} bytes is longer than an Ed25519 did:key", id.len())));
+    }
+    id.parse()
 }
 
 /// An entry in a verification relationship such as `assertionMethod`: a
@@ -202,11 +244,11 @@ impl DidDocument {
     ///
     /// Returns [`Error::InvalidDid`] if `json` is not a DID document.
     pub fn from_json(json: &Json) -> Result<Self> {
-        let doc: Self =
-            serde_json::from_value(json.clone()).map_err(|e| Error::InvalidDid(format!("not a DID document: {e}")))?;
+        let doc: Self = serde_json::from_value(json.clone())
+            .map_err(|e| Error::InvalidDid(format!("not a DID document: {}", bounded(&e.to_string()))))?;
         Method::of(&doc.id)?;
         if !split_did_url(&doc.id).1.is_empty() {
-            return Err(Error::InvalidDid(format!("document id `{}` is a DID URL, not a DID", doc.id)));
+            return Err(Error::InvalidDid(format!("document id `{}` is a DID URL, not a DID", bounded(&doc.id))));
         }
         Ok(doc)
     }
@@ -247,6 +289,18 @@ impl DidDocument {
     #[must_use]
     pub fn absolute(&self, reference: &str) -> String {
         if reference.starts_with('#') { format!("{}{reference}", self.id) } else { reference.to_owned() }
+    }
+
+    /// The key [`KeyPositions`] files `reference` under: the fragment of a
+    /// reference into this document (`#key-1` and `<id>#key-1` alike), or
+    /// the reference itself. Two references get the same key exactly when
+    /// [`DidDocument::absolute`] makes them equal, and the key is a slice of
+    /// the reference, so indexing never copies the document `id` (#441).
+    fn index_key<'r>(&self, reference: &'r str) -> &'r str {
+        match reference.strip_prefix(self.id.as_str()) {
+            Some(fragment) if fragment.starts_with('#') => fragment,
+            _ => reference,
+        }
     }
 
     /// The verification method with this ID (absolute or relative).
@@ -294,32 +348,59 @@ impl DidDocument {
 /// per signature (#352).
 ///
 /// It borrows the document, so the document cannot change while the index
-/// exists and the two never disagree.
+/// exists and the two never disagree. Its positions are borrowed too when
+/// it comes from an [`IndexedDocument`], which keeps them (#361).
 #[derive(Debug)]
 pub(crate) struct AssertionKeys<'a> {
     document: &'a DidDocument,
-    /// Each absolute ID in `assertionMethod`, and the first entry with it
-    /// (the one a scan in document order would find).
-    listed: BTreeMap<String, &'a Relationship>,
-    /// Each absolute ID in `verificationMethod`, and the first method with it.
-    defined: BTreeMap<String, &'a VerificationMethod>,
+    positions: Cow<'a, KeyPositions>,
+}
+
+/// Where each absolute ID first appears in a document's key lists: the
+/// entry a scan in document order would find.
+///
+/// Each ID is filed under [`DidDocument::index_key`], never under its
+/// absolute form: the index then holds no more bytes than the references
+/// themselves, however long the document `id` is (#441).
+#[derive(Debug, Clone)]
+struct KeyPositions {
+    /// Each ID in `assertionMethod`, and the position of the first entry
+    /// with it.
+    listed: BTreeMap<String, usize>,
+    /// Each ID in `verificationMethod`, and the position of the first
+    /// method with it.
+    defined: BTreeMap<String, usize>,
+}
+
+impl KeyPositions {
+    fn new(document: &DidDocument) -> Self {
+        let mut listed = BTreeMap::new();
+        for (n, relationship) in document.assertion_method.iter().enumerate() {
+            let id = match relationship {
+                Relationship::Reference(r) => r,
+                Relationship::Embedded(method) => &method.id,
+            };
+            Self::file(&mut listed, document.index_key(id), n);
+        }
+        let mut defined = BTreeMap::new();
+        for (n, method) in document.verification_method.iter().enumerate() {
+            Self::file(&mut defined, document.index_key(&method.id), n);
+        }
+        Self { listed, defined }
+    }
+
+    /// Files `key` at position `n` unless an earlier entry has it, copying
+    /// the key only when it is new.
+    fn file(map: &mut BTreeMap<String, usize>, key: &str, n: usize) {
+        if !map.contains_key(key) {
+            map.insert(key.to_owned(), n);
+        }
+    }
 }
 
 impl<'a> AssertionKeys<'a> {
     fn new(document: &'a DidDocument) -> Self {
-        let mut listed = BTreeMap::new();
-        for relationship in &document.assertion_method {
-            let id = match relationship {
-                Relationship::Reference(r) => document.absolute(r),
-                Relationship::Embedded(method) => document.absolute(&method.id),
-            };
-            listed.entry(id).or_insert(relationship);
-        }
-        let mut defined = BTreeMap::new();
-        for method in &document.verification_method {
-            defined.entry(document.absolute(&method.id)).or_insert(method);
-        }
-        Self { document, listed, defined }
+        Self { document, positions: Cow::Owned(KeyPositions::new(document)) }
     }
 
     /// The document indexed.
@@ -337,17 +418,88 @@ impl<'a> AssertionKeys<'a> {
         let doc = self.document;
         let id = doc.absolute(id);
         if split_did_url(&id).0 != doc.id {
-            return Err(Error::Verification(format!("`{id}` is not a key of `{}`", doc.id)));
+            return Err(Error::Verification(format!("`{}` is not a key of `{}`", bounded(&id), bounded(&doc.id))));
         }
-        match self.listed.get(&id) {
+        // The positions were taken from this very document, which cannot
+        // have changed since: each one is in range.
+        let key = doc.index_key(&id);
+        let listed = self.positions.listed.get(key).and_then(|&n| doc.assertion_method.get(n));
+        match listed {
             Some(Relationship::Reference(_)) => self
+                .positions
                 .defined
-                .get(&id)
-                .ok_or_else(|| Error::InvalidDid(format!("`{id}` is listed but not defined in the DID document")))?
+                .get(key)
+                .and_then(|&n| doc.verification_method.get(n))
+                .ok_or_else(|| {
+                    Error::InvalidDid(format!("`{}` is listed but not defined in the DID document", bounded(&id)))
+                })?
                 .public_key(),
             Some(Relationship::Embedded(method)) => method.public_key(),
-            None => Err(Error::Verification(format!("`{id}` is not an assertionMethod of `{}`", doc.id))),
+            None => Err(Error::Verification(format!(
+                "`{}` is not an assertionMethod of `{}`",
+                bounded(&id),
+                bounded(&doc.id)
+            ))),
         }
+    }
+}
+
+/// A DID document with its assertion methods indexed by ID, kept for
+/// checking many signatures against it: each costs one lookup, however
+/// many keys the document lists (#361).
+///
+/// [`DidDocument::assertion_key`], [`verify_atom_with`] and
+/// [`jose::verify_with`](crate::jose::verify_with) index the document anew
+/// on every call. A caller that checks a stream of signatures by one issuer
+/// keeps one of these per document instead (the `trust` CLI keeps one per
+/// resolved issuer), and checks with [`IndexedDocument::verify_atom`] or
+/// [`jose::verify_indexed`](crate::jose::verify_indexed): the same checks,
+/// with the same results and errors.
+///
+/// It owns its copy of the document, which cannot be changed, so the index
+/// and the document never disagree.
+#[derive(Debug, Clone)]
+pub struct IndexedDocument {
+    document: DidDocument,
+    positions: KeyPositions,
+}
+
+impl IndexedDocument {
+    /// Indexes `document`. Costs time in proportion to its key lists, once.
+    #[must_use]
+    pub fn new(document: DidDocument) -> Self {
+        let positions = KeyPositions::new(&document);
+        Self { document, positions }
+    }
+
+    /// The document indexed.
+    #[must_use]
+    pub fn document(&self) -> &DidDocument {
+        &self.document
+    }
+
+    /// As [`DidDocument::assertion_key`], from the index.
+    ///
+    /// # Errors
+    ///
+    /// As [`DidDocument::assertion_key`].
+    pub fn assertion_key(&self, id: &str) -> Result<PublicKey> {
+        self.keys().get(id)
+    }
+
+    /// As [`verify_atom_with`] against this document: verifies a signed
+    /// Trust Atom credential, and returns the atom.
+    ///
+    /// # Errors
+    ///
+    /// As [`verify_atom_with`].
+    pub fn verify_atom(&self, secured: &Json) -> Result<crate::TrustAtom> {
+        verify_atom_with_keys(secured, &self.keys())
+    }
+
+    /// The index, as the verification code reads it.
+    pub(crate) fn keys(&self) -> AssertionKeys<'_> {
+        AssertionKeys { document: &self.document, positions: Cow::Borrowed(&self.positions) }
     }
 }
 
@@ -576,7 +728,14 @@ mod tests {
             "#",
         ];
         let keys = doc.assertion_keys();
+        let kept = IndexedDocument::new(doc.clone());
         for id in ids {
+            // An index kept between calls answers as the scan did too (#361).
+            assert_eq!(
+                format!("{:?}", kept.assertion_key(id)),
+                format!("{:?}", scanned_assertion_key(&doc, id)),
+                "{id}"
+            );
             let (indexed, scanned) = (keys.get(id), scanned_assertion_key(&doc, id));
             match (&indexed, &scanned) {
                 (Ok(a), Ok(b)) => assert_eq!(a, b, "{id}"),
@@ -606,6 +765,189 @@ mod tests {
         assert_eq!(
             doc.assertion_method_for(&Keypair::from_seed(&[9; 32]).public()).as_deref(),
             Some("did:web:example.com#emb-first")
+        );
+    }
+
+    /// The key index holds no copy of the document `id` per reference: its
+    /// keys add up to no more bytes than the references they index, however
+    /// long the `id` (#441). Keyed by absolute ID, a 4 KB `id` with 2,000
+    /// references made 16 MB of keys.
+    #[test]
+    fn the_key_index_does_not_copy_the_document_id_per_reference() {
+        let id = format!("did:web:{}", "a".repeat(4096));
+        let key = Keypair::from_seed(&[1; 32]).public();
+        let mut doc = DidDocument::for_did_key(&Keypair::from_seed(&[1; 32]).did());
+        doc.id.clone_from(&id);
+        doc.verification_method =
+            (0..1000).map(|n| VerificationMethod::multikey(format!("#k{n}"), &id, &key)).collect();
+        doc.verification_method
+            .extend((1000..2000).map(|n| VerificationMethod::multikey(format!("{id}#k{n}"), &id, &key)));
+        doc.assertion_method = doc.verification_method.iter().map(|m| Relationship::Reference(m.id.clone())).collect();
+        // Every reference appears twice: once defined, once listed.
+        let references: usize = doc.verification_method.iter().map(|m| m.id.len()).sum::<usize>() * 2;
+        let positions = KeyPositions::new(&doc);
+        let keys: usize = positions.listed.keys().chain(positions.defined.keys()).map(String::len).sum();
+        assert_eq!(positions.listed.len(), 2000);
+        assert_eq!(positions.defined.len(), 2000);
+        assert!(keys <= references, "{keys} bytes of keys for {references} bytes of references");
+        for n in [0, 999, 1000, 1999] {
+            assert_eq!(doc.assertion_key(&format!("#k{n}")).unwrap(), key, "#k{n}");
+            assert_eq!(doc.assertion_key(&format!("{id}#k{n}")).unwrap(), key, "{id}#k{n}");
+        }
+    }
+
+    /// Keyed without the `id`, the index still tells apart every reference
+    /// the absolute IDs told apart, and matches every pair they matched: it
+    /// answers as the scan did for IDs that share the document `id` as a
+    /// prefix but are not fragments of it (#441).
+    #[test]
+    fn the_key_index_answers_as_the_scan_did_for_prefixes_of_the_id() {
+        let mb = |seed: u8| Keypair::from_seed(&[seed; 32]).public().to_multibase();
+        let doc = DidDocument::from_json(&json!({
+            "id": "did:web:example.com",
+            "verificationMethod": [
+                { "id": "did:web:example.com/path#k", "type": "Multikey", "publicKeyMultibase": mb(1) },
+                { "id": "did:web:example.com?q#k", "type": "Multikey", "publicKeyMultibase": mb(2) },
+                { "id": "did:web:example.comx#k", "type": "Multikey", "publicKeyMultibase": mb(3) },
+                { "id": "did:web:example.com#", "type": "Multikey", "publicKeyMultibase": mb(4) },
+                { "id": "#k", "type": "Multikey", "publicKeyMultibase": mb(5) },
+                { "id": "did:web:example.com##k", "type": "Multikey", "publicKeyMultibase": mb(6) },
+                { "id": "did:web:example.com", "type": "Multikey", "publicKeyMultibase": mb(7) }
+            ],
+            "assertionMethod": [
+                "did:web:example.com/path#k",
+                "did:web:example.com?q#k",
+                "did:web:example.comx#k",
+                "#",
+                "did:web:example.com#k",
+                "##k",
+                "did:web:example.com",
+                { "id": "did:web:example.com/emb#k", "type": "Multikey", "publicKeyMultibase": mb(8) },
+                { "id": "did:web:example.com#emb", "type": "Multikey", "publicKeyMultibase": mb(9) }
+            ]
+        }))
+        .unwrap();
+        let ids = [
+            "did:web:example.com/path#k",
+            "/path#k",
+            "did:web:example.com?q#k",
+            "?q#k",
+            "did:web:example.comx#k",
+            "x#k",
+            "#",
+            "did:web:example.com#",
+            "#k",
+            "did:web:example.com#k",
+            "##k",
+            "did:web:example.com##k",
+            "did:web:example.com",
+            "",
+            "did:web:example.com/emb#k",
+            "#emb",
+            "did:web:example.com#emb",
+            "did:web:example.co#k",
+        ];
+        let kept = IndexedDocument::new(doc.clone());
+        for id in ids {
+            let scanned = format!("{:?}", scanned_assertion_key(&doc, id));
+            assert_eq!(format!("{:?}", doc.assertion_key(id)), scanned, "{id}");
+            assert_eq!(format!("{:?}", kept.assertion_key(id)), scanned, "{id}");
+        }
+        assert_eq!(doc.assertion_key("did:web:example.com/path#k").unwrap().to_multibase(), mb(1));
+        assert_eq!(doc.assertion_key("did:web:example.com#k").unwrap().to_multibase(), mb(5));
+        assert_eq!(doc.assertion_key("#").unwrap().to_multibase(), mb(4));
+        assert_eq!(doc.assertion_key("##k").unwrap().to_multibase(), mb(6));
+    }
+
+    /// An attacker-sized DID, document `id` or key reference gives an error
+    /// of bounded length, and a short one keeps its exact message (#446).
+    #[test]
+    fn errors_on_long_dids_and_references_are_bounded() {
+        let long = "a".repeat(100_000);
+        let short_doc = || {
+            DidDocument::from_json(&json!({ "id": "did:web:example.com", "assertionMethod": [format!("#{long}")] }))
+                .unwrap()
+        };
+        let mut long_doc = short_doc();
+        long_doc.id = format!("did:web:example.com:{long}");
+        let mut method = VerificationMethod::multikey(
+            format!("#{long}"),
+            "did:web:example.com",
+            &Keypair::from_seed(&[1; 32]).public(),
+        );
+        method.public_key_multibase = None;
+        let errors = [
+            Method::of(&long).unwrap_err(),
+            Method::of(&format!("did::{long}")).unwrap_err(),
+            Method::of(&format!("did:web:{long}\u{7}")).unwrap_err(),
+            DidDocument::from_json(&json!({ "id": format!("did:web:example.com#{long}") })).unwrap_err(),
+            short_doc().assertion_key(&format!("did:web:other.example:{long}#k")).unwrap_err(),
+            short_doc().assertion_key(&format!("#{long}")).unwrap_err(),
+            short_doc().assertion_key(&format!("#k{long}")).unwrap_err(),
+            long_doc.assertion_key("did:web:example.com#k").unwrap_err(),
+            long_doc.assertion_key("#k").unwrap_err(),
+            method.public_key().unwrap_err(),
+            {
+                method.kind.clone_from(&long);
+                method.public_key().unwrap_err()
+            },
+        ];
+        for error in errors {
+            let error = error.to_string();
+            assert!(
+                error.chars().count() < 3 * MAX_ECHO_CHARS,
+                "{} characters: {}",
+                error.chars().count(),
+                bounded(&error)
+            );
+            assert!(error.contains('…'), "{}", bounded(&error));
+        }
+        assert_eq!(Method::of("nope").unwrap_err().to_string(), "invalid DID: `nope` is not a DID");
+        assert_eq!(
+            short_doc().assertion_key("#k").unwrap_err().to_string(),
+            "verification failed: `did:web:example.com#k` is not an assertionMethod of `did:web:example.com`"
+        );
+    }
+
+    /// A reference that is not a fragment (`/path#k`, `?q#k`, `x#k`, the
+    /// empty string) is its own index key, even when the document `id` with
+    /// it prepended names a key the document defines: the scan never made it
+    /// absolute, so it never matched that key (#441).
+    #[test]
+    fn the_key_index_keeps_non_fragment_references_apart_from_the_id() {
+        let mb = Keypair::from_seed(&[1; 32]).public().to_multibase();
+        for suffix in ["/path#k", "?q#k", "x#k", ""] {
+            let id = format!("did:web:example.com{suffix}");
+            let doc = DidDocument::from_json(&json!({
+                "id": "did:web:example.com",
+                "verificationMethod": [{ "id": id, "type": "Multikey", "publicKeyMultibase": mb }],
+                "assertionMethod": [suffix]
+            }))
+            .unwrap();
+            let scanned = format!("{:?}", scanned_assertion_key(&doc, &id));
+            assert!(scanned.starts_with("Err("), "{suffix:?}: {scanned}");
+            assert_eq!(format!("{:?}", doc.assertion_key(&id)), scanned, "{suffix:?}");
+            assert_eq!(format!("{:?}", IndexedDocument::new(doc.clone()).assertion_key(&id)), scanned, "{suffix:?}");
+        }
+    }
+
+    /// A document that does not parse gives an error of bounded length,
+    /// though the parser's own message repeats the offending value (#446).
+    #[test]
+    fn a_wrapped_document_error_is_bounded() {
+        let long = "a".repeat(100_000);
+        let error = DidDocument::from_json(&json!({ "id": "did:web:example.com", "verificationMethod": long }))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.chars().count() < 3 * MAX_ECHO_CHARS,
+            "{} characters: {}",
+            error.chars().count(),
+            bounded(&error)
+        );
+        assert_eq!(
+            DidDocument::from_json(&json!({})).unwrap_err().to_string(),
+            "invalid DID: not a DID document: missing field `id`"
         );
     }
 }

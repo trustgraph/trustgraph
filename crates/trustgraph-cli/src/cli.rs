@@ -140,7 +140,9 @@ pub enum KeyCommand {
         /// Name for the key
         #[arg(default_value = "default", value_parser = parse_key_name)]
         name: String,
-        /// Replace an existing key with the same name
+        /// Replace an existing key with the same name (refuses an update key
+        /// of a did:webvh identity of the name, current or replaced: rotate
+        /// the current one's with `trust did webvh rotate` instead)
         #[arg(long)]
         force: bool,
     },
@@ -163,7 +165,9 @@ pub enum KeyCommand {
         /// Name for the key
         #[arg(default_value = "default", value_parser = parse_key_name)]
         name: String,
-        /// Replace an existing key with the same name
+        /// Replace an existing key with the same name (refuses an update key
+        /// of a did:webvh identity of the name, current or replaced: rotate
+        /// the current one's with `trust did webvh rotate` instead)
         #[arg(long)]
         force: bool,
     },
@@ -270,7 +274,9 @@ pub enum DidWebvhCommand {
         /// Where to write did.jsonl (`-` for stdout)
         #[arg(short, long, default_value = "did.jsonl")]
         output: PathBuf,
-        /// Replace the key's existing did:web or did:webvh identity
+        /// Replace the key's existing did:web or did:webvh identity (or move
+        /// aside a dids/NAME.next.key.json with no identity, to
+        /// dids/NAME.replaced-N.next.key.json)
         #[arg(long)]
         force: bool,
     },
@@ -403,7 +409,7 @@ pub struct AtomArgs {
     pub source: Option<String>,
 
     /// The credential this atom supersedes (its credential ID, from
-    /// `trust id --credential`)
+    /// `trust id --credential`), named as `trust publish` ships it
     #[arg(long, value_parser = parse_id, value_name = "CREDENTIAL_ID")]
     pub replaces: Option<ContentId>,
 
@@ -787,6 +793,21 @@ mod tests {
         for bad in ["", "-../x", "../etc", "a/b", "-a/b", "-é", &format!("-{}", "a".repeat(64))] {
             assert_eq!(parse_existing_key_name(bad).unwrap_err(), NAME_RULE, "{bad}");
             assert_eq!(parse_existing_contact_name(bad).unwrap_err(), NAME_RULE, "{bad}");
+        }
+    }
+
+    /// #399: the `--force` help of `key new` and `key import` says it
+    /// refuses a did:webvh update key, and names the command to use instead.
+    #[test]
+    fn key_force_help_names_the_update_key_refusal() {
+        let cli = Cli::command();
+        let key = cli.find_subcommand("key").unwrap();
+        for name in ["new", "import"] {
+            let command = key.find_subcommand(name).unwrap();
+            let force = command.get_arguments().find(|a| a.get_id() == "force").unwrap();
+            let help = force.get_help().unwrap().to_string();
+            assert!(help.contains("refuses an update key"), "key {name}: {help}");
+            assert!(help.contains("did:webvh") && help.contains("`trust did webvh rotate`"), "key {name}: {help}");
         }
     }
 

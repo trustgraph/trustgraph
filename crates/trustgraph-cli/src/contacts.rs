@@ -19,7 +19,6 @@
 //! Contacts themselves must be absolute URIs (usually DIDs).
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -36,6 +35,9 @@ impl Contacts {
     /// Loads contacts from `path`. A missing file means no contacts.
     /// A name that breaks the length or character rule (one copied in by
     /// hand, such as a DID) gets a warning: only `@NAME` names it (#277).
+    /// A FIFO or another file that is not a regular one is refused, and on
+    /// Unix so is a file another user owns ([`crate::io::open_home_file`]):
+    /// in a shared `--home`, they could aim `@NAME` at their own DID.
     pub fn load(path: PathBuf) -> Result<Self> {
         let names: BTreeMap<String, String> = crate::io::read_json_file(&path)?.unwrap_or_default();
         for name in names.keys().filter(|name| !is_name_shaped(name)) {
@@ -51,11 +53,11 @@ impl Contacts {
 
     fn save(&self) -> Result<()> {
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let mut json = serde_json::to_string_pretty(&self.names)?;
         json.push('\n');
-        crate::io::write_atomic(&self.path, json.as_bytes(), crate::io::FileMode::Default)
+        crate::io::write_atomic(&self.path, json.as_bytes(), crate::io::FileMode::Home)
             .with_context(|| format!("writing {}", self.path.display()))
     }
 
@@ -135,6 +137,7 @@ pub(crate) fn is_name_shaped(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     // See #231: a contact book is read like any local JSON file: a BOM is
     // dropped, and the same name twice is refused, not read as its last value.

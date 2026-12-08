@@ -289,20 +289,34 @@ pub enum Fetch {
     Fetched(Fetched),
 }
 
+/// The text of a followed local feed's file at `path` (its `index.json` or
+/// `atoms.ndjson`). Only a regular file is read, and on Unix it is opened
+/// without blocking, so a FIFO there is refused, never waited on (#402).
+/// Its owner is not checked: a local feed may be another user's
+/// ([`crate::io::open_any_owner_file`]). So, as for a web feed, at most
+/// one byte past `limit` is read ([`crate::io::read_capped`];
+/// [`INDEX_LIMIT`], [`ATOMS_LIMIT`]): a file over `limit`, even a sparse
+/// one, is refused with an error naming it (#420).
+fn read_local(path: &Path, limit: u64) -> Result<String> {
+    let reading = || format!("reading {}", path.display());
+    let Some(file) = crate::io::open_any_owner_file(path)? else {
+        bail!("reading {}: there is no such file", path.display());
+    };
+    let Some(bytes) = crate::io::read_capped(file, limit).with_context(reading)? else {
+        bail!("reading {}: it is over the {} MiB limit for a feed's file", path.display(), limit / (1024 * 1024));
+    };
+    String::from_utf8(bytes).with_context(reading)
+}
+
 /// Fetches a feed. `cached` is what the last pull saw: its `ETag` is sent as
 /// `If-None-Match`, and if the index still has the same digest, the atoms
 /// are not downloaded again.
 pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
     match location {
         Location::Local(path) => {
-            let index = read_index(&fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?)
-                .with_context(|| path.display().to_string())?;
+            let index = read_index(&read_local(path, INDEX_LIMIT)?).with_context(|| path.display().to_string())?;
             let atoms_path = path.with_file_name(ATOMS_FILE);
-            let atoms = if unchanged(&index, cached) {
-                None
-            } else {
-                Some(fs::read_to_string(&atoms_path).with_context(|| format!("reading {}", atoms_path.display()))?)
-            };
+            let atoms = if unchanged(&index, cached) { None } else { Some(read_local(&atoms_path, ATOMS_LIMIT)?) };
             Ok(Fetch::Fetched(Fetched { index, atoms, etag: None }))
         }
         Location::Web(url) => {
@@ -435,25 +449,21 @@ pub struct Following {
 }
 
 impl Following {
-    /// Loads the list. A missing file is an empty list.
+    /// Loads the list. A missing file is an empty list. A FIFO or another
+    /// file that is not a regular one is refused, and on Unix so is a file
+    /// another user owns ([`crate::io::open_home_file`]).
     pub fn load(path: &Path) -> Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(json) => {
-                trustgraph_core::json::from_str_as(&json).with_context(|| format!("parsing {}", path.display()))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        Ok(crate::io::read_json_file(path)?.unwrap_or_default())
     }
 
     /// Saves the list, replacing the file atomically.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let mut json = serde_json::to_string_pretty(self)?;
         json.push('\n');
-        crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Default)
+        crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Home)
             .with_context(|| format!("writing {}", path.display()))
     }
 
@@ -463,7 +473,7 @@ impl Following {
     /// (#275). Nothing is saved when `change` fails.
     pub fn update<T>(path: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            crate::io::create_dir_keeping(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let _lock = crate::store::lock(path)?;
         let mut following = Self::load(path)?;
@@ -819,5 +829,80 @@ mod tests {
         let warning = redirect_warning("https://example.com/feed/index.json", &landed).unwrap();
         assert!(warning.contains("(http://***@example.com/x)"), "{warning}");
         assert!(!warning.contains("b/c") && !warning.contains("u:a"), "{warning}");
+    }
+
+    /// #402: a FIFO at a followed local feed's `index.json` or
+    /// `atoms.ndjson` is refused at once, naming it: never waited on for a
+    /// writer. Each fetch runs on its own thread, so one that blocks fails
+    /// the test instead of hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_a_local_feed_is_refused_not_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo_index = dir.path().join("a").join(INDEX_FILE);
+        let fifo_atoms = dir.path().join("b").join(ATOMS_FILE);
+        let regular_index = fifo_atoms.with_file_name(INDEX_FILE);
+        for fifo in [&fifo_index, &fifo_atoms] {
+            fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(fifo).status().unwrap().success(), "mkfifo");
+        }
+        fs::write(&regular_index, "{}").unwrap();
+        for (index, fifo) in [(fifo_index.clone(), &fifo_index), (regular_index, &fifo_atoms)] {
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                sent.send(fetch(&Location::Local(index), None).map(drop).map_err(|e| format!("{e:#}")))
+            });
+            let result = received.recv_timeout(Duration::from_secs(10));
+            let err = result.unwrap_or_else(|_| panic!("{}: waited on the FIFO", fifo.display())).unwrap_err();
+            assert!(err.contains(&format!("opening {}: it is not a regular file", fifo.display())), "{err}");
+        }
+    }
+
+    /// #409 refuses a link at a file in the trust home, but a followed
+    /// local feed is not one: its `index.json` and `atoms.ndjson` are
+    /// still read through a symbolic link (`open_regular_or`, which follows).
+    #[cfg(unix)]
+    #[test]
+    fn a_local_feed_is_read_through_symbolic_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let feed = dir.path().join("feed");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(&feed).unwrap();
+        fs::write(real.join(INDEX_FILE), "{}").unwrap();
+        fs::write(real.join(ATOMS_FILE), "the atoms\n").unwrap();
+        for name in [INDEX_FILE, ATOMS_FILE] {
+            std::os::unix::fs::symlink(real.join(name), feed.join(name)).unwrap();
+        }
+        let Fetch::Fetched(fetched) = fetch(&Location::Local(feed.join(INDEX_FILE)), None).unwrap() else {
+            panic!("a local feed is never NotModified");
+        };
+        assert_eq!(fetched.atoms.as_deref(), Some("the atoms\n"));
+    }
+
+    /// #420: a followed local feed's files are read up to the web path's
+    /// limits and no further. A larger `index.json` or `atoms.ndjson` (here
+    /// sparse, as another user's could be at no cost to them) is refused,
+    /// naming it, before it is read into memory.
+    #[test]
+    fn a_local_feed_over_the_size_limits_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join(INDEX_FILE);
+        let atoms = dir.path().join(ATOMS_FILE);
+        let local = Location::Local(index.clone());
+        let refused = || format!("{:#}", fetch(&local, None).unwrap_err());
+        fs::File::create(&index).unwrap().set_len(INDEX_LIMIT + 1).unwrap();
+        let err = refused();
+        assert!(err.contains(&format!("reading {}: it is over the 1 MiB limit", index.display())), "{err}");
+        fs::write(&index, "{}").unwrap();
+        fs::File::create(&atoms).unwrap().set_len(ATOMS_LIMIT).unwrap();
+        let Fetch::Fetched(fetched) = fetch(&local, None).unwrap() else {
+            panic!("a local feed is never NotModified");
+        };
+        let at_limit = usize::try_from(ATOMS_LIMIT).unwrap();
+        assert_eq!(fetched.atoms.map(|text| text.len()), Some(at_limit), "a file at the limit is read");
+        fs::OpenOptions::new().write(true).open(&atoms).unwrap().set_len(ATOMS_LIMIT + 1).unwrap();
+        let err = refused();
+        assert!(err.contains(&format!("reading {}: it is over the 64 MiB limit", atoms.display())), "{err}");
     }
 }

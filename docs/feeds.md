@@ -53,7 +53,8 @@ what others say, sign rollups (`trust lens --rollup | trust sign`).
 
 Blank lines are ignored. Duplicate atoms are dropped when publishing.
 A line may be at most 64 KiB, and a feed at most 1,000,000 atoms; `trust`
-fetches at most 64 MiB of `atoms.ndjson` from a web feed.
+reads at most 64 MiB of `atoms.ndjson` and 1 MiB of `index.json` from any
+feed, web or local, and refuses a larger file with an error naming it.
 
 ## `index.json`
 
@@ -171,6 +172,11 @@ How a location is resolved:
 | `https://host/some/dir` or `https://host/some/dir/` | `https://host/some/dir/index.json` |
 | `https://host/some/feed.json` | as given |
 | A local directory or `file://` URL | `DIR/index.json`, or `DIR/.well-known/trust/index.json` if only that exists |
+
+A local feed's `index.json` or `atoms.ndjson` that is not a regular file
+(a FIFO, a device, a directory) is refused, with an error naming it:
+`trust pull` never waits on a FIFO there. Its owner is not checked, since a
+local feed may be another user's.
 
 Feeds are always given by location. Contacts (`@bob`) name people, not
 feeds, so `trust follow @bob` is an error; `trust following --format table`

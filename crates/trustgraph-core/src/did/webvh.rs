@@ -30,8 +30,11 @@ use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use super::web::WebDid;
-use super::{DID_CONTEXT, DidDocument, MULTIKEY_CONTEXT, Method, Relationship, VerificationMethod, split_did_url};
-use crate::{Did, Error, Keypair, PublicKey, Result, canonical, credential};
+use super::{
+    DID_CONTEXT, DidDocument, MULTIKEY_CONTEXT, Method, Relationship, VerificationMethod, bounded, ed25519_did_key,
+    ed25519_multikey, split_did_url,
+};
+use crate::{Error, Keypair, PublicKey, Result, canonical, credential};
 
 /// The `method` parameter value for did:webvh v1.0, the version supported.
 pub const METHOD_V1_0: &str = "did:webvh:1.0";
@@ -281,7 +284,9 @@ impl DidLog {
             VersionQuery::Number(n) => self.versions.iter().find(|v| v.version_number == *n),
             VersionQuery::Time(t) => self.version_at(*t),
         };
-        found.ok_or_else(|| invalid(format!("{}: no such version ({query:?})", self.did)))
+        found.ok_or_else(|| {
+            invalid(format!("{}: no such version ({})", bounded(&self.did), bounded(&format!("{query:?}"))))
+        })
     }
 
     /// Resolves a version of the DID: its document (with the implicit
@@ -334,14 +339,15 @@ impl DidLog {
         let version = match at {
             Some(at) => self
                 .version_at(at)
-                .ok_or_else(|| Error::Verification(format!("{} did not exist yet at {at}", self.did)))?,
+                .ok_or_else(|| Error::Verification(format!("{} did not exist yet at {at}", bounded(&self.did))))?,
             None => self.latest(),
         };
         if let Some(deactivation) = self.versions.iter().find(|v| v.parameters.deactivated) {
             if at.is_none_or(|at| at >= deactivation.version_time) {
                 return Err(Error::Verification(format!(
                     "{} was deactivated at {}",
-                    self.did, deactivation.version_time
+                    bounded(&self.did),
+                    deactivation.version_time
                 )));
             }
         }
@@ -428,7 +434,10 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
         match name.as_str() {
             "method" => {
                 if value.as_str() != Some(METHOD_V1_0) {
-                    return Err(invalid(format!("unsupported did:webvh method `{value}` (only {METHOD_V1_0})")));
+                    return Err(invalid(format!(
+                        "unsupported did:webvh method `{}` (only {METHOD_V1_0})",
+                        bounded(&value.to_string())
+                    )));
                 }
                 params.method = METHOD_V1_0.into();
             }
@@ -441,7 +450,7 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
             "updateKeys" => {
                 let keys = if value.is_null() { Vec::new() } else { strings(name, value)? };
                 for key in &keys {
-                    PublicKey::from_multibase(key)?;
+                    ed25519_multikey(key)?;
                 }
                 params.update_keys = keys.into();
                 explicit_update_keys = true;
@@ -474,7 +483,7 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
                         .ok_or_else(|| invalid("`ttl` must be an unsigned integer"))?
                 };
             }
-            other => return Err(invalid(format!("unknown parameter `{other}`"))),
+            other => return Err(invalid(format!("unknown parameter `{}`", bounded(other)))),
         }
     }
     if first {
@@ -508,7 +517,7 @@ fn parse_witness(value: &Json) -> Result<Option<Witnesses>> {
     let mut seen = BTreeSet::new();
     for witness in list {
         let id = witness.get("id").and_then(Json::as_str).ok_or_else(|| bad("each witness needs an `id`"))?;
-        let did: Did = id.parse().map_err(|_| bad("witness ids must be Ed25519 did:key DIDs"))?;
+        let did = ed25519_did_key(id).map_err(|_| bad("witness ids must be Ed25519 did:key DIDs"))?;
         if did.as_str() != id || !seen.insert(id) {
             return Err(bad("witness ids must be distinct did:key DIDs"));
         }
@@ -530,10 +539,10 @@ fn verify_entry_proof(signed: &mut Json, proof: &Json) -> Result<String> {
     if let Some(object) = signed.as_object_mut() {
         object.insert("proof".into(), proof.clone());
     }
-    let did = credential::verify(signed).map_err(|e| invalid(format!("entry proof: {e}")))?;
+    let did = credential::verify(signed).map_err(|e| invalid(format!("entry proof: {}", bounded(&e.to_string()))))?;
     // did:key body and fragment must be byte-for-byte equal.
     if method != did.verification_method() {
-        return Err(invalid(format!("proof verificationMethod `{method}` must be did:key:<key>#<key>")));
+        return Err(invalid(format!("proof verificationMethod `{}` must be did:key:<key>#<key>", bounded(method))));
     }
     Ok(did.multibase().to_owned())
 }
@@ -541,9 +550,9 @@ fn verify_entry_proof(signed: &mut Json, proof: &Json) -> Result<String> {
 /// Parses a `versionTime`: RFC 3339 in UTC (`Z` or `+00:00`).
 fn parse_version_time(s: &str) -> Result<Timestamp> {
     if !(s.ends_with('Z') || s.ends_with("+00:00")) {
-        return Err(invalid(format!("versionTime `{s}` must be UTC")));
+        return Err(invalid(format!("versionTime `{}` must be UTC", bounded(s))));
     }
-    s.parse().map_err(|_| invalid(format!("versionTime `{s}` is not an RFC 3339 time")))
+    s.parse().map_err(|_| invalid(format!("versionTime `{}` is not an RFC 3339 time", bounded(s))))
 }
 
 /// Verifies a `did:webvh` log (the contents of `did.jsonl`) for `did`,
@@ -562,8 +571,10 @@ fn parse_version_time(s: &str) -> Result<Timestamp> {
 /// `did`.
 pub fn verify_log(did: &str, log: &str, witness: Option<&str>, now: Option<Timestamp>) -> Result<DidLog> {
     let requested: WebDid = did.parse()?;
+    // The DID as error messages repeat it (#446).
+    let shown = bounded(did);
     let Some(scid) = requested.scid.clone() else {
-        return Err(invalid(format!("`{did}` is not a did:webvh")));
+        return Err(invalid(format!("`{shown}` is not a did:webvh")));
     };
     let lines: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() {
@@ -576,7 +587,7 @@ pub fn verify_log(did: &str, log: &str, witness: Option<&str>, now: Option<Times
     for (n, line) in lines.iter().enumerate() {
         let number = n as u64 + 1;
         let at = |e: Error| {
-            invalid(format!("{did}: log entry {number}: {}", e.to_string().trim_start_matches("invalid DID: ")))
+            invalid(format!("{shown}: log entry {number}: {}", e.to_string().trim_start_matches("invalid DID: ")))
         };
         let version = verify_entry(line, number, versions.last(), &scid, now, &mut signers).map_err(at)?;
         if version.state["id"] == did {
@@ -585,12 +596,12 @@ pub fn verify_log(did: &str, log: &str, witness: Option<&str>, now: Option<Times
         versions.push(version);
     }
     if !matched {
-        return Err(invalid(format!("no entry of the log is for `{did}`")));
+        return Err(invalid(format!("no entry of the log is for `{shown}`")));
     }
     if versions.iter().any(|v| v.witnessed_by.is_some()) {
         let witness =
-            witness.ok_or_else(|| invalid(format!("{did} uses witnesses, but no did-witness.json was given")))?;
-        verify_witnesses(&versions, witness).map_err(|e| invalid(format!("{did}: {e}")))?;
+            witness.ok_or_else(|| invalid(format!("{shown} uses witnesses, but no did-witness.json was given")))?;
+        verify_witnesses(&versions, witness).map_err(|e| invalid(format!("{shown}: {e}")))?;
     }
     Ok(DidLog { did: did.to_owned(), versions })
 }
@@ -623,8 +634,8 @@ fn verify_entry(
     now: Option<Timestamp>,
     signers: &mut Signers,
 ) -> Result<Version> {
-    let entry: Map<String, Json> =
-        crate::json::from_str_as(line).map_err(|e| invalid(format!("not a JSON object: {e}")))?;
+    let entry: Map<String, Json> = crate::json::from_str_as(line)
+        .map_err(|e| invalid(format!("not a JSON object: {}", bounded(&e.to_string()))))?;
     if entry.len() != ENTRY_KEYS.len() || !ENTRY_KEYS.iter().all(|k| entry.contains_key(*k)) {
         return Err(invalid(format!("an entry must have exactly {}", ENTRY_KEYS.join(", "))));
     }
@@ -670,9 +681,9 @@ fn verify_entry(
     let mut unsigned = entry.clone();
     unsigned.remove("proof");
     let (number_part, entry_hash) =
-        version_id.split_once('-').ok_or_else(|| invalid(format!("bad versionId `{version_id}`")))?;
+        version_id.split_once('-').ok_or_else(|| invalid(format!("bad versionId `{}`", bounded(version_id))))?;
     if number_part != number.to_string() || entry_hash.contains('-') {
-        return Err(invalid(format!("versionId `{version_id}` should be version {number}")));
+        return Err(invalid(format!("versionId `{}` should be version {number}", bounded(version_id))));
     }
     let mut chained = unsigned.clone();
     chained.insert("versionId".into(), json!(previous.map_or(scid, |v| v.version_id.as_str())));
@@ -696,7 +707,8 @@ fn verify_entry(
     // The SCID (first entry only).
     if previous.is_none() {
         if parsed.params.scid != scid {
-            return Err(invalid(format!("the log's SCID `{}` is not the DID's `{scid}`", parsed.params.scid)));
+            let (theirs, ours) = (bounded(&parsed.params.scid), bounded(scid));
+            return Err(invalid(format!("the log's SCID `{theirs}` is not the DID's `{ours}`")));
         }
         let mut preliminary = unsigned.clone();
         preliminary.insert("versionId".into(), json!(SCID_PLACEHOLDER));
@@ -709,17 +721,18 @@ fn verify_entry(
     // The document, and portability.
     let id = state.get("id").and_then(Json::as_str).ok_or_else(|| invalid("the DID document has no id"))?;
     if Method::of(id)? != Method::WebVh || !split_did_url(id).1.is_empty() {
-        return Err(invalid(format!("the document id `{id}` is not a did:webvh DID")));
+        return Err(invalid(format!("the document id `{}` is not a did:webvh DID", bounded(id))));
     }
     if id.parse::<WebDid>()?.scid.as_deref() != Some(scid) {
-        return Err(invalid(format!("the document id `{id}` has a different SCID")));
+        return Err(invalid(format!("the document id `{}` has a different SCID", bounded(id))));
     }
     let document = DidDocument::from_json(state)?;
     if let Some(previous) = previous {
         let previous_id = previous.state["id"].as_str().unwrap_or_default();
         if id != previous_id {
             if !previous.parameters.portable {
-                return Err(invalid(format!("the DID moved from `{previous_id}` to `{id}` but is not portable")));
+                let (from, to) = (bounded(previous_id), bounded(id));
+                return Err(invalid(format!("the DID moved from `{from}` to `{to}` but is not portable")));
             }
             if !document.also_known_as.iter().any(|a| a == previous_id) {
                 return Err(invalid("a moved DID must list its previous DID in alsoKnownAs"));
@@ -768,7 +781,7 @@ fn verify_signers(
 /// highest approved version; any other proof cannot change the outcome.
 fn verify_witnesses(versions: &[Version], witness_file: &str) -> Result<()> {
     let records: Vec<Json> = crate::json::from_str_as(witness_file)
-        .map_err(|e| invalid(format!("did-witness.json is not a JSON array: {e}")))?;
+        .map_err(|e| invalid(format!("did-witness.json is not a JSON array: {}", bounded(&e.to_string()))))?;
     let index_of: BTreeMap<&str, usize> =
         versions.iter().enumerate().map(|(index, v)| (v.version_id.as_str(), index)).collect();
     // Every witness of any version (each shared set is read once).
@@ -1302,5 +1315,75 @@ mod tests {
         signers.keys.clear();
         let err = verify_entry(lines[1], 2, Some(&version), &scid, None, &mut signers).unwrap_err().to_string();
         assert!(err.contains("not an authorized update key"), "{err}");
+    }
+
+    /// A DID, or a log value, of any length gives an error of bounded
+    /// length; a short value keeps its exact message (#446).
+    #[test]
+    fn errors_on_long_dids_and_log_values_are_bounded() {
+        const SCID: &str = "Qmdxt11AjZewCNXX69bpEDobgjySeZ7eFwjf4tgpF6p2Dg";
+        let long = "a".repeat(100_000);
+        let did = format!("did:webvh:{SCID}:example.com");
+        let entry = |version_id: &str, time: &str, parameters: Json| {
+            json!({ "versionId": version_id, "versionTime": time, "parameters": parameters, "state": {}, "proof": [{}] })
+                .to_string()
+        };
+        let time = "2024-01-01T00:00:00Z";
+        let first = |extra: Json| {
+            let mut parameters =
+                json!({ "method": METHOD_V1_0, "scid": SCID, "updateKeys": [key(1).public().to_multibase()] });
+            parameters.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            parameters
+        };
+        let cases = [
+            (format!("did:web:example.com:{long}"), "{}".to_owned()),
+            (format!("did:webvh:{SCID}:example.com:{long}"), "{}".to_owned()),
+            (did.clone(), entry("1-x", &long, json!({}))),
+            (did.clone(), entry("1-x", &format!("{long}Z"), json!({}))),
+            (did.clone(), entry("1-x", time, json!({ long.clone(): true }))),
+            (did.clone(), entry("1-x", time, json!({ "method": long }))),
+            (did.clone(), entry(&long, time, first(json!({})))),
+            (did.clone(), entry(&format!("2-{long}"), time, first(json!({})))),
+        ];
+        for (did, log) in cases {
+            let error = verify_log(&did, &log, None, None).unwrap_err().to_string();
+            assert!(
+                error.chars().count() < 3 * crate::did::MAX_ECHO_CHARS,
+                "{} characters: {}",
+                error.chars().count(),
+                bounded(&error)
+            );
+            assert!(error.contains('…'), "{}", bounded(&error));
+        }
+        let short = verify_log(&did, &entry("1-x", time, json!({ "nope": true })), None, None).unwrap_err().to_string();
+        assert!(short.ends_with("log entry 1: unknown parameter `nope`"), "{short}");
+    }
+
+    /// A log line, a proof or a did-witness.json that does not parse gives an
+    /// error of bounded length, though the wrapped error repeats the
+    /// offending value (#446).
+    #[test]
+    fn wrapped_log_errors_are_bounded() {
+        let long = "a".repeat(100_000);
+        let (did, entries) = create_identity("example.com", &key(1), &[], false, t("2026-01-01T00:00:00Z")).unwrap();
+        let errors = [
+            verify_log(&did, &format!("{}\n", json!(long)), None, None).unwrap_err(),
+            verify_log(&did, &tamper(&entries, 0, |e| e["proof"][0][long.as_str()] = json!(1)), None, None)
+                .unwrap_err(),
+            verify_witnesses(&[], &json!(long).to_string()).unwrap_err(),
+        ];
+        for error in errors {
+            let error = error.to_string();
+            assert!(
+                error.chars().count() < 3 * crate::did::MAX_ECHO_CHARS,
+                "{} characters: {}",
+                error.chars().count(),
+                bounded(&error)
+            );
+            assert!(error.contains('…'), "{}", bounded(&error));
+        }
+        let short = verify_witnesses(&[], "{}").unwrap_err().to_string();
+        assert!(short.starts_with("invalid DID: did-witness.json is not a JSON array: "), "{short}");
+        assert!(!short.contains('…'), "{short}");
     }
 }

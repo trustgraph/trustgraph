@@ -895,3 +895,28 @@ fn store_lines_with_a_duplicate_key_are_skipped() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("atoms.ndjson:1: not a valid record: duplicate key `k`"), "{stderr}");
 }
+
+/// #409: in a shared `--home`, another user's link at `contacts.json` aimed
+/// at a key file is not followed: `contact add` is refused, naming the
+/// link, and neither the link nor the key file it names is rewritten (the
+/// save would have copied the secret into a new `0644` `contacts.json`).
+#[cfg(unix)]
+#[test]
+fn contact_add_refuses_a_linked_contacts_file() {
+    let env = Env::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let key = elsewhere.path().join("a.json");
+    let secret = r#"{"secretKeyMultibase": "z3u2secret"}"#;
+    std::fs::write(&key, secret).unwrap();
+    let contacts = env.home.path().join("contacts.json");
+    std::os::unix::fs::symlink(&key, &contacts).unwrap();
+    let refused = format!("refusing to use {}: it is a symbolic link", contacts.display());
+    env.cmd()
+        .args(["contact", "add", "bob", "did:key:z6MkBob"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(refused.as_str()));
+    env.cmd().args(["contact", "list"]).assert().failure().stderr(predicate::str::contains(refused.as_str()));
+    assert!(std::fs::symlink_metadata(&contacts).unwrap().file_type().is_symlink(), "the link is left as it was");
+    assert_eq!(std::fs::read_to_string(&key).unwrap(), secret);
+}

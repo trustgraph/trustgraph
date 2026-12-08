@@ -29,6 +29,24 @@ pub fn signature(credential: &Json) -> Option<&str> {
     issuer_proof(credential)?.get("proofValue")?.as_str()
 }
 
+/// `credential` with its issuer's proof (the one [`signature`] reads) as
+/// its only proof, written as one proof, as `trust` signs: the signed
+/// statement without the other members a copy may carry in its proof set
+/// (#354). `None` when there is nothing to drop (the proof is one proof or
+/// a proof set of one) or no single issuer proof is found. Like
+/// [`signature`], this checks no signature: call it on credentials already
+/// verified.
+#[must_use]
+pub fn issuer_signed(credential: &Json) -> Option<Json> {
+    if credential.get("proof")?.as_array().is_none_or(|members| members.len() < 2) {
+        return None;
+    }
+    let proof = issuer_proof(credential)?.clone();
+    let mut signed = credential.clone();
+    signed["proof"] = proof;
+    Some(signed)
+}
+
 /// The member of `credential`'s `proof` (one proof or a proof set) that the
 /// verifier checks: each member is handed to it alone, and the one it gets
 /// as far as asking for the key of is the issuer's proof. The key lookup
@@ -499,6 +517,35 @@ mod tests {
         assert_ne!(signature(&again), Some(value));
     }
 
+    /// #354: a copy's other proof members are dropped, leaving the issuer's
+    /// proof alone, as signed; a credential with nothing to drop, or no
+    /// single issuer proof, gives `None`.
+    #[test]
+    fn issuer_signed_drops_the_other_proof_members() {
+        let alice = Keypair::from_seed(&[1; 32]);
+        let signed =
+            credential::sign_atom(&atom(alice.did().as_str(), "urn:t", "x"), &alice, Timestamp::UNIX_EPOCH).unwrap();
+        let with = |proof: Json| {
+            let mut copy = signed.clone();
+            copy["proof"] = proof;
+            copy
+        };
+        let (proof, junk) = (signed["proof"].clone(), serde_json::json!({ "type": "Junk" }));
+        for set in [serde_json::json!([proof, junk]), serde_json::json!([junk, proof, junk])] {
+            let stripped = issuer_signed(&with(set.clone())).unwrap();
+            assert_eq!(stripped, signed, "{set}");
+            assert_eq!(credential::verify_atom(&stripped).unwrap(), credential::verify_atom(&signed).unwrap());
+        }
+        let mut resigned = proof.clone();
+        resigned["created"] = "2026-01-01T00:00:00Z".into();
+        for set in [proof.clone(), serde_json::json!([proof]), serde_json::json!([proof, resigned])] {
+            assert_eq!(issuer_signed(&with(set.clone())), None, "{set}");
+        }
+        let mut unsigned = signed.clone();
+        unsigned.as_object_mut().unwrap().remove("proof");
+        assert_eq!(issuer_signed(&unsigned), None);
+    }
+
     /// #341: a `replaces` withdraws every credential with the signature of
     /// the one it names. A copy is named by its issuer's proof alone even
     /// when the named credential is not held; when that credential was
@@ -548,5 +595,28 @@ mod tests {
         let supersession = Supersession::new([&replacing(signed.credential.as_ref().unwrap())]);
         assert_eq!(supersession.filter(&[&set, &other]).unwrap(), [&other]);
         assert_eq!(supersession.filter(&[&signed, &set, &other]).unwrap(), [&other]);
+    }
+
+    /// #355: a `replaces` naming the credential written as a proof set of
+    /// one, `[P]`, withdraws a held copy `[P, Junk]` when `[P]` itself is not
+    /// held: the copy is named by its issuer's proof alone in that form too.
+    #[test]
+    fn a_replaces_naming_a_proof_set_of_one_withdraws_a_larger_copy() {
+        let alice = Keypair::from_seed(&[1; 32]);
+        let sushi = atom(alice.did().as_str(), "https://sushi.example", "sushi");
+        let signed = credential::sign_atom(&sushi, &alice, Timestamp::UNIX_EPOCH).unwrap();
+        let other = credential::sign_atom(&sushi, &alice, Timestamp::from_second(1).unwrap()).unwrap();
+        let with = |proof: Json| {
+            let mut copy = signed.clone();
+            copy["proof"] = proof;
+            copy
+        };
+        let (one, set) = (
+            with(serde_json::json!([signed["proof"]])),
+            with(serde_json::json!([signed["proof"], { "type": "Junk" }])),
+        );
+        let supersession = Supersession::new([&sushi.clone().with_replaces(credential::credential_id(&one).unwrap())]);
+        assert_eq!(supersession.live(&[(&sushi, &set), (&sushi, &other)]).unwrap(), [false, true]);
+        assert!(!supersession.keeps(&sushi, [&set], |_| true).unwrap());
     }
 }

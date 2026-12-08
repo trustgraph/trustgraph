@@ -9,7 +9,7 @@ use serde_json::Value as Json;
 use trustgraph_core::{Did, Keypair};
 
 use crate::contacts::Contacts;
-use crate::store::Store;
+use crate::store::{Store, StoreLock};
 
 /// Paths under the home directory.
 #[derive(Debug, Clone)]
@@ -57,6 +57,13 @@ impl Home {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Refuses a home someone else could rename or replace, or change what
+    /// is in it ([`crate::io::check_home`], #405, #417): every command that
+    /// uses the home checks it first.
+    pub fn check(&self) -> Result<()> {
+        Ok(crate::io::check_home(&self.dir)?)
     }
 
     pub fn keys_dir(&self) -> PathBuf {
@@ -126,32 +133,73 @@ impl Home {
         self.dir.join("cache")
     }
 
-    fn identity_path(&self, name: &str) -> PathBuf {
+    pub(crate) fn identity_path(&self, name: &str) -> PathBuf {
         self.dids_dir().join(format!("{name}.json"))
     }
 
-    /// The did:web / did:webvh identity of key `name`, if it has one.
+    /// Takes the lock on the identity of key `name` (`dids/NAME.json.lock`,
+    /// see [`crate::store::lock`]), making `dids/` first (#389). Each run
+    /// that changes the identity or its keys holds it throughout (`trust did
+    /// webvh create`, `did webvh rotate`, `did web create`, `key new --force`,
+    /// `key import --force`), so two never interleave their writes: one waits
+    /// for the other, and reads what it left.
+    pub(crate) fn lock_identity(&self, name: &str) -> Result<StoreLock> {
+        create_private_dir(&self.dids_dir())?;
+        crate::store::lock(&self.identity_path(name))
+    }
+
+    /// The did:web / did:webvh identity of key `name`, if it has one. Read
+    /// as a key file is ([`read_keystore_file`]): on Unix, a record another
+    /// user owns is refused (#384), they may have chosen the DID it names;
+    /// and only a regular file is read, so a FIFO there is never waited on
+    /// (#385).
     pub fn load_identity(&self, name: &str) -> Result<Option<Identity>> {
-        crate::io::read_json_file(&self.identity_path(name))
+        let path = self.identity_path(name);
+        read_keystore_file(&path)?
+            .map(|text| crate::io::parse_json_file(&text).with_context(|| format!("parsing {}", path.display())))
+            .transpose()
     }
 
     pub fn save_identity(&self, name: &str, identity: &Identity) -> Result<()> {
+        self.write_identity(name, identity, Install::Replace)
+    }
+
+    /// [`Home::save_identity`] that never replaces a file: one already at
+    /// `dids/<name>.json` fails with [`std::io::ErrorKind::AlreadyExists`]
+    /// and is left as it was (#382), for a copy that must not land on
+    /// another.
+    pub fn save_new_identity(&self, name: &str, identity: &Identity) -> Result<()> {
+        self.write_identity(name, identity, Install::New)
+    }
+
+    fn write_identity(&self, name: &str, identity: &Identity, install: Install) -> Result<()> {
         create_private_dir(&self.dids_dir())?;
         let path = self.identity_path(name);
         let mut json = serde_json::to_string_pretty(identity)?;
         json.push('\n');
-        crate::io::write_atomic(&path, json.as_bytes(), crate::io::FileMode::Default)
-            .with_context(|| format!("writing {}", path.display()))
+        let write = match install {
+            Install::Replace => crate::io::write_atomic,
+            Install::New => crate::io::write_new,
+        };
+        write(&path, json.as_bytes(), crate::io::FileMode::Home).with_context(|| format!("writing {}", path.display()))
     }
 
     /// A key kept for an identity (a pre-rotation key, or a retired one):
     /// `dids/<stem>.key.json`.
-    fn identity_key_path(&self, stem: &str) -> PathBuf {
+    pub(crate) fn identity_key_path(&self, stem: &str) -> PathBuf {
         self.dids_dir().join(format!("{stem}.key.json"))
     }
 
     pub fn save_identity_key(&self, stem: &str, keypair: &Keypair) -> Result<()> {
         save_key_file(&self.identity_key_path(stem), stem, keypair, Install::Replace)
+    }
+
+    /// [`Home::save_identity_key`] that never replaces a file: one already
+    /// at `dids/<stem>.key.json` fails with
+    /// [`std::io::ErrorKind::AlreadyExists`] and is left as it was (#382),
+    /// for a copy that must not land on a kept key.
+    pub fn save_new_identity_key(&self, stem: &str, keypair: &Keypair) -> Result<()> {
+        save_key_file(&self.identity_key_path(stem), stem, keypair, Install::New)
     }
 
     pub fn load_identity_key(&self, stem: &str) -> Result<Option<Keypair>> {
@@ -168,7 +216,13 @@ impl Home {
         }
     }
 
-    /// Names and DIDs of all keys, sorted by name.
+    /// Names and DIDs of all keys, sorted by name. On Unix, a key file
+    /// another user owns (#381), one others can write (#417), one with
+    /// another hard link (#415), or one that is a symbolic link (#390), is
+    /// skipped, with a warning naming it: [`Home::load_key`] refuses it.
+    /// One that is not a regular file (a directory, a FIFO) fails the list,
+    /// with [`Home::load_key`]'s error naming it (#385); a directory is not
+    /// taken for a hard link, though it has two or more links (#443).
     pub fn list_keys(&self) -> Result<Vec<(String, Did)>> {
         let entries = match fs::read_dir(self.keys_dir()) {
             Ok(entries) => entries,
@@ -180,6 +234,16 @@ impl Home {
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "json") {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                // A missing file is left to `load_key`.
+                #[cfg(unix)]
+                if let Some(Err(e)) = fs::symlink_metadata(&path).ok().map(|meta| {
+                    crate::io::check_not_link(&path, &meta).and_then(|()| {
+                        if meta.is_file() { crate::io::check_keystore_file(&path, &meta) } else { Ok(()) }
+                    })
+                }) {
+                    eprintln!("{}", crate::io::escape_controls(&format!("warning: skipped key `{name}`: {e}")));
+                    continue;
+                }
                 keys.push((name.clone(), self.load_key(&name)?.did()));
             }
         }
@@ -212,8 +276,13 @@ fn save_key_file(path: &Path, name: &str, keypair: &Keypair, install: Install) -
     write(path, json.as_bytes(), crate::io::FileMode::Private).with_context(|| format!("writing {}", path.display()))
 }
 
+/// Reads the key file at `path`, or `None` when there is none
+/// ([`read_keystore_file`]). On Unix, a key file another user owns is
+/// refused, with an error naming it and saying what to do (#381): they may
+/// have chosen its secret key, or be able to read it.
 fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
-    let Some(file) = crate::io::read_json_file::<KeyFile>(path)? else { return Ok(None) };
+    let Some(text) = read_keystore_file(path)? else { return Ok(None) };
+    let file: KeyFile = crate::io::parse_json_file(&text).with_context(|| format!("parsing {}", path.display()))?;
     let keypair = Keypair::from_secret_multibase(&file.secret_key_multibase)?;
     if keypair.did() != file.did {
         bail!("{} is corrupt: its DID does not match its secret key", path.display());
@@ -221,13 +290,40 @@ fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
     Ok(Some(keypair))
 }
 
+/// The text of the file at `path` in `keys/` or `dids/` (a key file or an
+/// identity record), or `None` when there is none, opened with the checks
+/// of [`crate::io::open_keystore_file`] (#404): on Unix no link at the file
+/// or its directory is followed (#390), and a file or directory another
+/// user owns is refused (#381, #384, #390); only a regular file is read,
+/// and a FIFO is never waited on (#385).
+fn read_keystore_file(path: &Path) -> Result<Option<String>> {
+    use std::io::Read;
+    let Some(mut file) = crate::io::open_keystore_file(path)? else { return Ok(None) };
+    let mut text = String::new();
+    file.read_to_string(&mut text).with_context(|| format!("reading {}", path.display()))?;
+    Ok(Some(text))
+}
+
 /// Creates `dir` (and its parents) if it is missing. On Unix, `dir` itself
 /// is made `0700`, and an existing `dir` that others can read or enter is
-/// tightened to owner-only: it holds secret keys.
+/// tightened to owner-only: it holds secret keys. Each symbolic link on the
+/// way to `dir`, `dir` too, is checked first ([`crate::io::check_path`],
+/// #372). On Unix, a `dir` another user owns is refused, and left as it
+/// is ([`crate::io::check_uid`], #378), while one of the caller's that
+/// others can write is made private, not refused; so is a `dir` that is a symbolic
+/// link, which the readers would refuse too ([`crate::io::check_not_link`],
+/// #390). Making private one that others could write warns on stderr,
+/// naming it and its old mode (#443): readers refuse it, as someone could
+/// have renamed or replaced the files in it.
 fn create_private_dir(dir: &Path) -> Result<()> {
     let creating = || format!("creating {}", dir.display());
+    crate::io::check_path(dir).with_context(creating)?;
+    #[cfg(unix)]
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        crate::io::check_not_link(dir, &meta).with_context(creating)?;
+    }
     if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent).with_context(creating)?;
+        crate::io::create_dir_all(parent).with_context(creating)?;
     }
     #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is Unix-only.
     let mut builder = fs::DirBuilder::new();
@@ -245,10 +341,23 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(dir).with_context(creating)?.permissions();
-        if permissions.mode() & 0o077 != 0 {
+        let meta = fs::metadata(dir).with_context(creating)?;
+        crate::io::check_uid(dir, &meta).with_context(creating)?;
+        let mut permissions = meta.permissions();
+        let old = permissions.mode() & 0o7777;
+        if old & 0o077 != 0 {
             permissions.set_mode(permissions.mode() & 0o700);
             fs::set_permissions(dir, permissions).with_context(|| format!("making {} private", dir.display()))?;
+            if old & 0o022 != 0 {
+                eprintln!(
+                    "{}",
+                    crate::io::escape_controls(&format!(
+                        "warning: {} was group- or world-writable (mode {old:04o}), so someone else could have \
+                         renamed or replaced the files in it; made it owner-only: check the keys in it",
+                        dir.display()
+                    ))
+                );
+            }
         }
     }
     Ok(())
@@ -497,5 +606,328 @@ mod tests {
         }
         let names: Vec<_> = fs::read_dir(home.keys_dir()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["same.json"], "no temporary file is left");
+    }
+
+    /// #372: a directory made in the trust home (the home itself, `keys/`,
+    /// or the one `following.json`, `contacts.json` and the store go in)
+    /// is made only after the links on its path pass the `-o` check
+    /// (#333, #350): another user's link in `/tmp` in a `--home` path is
+    /// refused, naming it, and nothing is made through it.
+    #[cfg(unix)]
+    #[test]
+    fn home_dirs_are_not_made_through_another_users_link() {
+        let Some(tmp) = crate::io::TmpLink::new("home-link-test") else { return };
+        let home = Home::new(Some(tmp.link.join("home"))).unwrap();
+        let alice = Keypair::from_seed(&[3; 32]);
+        let atom = trustgraph_core::TrustAtom::new(alice.did().as_str(), "urn:b").with_value("0.5".parse().unwrap());
+        let record = trustgraph_core::Record::from_json(serde_json::to_value(atom).unwrap()).unwrap();
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("Following::update", crate::feeds::Following::update(&home.following_path(), |_| Ok(())).unwrap_err()),
+            ("Following::save", crate::feeds::Following::default().save(&home.following_path()).unwrap_err()),
+            ("Contacts::add", home.contacts().unwrap().add("bob", alice.did().as_str(), false).unwrap_err()),
+            ("Store::add", home.open_store().unwrap().add(record).unwrap_err()),
+            ("save_key", home.save_key("k", &alice, false).unwrap_err()),
+            // The private directory itself the link (`--home /tmp`, `keys`).
+            ("create_private_dir", create_private_dir(&tmp.link).unwrap_err()),
+        ];
+        drop(other);
+        for (call, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains("refusing to follow the symbolic link"), "{call}: {err}");
+            assert!(err.contains(&tmp.link.display().to_string()), "{call}: {err}");
+        }
+        assert_eq!(tmp.made(), Vec::<String>::new(), "nothing was made through the link");
+        // The caller's own link there is followed.
+        home.save_key("k", &alice, false).unwrap();
+        assert_eq!(tmp.made(), ["home"]);
+    }
+
+    /// #378: an existing `keys/` or `dids/` that another user owns (one
+    /// planted in a shared `--home`) is refused, naming it and saying what
+    /// to do, and left as it is; the caller's own is taken and made
+    /// private, and a fresh one is made `0700`.
+    #[cfg(unix)]
+    #[test]
+    fn private_dirs_another_user_owns_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh");
+        create_private_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+
+        let home = Home::new(Some(dir.path().join("home"))).unwrap();
+        for planted in [home.keys_dir(), home.dids_dir()] {
+            fs::create_dir_all(&planted).unwrap();
+            fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let key = Keypair::from_seed(&[4; 32]);
+        let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("save_key", home.keys_dir(), home.save_key("k", &key, false).unwrap_err()),
+            ("save_identity_key", home.dids_dir(), home.save_identity_key("k.next", &key).unwrap_err()),
+            ("save_identity", home.dids_dir(), home.save_identity("k", &identity).unwrap_err()),
+        ];
+        drop(other);
+        for (call, planted, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains(&format!("refusing to use {}: another user", planted.display())), "{call}: {err}");
+            assert!(err.contains("use a trust home you own (--home, TRUST_HOME)"), "{call}: {err}");
+        }
+        for planted in [home.keys_dir(), home.dids_dir()] {
+            assert_eq!(mode(&planted), 0o755, "{} is left as it is", planted.display());
+            assert_eq!(fs::read_dir(&planted).unwrap().count(), 0, "nothing is written in {}", planted.display());
+        }
+
+        // The caller's own directories are taken, and made private.
+        home.save_key("k", &key, false).unwrap();
+        assert_eq!(mode(&home.keys_dir()), 0o700);
+        home.save_identity("k", &identity).unwrap();
+        assert_eq!(mode(&home.dids_dir()), 0o700);
+    }
+
+    /// #381: a key file another user owns (in `keys/` or `dids/`) is
+    /// refused by `load_key` and `load_identity_key`, naming it and saying
+    /// what to do, and skipped by `list_keys`; the caller's own loads.
+    #[cfg(unix)]
+    #[test]
+    fn key_files_another_user_owns_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let key = Keypair::from_seed(&[5; 32]);
+        home.save_key("k", &key, false).unwrap();
+        home.save_identity_key("k.next", &key).unwrap();
+
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("load_key", home.key_path("k"), home.load_key("k").unwrap_err()),
+            ("load_identity_key", home.identity_key_path("k.next"), home.load_identity_key("k.next").unwrap_err()),
+        ];
+        let listed = home.list_keys().unwrap();
+        drop(other);
+        for (call, file, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains(&format!("refusing to use {}: another user", file.display())), "{call}: {err}");
+            assert!(err.contains("or have it removed"), "{call}: {err}");
+        }
+        assert_eq!(listed, [], "list_keys skips it");
+
+        // The caller's own key files load.
+        assert_eq!(home.load_key("k").unwrap().did(), key.did());
+        assert_eq!(home.load_identity_key("k.next").unwrap().unwrap().did(), key.did());
+        assert_eq!(home.list_keys().unwrap(), [("k".to_owned(), key.did())]);
+    }
+
+    /// #384: an identity record (`dids/NAME.json`) another user owns is
+    /// refused by `load_identity`, naming it and saying what to do: they
+    /// may have chosen the DID it names. The caller's own loads.
+    #[cfg(unix)]
+    #[test]
+    fn identity_records_another_user_owns_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
+        home.save_identity("k", &identity).unwrap();
+
+        let other = crate::io::AsUser::other();
+        let err = format!("{:#}", home.load_identity("k").unwrap_err());
+        drop(other);
+        let file = home.identity_path("k");
+        assert!(err.contains(&format!("refusing to use {}: another user", file.display())), "{err}");
+        assert!(err.contains("or have it removed"), "{err}");
+
+        assert_eq!(home.load_identity("k").unwrap().unwrap().did, "did:web:example.com");
+        assert!(home.load_identity("none").unwrap().is_none(), "a missing record is none");
+    }
+
+    /// #404: a directory at a key file's or an identity record's path is
+    /// refused on every platform, naming it: on Windows too, where the
+    /// keystore is opened by [`crate::io::open_regular_or`], not `openat`.
+    /// (Windows may refuse to open a directory at all; then the open's own
+    /// error names it.)
+    #[test]
+    fn a_directory_in_the_keystore_is_refused_on_every_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_key("k", &Keypair::from_seed(&[8; 32]), false).unwrap();
+        home.save_identity_key("k.next", &Keypair::from_seed(&[9; 32])).unwrap();
+        fs::create_dir(home.key_path("d")).unwrap();
+        fs::create_dir(home.identity_path("d")).unwrap();
+        for (call, path, err) in [
+            ("load_key", home.key_path("d"), home.load_key("d").map(drop).unwrap_err()),
+            ("load_identity", home.identity_path("d"), home.load_identity("d").map(drop).unwrap_err()),
+        ] {
+            let err = format!("{err:#}");
+            assert!(err.contains(&path.display().to_string()), "{call}: {err}");
+            if cfg!(unix) || !err.contains("opening ") {
+                assert!(err.contains("it is not a regular file"), "{call}: {err}");
+            }
+        }
+    }
+
+    /// #385: a FIFO at a key file's or an identity record's path (in
+    /// `keys/` or `dids/`) is refused at once, naming it: never waited on
+    /// for a writer. So is a directory. Each read runs on its own thread,
+    /// so a read that blocks fails the test instead of hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_the_keystore_is_refused_not_waited_on() {
+        type Load = fn(&Home) -> Result<()>;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_key("k", &Keypair::from_seed(&[6; 32]), false).unwrap();
+        home.save_identity_key("k.next", &Keypair::from_seed(&[7; 32])).unwrap();
+        let files = [home.key_path("f"), home.identity_path("f"), home.identity_key_path("f.next")];
+        for fifo in &files {
+            assert!(std::process::Command::new("mkfifo").arg(fifo).status().unwrap().success(), "mkfifo");
+        }
+        let loads: [(&str, Load); 3] = [
+            ("load_key", |home| home.load_key("f").map(drop)),
+            ("load_identity", |home| home.load_identity("f").map(drop)),
+            ("load_identity_key", |home| home.load_identity_key("f.next").map(drop)),
+        ];
+        for ((call, load), file) in loads.into_iter().zip(&files) {
+            let (sent, received) = std::sync::mpsc::channel();
+            let reader = home.clone();
+            std::thread::spawn(move || sent.send(load(&reader).map_err(|e| format!("{e:#}"))));
+            let result = received.recv_timeout(std::time::Duration::from_secs(10));
+            let err = result.unwrap_or_else(|_| panic!("{call}: waited on the FIFO")).unwrap_err();
+            assert!(
+                err.contains(&format!("refusing to use {}: it is not a regular file", file.display())),
+                "{call}: {err}"
+            );
+        }
+
+        // A directory, too.
+        fs::create_dir(home.identity_path("d")).unwrap();
+        let err = format!("{:#}", home.load_identity("d").unwrap_err());
+        assert!(err.contains("it is not a regular file"), "{err}");
+
+        // The regular files beside them load.
+        assert_eq!(home.load_key("k").unwrap().did(), Keypair::from_seed(&[6; 32]).did());
+        assert!(home.load_identity_key("k.next").unwrap().is_some());
+    }
+
+    /// #390: a key file or identity record in `keys/` or `dids/` that is a
+    /// symbolic link (here, planted to another home's key: in a shared
+    /// `--home`, another user's link could pick which of the caller's keys
+    /// is used) is refused by its reader, naming it, and never followed; a
+    /// dangling one too. `list_keys` skips a linked key file.
+    #[cfg(unix)]
+    #[test]
+    fn links_in_the_keystore_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = Home::new(Some(dir.path().join("elsewhere"))).unwrap();
+        let theirs = Keypair::from_seed(&[8; 32]);
+        elsewhere.save_key("default", &theirs, false).unwrap();
+        elsewhere.save_identity_key("default.next", &theirs).unwrap();
+        let identity = Identity { did: "did:web:elsewhere.example".into(), did_log: None, did_document: None };
+        elsewhere.save_identity("default", &identity).unwrap();
+
+        let home = Home::new(Some(dir.path().join("home"))).unwrap();
+        let own = Keypair::from_seed(&[9; 32]);
+        home.save_key("own", &own, false).unwrap();
+        home.save_identity_key("own.next", &own).unwrap();
+        let links = [
+            (home.key_path("default"), elsewhere.key_path("default")),
+            (home.identity_path("default"), elsewhere.identity_path("default")),
+            (home.identity_key_path("default.next"), elsewhere.identity_key_path("default.next")),
+            (home.key_path("dangling"), dir.path().join("none.json")),
+        ];
+        for (link, target) in &links {
+            std::os::unix::fs::symlink(target, link).unwrap();
+        }
+        let errors = [
+            ("load_key", home.load_key("default").map(drop).unwrap_err()),
+            ("load_identity", home.load_identity("default").map(drop).unwrap_err()),
+            ("load_identity_key", home.load_identity_key("default.next").map(drop).unwrap_err()),
+            ("load_key (dangling)", home.load_key("dangling").map(drop).unwrap_err()),
+        ];
+        for ((call, err), (link, _)) in errors.into_iter().zip(&links) {
+            let err = format!("{err:#}");
+            assert!(
+                err.contains(&format!("refusing to use {}: it is a symbolic link", link.display())),
+                "{call}: {err}"
+            );
+            assert!(err.contains("or have it removed"), "{call}: {err}");
+        }
+        assert_eq!(home.list_keys().unwrap(), [("own".to_owned(), own.did())], "list_keys skips the links");
+        assert_eq!(home.load_key("own").unwrap().did(), own.did(), "the files beside them load");
+    }
+
+    /// #390: a `keys/` or `dids/` that is a symbolic link (to another
+    /// home's) is refused by the readers and the writers, naming it, and
+    /// nothing in it is read or written.
+    #[cfg(unix)]
+    #[test]
+    fn a_keystore_dir_that_is_a_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = Home::new(Some(dir.path().join("elsewhere"))).unwrap();
+        let theirs = Keypair::from_seed(&[10; 32]);
+        elsewhere.save_key("default", &theirs, false).unwrap();
+        elsewhere.save_identity_key("default.next", &theirs).unwrap();
+        let identity = Identity { did: "did:web:elsewhere.example".into(), did_log: None, did_document: None };
+        elsewhere.save_identity("default", &identity).unwrap();
+
+        let home = Home::new(Some(dir.path().join("home"))).unwrap();
+        fs::create_dir_all(home.dir()).unwrap();
+        std::os::unix::fs::symlink(elsewhere.keys_dir(), home.keys_dir()).unwrap();
+        std::os::unix::fs::symlink(elsewhere.dids_dir(), home.dids_dir()).unwrap();
+        let key = Keypair::from_seed(&[11; 32]);
+        let errors = [
+            ("load_key", home.keys_dir(), home.load_key("default").map(drop).unwrap_err()),
+            ("list_keys", home.keys_dir(), home.list_keys().map(drop).unwrap_err()),
+            ("save_key", home.keys_dir(), home.save_key("new", &key, false).unwrap_err()),
+            ("load_identity", home.dids_dir(), home.load_identity("default").map(drop).unwrap_err()),
+            ("load_identity_key", home.dids_dir(), home.load_identity_key("default.next").map(drop).unwrap_err()),
+            ("save_identity", home.dids_dir(), home.save_identity("new", &identity).unwrap_err()),
+            ("save_identity_key", home.dids_dir(), home.save_identity_key("new.next", &key).unwrap_err()),
+        ];
+        for (call, link, err) in errors {
+            let err = format!("{err:#}");
+            assert!(
+                err.contains(&format!("refusing to use {}: it is a symbolic link", link.display())),
+                "{call}: {err}"
+            );
+        }
+        let names = |dir: PathBuf| {
+            let mut names: Vec<_> =
+                fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(elsewhere.keys_dir()), ["default.json"], "nothing is written through the link");
+        assert_eq!(names(elsewhere.dids_dir()), ["default.json", "default.next.key.json"]);
+    }
+
+    /// #390: a `keys/` or `dids/` another user owns is refused on read too,
+    /// naming it, also when the file asked for is missing; a key file
+    /// another user owns is still named first (#381).
+    #[cfg(unix)]
+    #[test]
+    fn keystore_dirs_another_user_owns_are_refused_on_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let key = Keypair::from_seed(&[12; 32]);
+        home.save_key("k", &key, false).unwrap();
+        home.save_identity_key("k.next", &key).unwrap();
+
+        let other = crate::io::AsUser::other();
+        let errors = [
+            ("load_key", home.keys_dir(), home.load_key("missing").map(drop).unwrap_err()),
+            ("load_identity", home.dids_dir(), home.load_identity("missing").map(drop).unwrap_err()),
+            ("load_identity_key", home.dids_dir(), home.load_identity_key("missing.next").map(drop).unwrap_err()),
+            ("load_key (file)", home.key_path("k"), home.load_key("k").map(drop).unwrap_err()),
+        ];
+        drop(other);
+        for (call, refused, err) in errors {
+            let err = format!("{err:#}");
+            assert!(err.contains(&format!("refusing to use {}: another user", refused.display())), "{call}: {err}");
+            assert!(err.contains("use a trust home you own (--home, TRUST_HOME)"), "{call}: {err}");
+        }
+        assert!(home.load_identity("missing").unwrap().is_none(), "the caller's own: a missing record is none");
+        assert_eq!(home.load_key("k").unwrap().did(), key.did());
     }
 }

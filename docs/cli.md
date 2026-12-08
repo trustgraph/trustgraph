@@ -11,7 +11,7 @@ These work with every command, before or after its name
 
 | flag | env var | what it does |
 | :--- | :--- | :--- |
-| `--home <DIR>` | `TRUST_HOME` | Directory for keys, contacts and the local store. Default: the platform data directory (`trust info` shows it) |
+| `--home <DIR>` | `TRUST_HOME` | Directory for keys, contacts and the local store. Default: the platform data directory (`trust info` shows it). A directory `trust` makes in it, or the home itself, is made only after the links on its path pass the `-o` link check (see [Identity](#identity-trust-did), the `-o` files) |
 | `--pretty` | | Pretty-print JSON output |
 | `--offline` | `TRUST_OFFLINE` | Never use the network: resolve `did:web` and `did:webvh` DIDs from the cache only, and follow or pull local feeds only |
 | `-h`, `--help` | | Print help (`--help` is longer than `-h` where a command has long help) |
@@ -28,7 +28,7 @@ A flag always wins over its environment variable: `--home` over
 | `TRUST_KEY` | The default for `--key`, on every command that takes it (see below). Unset, the key is `default` |
 | `TRUST_OFFLINE` | `true` is the same as `--offline`; `false` is the default. Any other value (`1`, `yes`) is an error |
 | `TRUST_HTTP_TIMEOUT` | How long a fetch may stall, in whole seconds, at least 1 (default 30). Applies to feed and DID fetches ([feeds](feeds.md)) |
-| `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store or `following.json` lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
+| `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store, `following.json` or identity (`dids/NAME.json`) lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
 | `HTTPS_PROXY`, `NO_PROXY` | The usual proxy settings, for feed and DID fetches |
 | `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback origin instead of the DID's domain: `http://` and a host of `127.0.0.1`, `localhost` or `[::1]`, with an optional port and no user name or path (anything else is an error) |
 
@@ -44,8 +44,8 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 
 | command | flags |
 | :--- | :--- |
-| `key new [NAME]` | `--force`: replace an existing key with the same name. Without it, of two runs creating the same name at once, one fails and the other's key is kept |
-| `key import [NAME]` | `--force`: replace an existing key with the same name. Without it, of two runs importing to the same name at once, one fails and the other's key is kept |
+| `key new [NAME]` | `--force`: replace an existing key with the same name, but not an update key of a `did:webvh` identity of the name, current or replaced ([identity](identity.md#rotate)). Without it, of two runs creating the same name at once, one fails and the other's key is kept |
+| `key import [NAME]` | `--force`: replace an existing key with the same name, but not an update key of a `did:webvh` identity of the name, current or replaced ([identity](identity.md#rotate)). Without it, of two runs importing to the same name at once, one fails and the other's key is kept |
 | `contact add NAME DID` | `--force`: replace an existing contact with the same name |
 | `contact list` | `--format json\|table` (default `json`) |
 
@@ -70,7 +70,7 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 | `-v`, `--value <VALUE>` | Trust value from -1 through 0 to 1, or `RATING/BEST` |
 | `-c`, `--content <CONTENT>` | What the trust is about: a topic or comma-separated tags |
 | `-s`, `--source <SOURCE>` | Who is rating, as an absolute URI (default: the DID of `--key`) |
-| `--replaces <CREDENTIAL_ID>` | The credential this atom supersedes (from `trust id --credential`) |
+| `--replaces <CREDENTIAL_ID>` | The credential this atom supersedes (from `trust id --credential`), named as `trust publish` ships it |
 | `-e`, `--extra <KEY=VALUE>` | Extra fields (repeatable) |
 | `--timestamp <TIMESTAMP>` | Timestamp, RFC 3339 (default: now) |
 | `--no-timestamp` | Leave out the timestamp (signed atoms always have one) |
@@ -109,8 +109,8 @@ that finds it waits up to 10 seconds, then fails with `the store is locked: …
 held by process <pid>`. Set `TRUST_LOCK_TIMEOUT` to a whole number of seconds,
 at least 1, to wait longer or shorter; any other value fails every command
 that takes one of these locks: each that opens the store, `trust unfollow`,
-which takes only the `following.json` lock below, and each that caches a
-`did:webvh` log.
+which takes only the `following.json` lock below, each that caches a
+`did:webvh` log, and each that takes an identity lock (below).
 
 `trust follow`, `trust unfollow` and `trust pull` hold `following.json.lock`
 the same way (the same wait, `TRUST_LOCK_TIMEOUT` and `the store is locked: …`
@@ -118,6 +118,12 @@ error, naming `following.json.lock`) while each updates `following.json`, only
 for the moment of the update, not while a feed downloads. A pull writes back
 only the feeds it pulled, and only those still listed as it found them, so a
 feed unfollowed or followed while a slow pull runs stays that way.
+
+`trust did webvh create`, `trust did webvh rotate`, `trust did web create`,
+and `trust key new` / `trust key import` with `--force`, hold
+`dids/NAME.json.lock` the same way while each changes the identity of key
+`NAME` or its keys, so two never interleave
+([identity](identity.md#rotate)).
 
 A run that fetches a `did:webvh` log, or is given one with
 `did resolve --log`, holds a lock beside its cache entry
@@ -145,10 +151,14 @@ When one atom was signed twice (two different credentials, one atom ID),
 the second is stored too and reported as added, but the atom keeps one
 record, the first. A signed `replaces` withdraws only the credential it
 names ([protocol](protocol.md) §6), so the lens keeps the atom until every
-one of its credentials is replaced. With `--signed-only`, a credential
+one of its stored credentials is replaced. With `--signed-only`, a credential
 other than the record's counts only when it verifies; one that does not is
 ignored with a warning. `trust publish` ships one credential per atom, one
 that is not replaced when there is one, so a follower's lens matches yours.
+The store keeps at most 16 credentials per atom besides the record's own: a
+later one is reported as not added (and a line past it in `atoms.ndjson` is
+skipped when the store is read), with one warning per atom per command, so
+many signings of one atom cannot slow every later command.
 
 A credential counts as its issuer's signature (the `proofValue` of its
 `eddsa-jcs-2022` proof), not as its bytes. Anyone can add other members to a
@@ -157,10 +167,34 @@ ID, but it is the same signature. The store keeps the first credential with
 a signature, and `trust add` reports a later copy as not added. Lines an
 older `trust` already wrote are read the same way: the first with a
 signature counts, the rest are skipped. A `replaces` withdraws the
-credential it names and every copy of its signature: a copy that is the
-named credential once its other proof-set members are dropped, or any copy
-when the store also holds the named credential. So a copy does not bring a
-withdrawn rating back into the lens or a published feed.
+credential it names and a copy of its signature that the store kept
+instead: one that is the named credential once its other proof-set members
+are dropped. So a copy does not bring a withdrawn rating back into the lens
+or a published feed. `trust publish` ships a credential as its issuer
+signed it: when the store kept a copy with other proof-set members, they
+are dropped and the issuer's proof is shipped alone. A withdrawn credential
+whose issuer's proof alone no `replaces` names (its issuer signed it with a
+larger proof set, and that set was replaced) is not shipped at all.
+
+`trust atom --replaces` names a credential as `trust publish` ships it:
+given the ID of a stored copy with other proof-set members, or of a copy the
+store skipped or did not add, it names the credential the store holds with
+that signature, with its issuer's proof alone, and says so on stderr. A
+follower holds that form, so they see the credential withdrawn too. A
+`replaces` that names a copy the store skipped or did not add (another tool
+may write one) still withdraws the credential the store holds with the
+copy's signature, in any later command. A copy that was not added is not
+written to `atoms.ndjson`: its ID, its atom's ID and its issuer's signature
+go on one line of `atoms.ndjson.copies` next to it, which every command
+that opens the store reads. A skipped line in `atoms.ndjson` is read the
+same way. At most 16 copies are noted for one signature of an atom, so a
+feed of copies cannot grow that file without end: a later copy is not
+noted (a `replaces` naming it withdraws nothing through it), with one
+warning per command. A file that holds more (from an older `trust`) is
+read up to 16 per signature, and the next write keeps those first 16. A
+line of `atoms.ndjson.copies` that is not valid UTF-8 or not a copy note
+is skipped with a warning, as a bad line of `atoms.ndjson` is, and the
+next write keeps it as it is.
 
 ### Reading the store
 
@@ -218,7 +252,7 @@ was cached first and the honest one is refused as not extending it
 | `--path <PATH>` | yes | yes | A path on the domain, e.g. `dids/alice` (default `/.well-known/`) |
 | `--key <KEY>` | yes | yes | The key that becomes the DID |
 | `-o`, `--output <OUTPUT>` | yes | yes | Where to write `did.json` / `did.jsonl` (`-` for stdout) |
-| `--force` | yes | yes | Replace the key's existing `did:web` or `did:webvh` identity |
+| `--force` | yes | yes | Replace the key's existing `did:web` or `did:webvh` identity (`webvh`: or move aside a `dids/NAME.next.key.json` with no identity, to `dids/NAME.replaced-N.next.key.json`) |
 | `--prerotate` | | yes | Commit now to the next key, so a stolen current key can't take the DID over |
 | `--portable` | | yes | Allow moving the DID to another domain later |
 | `--version-time <VERSION_TIME>` | | yes | Time of this version, RFC 3339 (default: now) |
@@ -240,7 +274,12 @@ same holds for the files `trust publish -o DIR` writes: `index.json` and
 one is left as it is). On Unix, a link
 another user owns in a sticky world-writable directory such as `/tmp` is
 refused, with an error naming it, as Linux's `fs.protected_symlinks` would
-refuse it (unless that user also owns the directory).
+refuse it (unless that user also owns the directory). This holds for every
+link on the way to the file, not only the file's own: one standing for a
+directory in the path (`/tmp/x` in `-o /tmp/x/did.jsonl`, or `DIR` itself
+for `trust publish -o DIR`), or met inside another link's target. It is
+checked before any missing directory is made, also past one
+(`-o /tmp/new/../x/did.jsonl` checks `/tmp/x` before making `/tmp/new`).
 
 See [identity](identity.md) for how these fit together.
 

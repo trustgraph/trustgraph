@@ -11,6 +11,7 @@ a local check mirrors a CI step.
 | lint | `cargo clippy --workspace --all-targets --locked` (also on Rust 1.85: `cargo +1.85 clippy ...`) | all Rust | `lint`, `msrv` |
 | core alone | `cargo clippy -p trustgraph-core --all-targets --locked` | `crates/trustgraph-core` | `lint` |
 | rustdoc | `cargo doc --workspace --no-deps --locked` | all Rust | `lint` |
+| rustdoc, core alone | `cargo doc -p trustgraph-core --no-deps --locked` (default features: the workspace run enables `random` and hides links to `random`-only items) | `crates/trustgraph-core` | `lint` |
 | core purity | `scripts/check-core-purity.sh` | `crates/trustgraph-core` | `lint` |
 | shell | `shellcheck install.sh scripts/*.sh scripts/test/*.sh` | `install.sh`, `scripts/` | `lint` |
 | CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
@@ -66,7 +67,9 @@ warning fails the `lint` check; pass the same flags locally:
 3. `trustgraph-core` changed: also
    `RUSTFLAGS="-D warnings" cargo clippy -p trustgraph-core --all-targets --locked`
    (the core alone, default features: the workspace run unifies features and
-   hides what the core's own build warns about), `scripts/check-core-purity.sh`,
+   hides what the core's own build warns about),
+   `RUSTDOCFLAGS="-D warnings" cargo doc -p trustgraph-core --no-deps --locked`
+   (the same for its docs), `scripts/check-core-purity.sh`,
    and `cargo test -p trustgraph-cli` (the CLI's end-to-end tests use the core).
 4. Bindings, `bindings/` or `tests/js/` changed: the WebAssembly or native
    addon row above, and the export parity row on that build.

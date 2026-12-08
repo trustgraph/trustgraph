@@ -1,10 +1,11 @@
 //! What each subcommand does.
 
-use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
-use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::CommandFactory;
@@ -13,7 +14,9 @@ use serde_json::{Value as Json, json};
 use trustgraph_core::did;
 use trustgraph_core::export::ijv::{CsvOptions, Negative};
 use trustgraph_core::render::{self, GraphFormat, RenderOptions};
-use trustgraph_core::{Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed};
+use trustgraph_core::{
+    ContentId, Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed, record,
+};
 
 use crate::cli::{
     AtomArgs, Cli, Command, ContactCommand, ConvertArgs, FollowArgs, Format, IdArgs, InputArgs, InputFormat,
@@ -23,7 +26,7 @@ use crate::did::Signer;
 use crate::feeds::{self, Fetch, Followed, Following, Location};
 use crate::home::Home;
 use crate::io::{Output, read_json};
-use crate::resolver::Resolver;
+use crate::resolver::{DocumentIndexes, Resolver};
 use crate::store::Store;
 use crate::{prompt, table};
 
@@ -37,6 +40,9 @@ pub enum Outcome {
 
 pub fn run<W: Write>(cli: Cli, out: &mut Output<W>) -> Result<Outcome> {
     let home = Home::new(cli.home)?;
+    if !matches!(cli.command, Command::Id(_) | Command::Info | Command::Completions { .. }) {
+        home.check()?;
+    }
     match cli.command {
         Command::Key(cmd) => key(&home, cmd, out),
         Command::Rate(args) => rate(&home, args, out),
@@ -83,7 +89,7 @@ fn key<W: Write>(home: &Home, cmd: KeyCommand, out: &mut Output<W>) -> Result<Ou
     match cmd {
         KeyCommand::New { name, force } => {
             let keypair = Keypair::generate()?;
-            home.save_key(&name, &keypair, force)?;
+            crate::did::save_key(home, &name, &keypair, force)?;
             out.json(&json!({ "name": name, "did": keypair.did() }))?;
         }
         KeyCommand::List => {
@@ -109,7 +115,7 @@ fn key<W: Write>(home: &Home, cmd: KeyCommand, out: &mut Output<W>) -> Result<Ou
             io::stdin().read_to_string(&mut secret).context("reading secret key from stdin")?;
             // A secret saved by PowerShell or Notepad starts with a BOM, which `trim` keeps.
             let keypair = Keypair::from_secret_multibase(crate::io::strip_bom(&secret).trim())?;
-            home.save_key(&name, &keypair, force)?;
+            crate::did::save_key(home, &name, &keypair, force)?;
             out.json(&json!({ "name": name, "did": keypair.did() }))?;
         }
     }
@@ -127,7 +133,7 @@ fn atom<W: Write>(home: &Home, args: AtomArgs, out: &mut Output<W>) -> Result<Ou
     let mut atom = TrustAtom::new(source, contacts.resolve(&args.target)?);
     atom.content = args.content;
     atom.value = args.value;
-    atom.replaces = args.replaces;
+    atom.replaces = args.replaces.map(|named| replaces_as_shipped(home, &atom.source, named)).transpose()?;
     atom.extra = args.extra.into_iter().collect();
     if !args.no_timestamp {
         atom.timestamp = Some(args.timestamp.unwrap_or_else(now));
@@ -413,7 +419,86 @@ fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> 
             ),
         }
     }
-    not_replaced(store, &Supersession::new(replacing), records, None)
+    not_replaced(store, &supersession(store, replacing)?, records, None)
+}
+
+/// [`Supersession::new`] for these signed (verified) atoms, read against
+/// `store`: a `replaces` naming a copy the store refused or skipped for
+/// holding its signature already ([`Store::held_copy`]) names the
+/// credential the store holds with that signature too (#354), so older
+/// tools' `replaces` of a copy's ID still withdraw it. Each `replaces` ID
+/// is looked up once, however many atoms name it (#388).
+///
+/// # Errors
+///
+/// Fails only if a credential cannot be serialized.
+fn supersession<'a>(store: &Store, signed: impl IntoIterator<Item = &'a TrustAtom>) -> Result<Supersession> {
+    let signed: Vec<&TrustAtom> = signed.into_iter().collect();
+    // Each `replaces` ID seen, and the ID of the credential held for it.
+    let mut named: HashMap<ContentId, Option<ContentId>> = HashMap::new();
+    let mut held = Vec::new();
+    for atom in &signed {
+        let Some(id) = atom.replaces else { continue };
+        let found = match named.entry(id) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => *entry.insert(store.held_copy(&id).map(held_credential_id).transpose()?),
+        };
+        if let Some(found) = found {
+            let mut naming = (*atom).clone();
+            naming.replaces = Some(found);
+            held.push(naming);
+        }
+    }
+    Ok(Supersession::new(signed.into_iter().chain(&held)))
+}
+
+/// The ID of `held`, a credential [`supersession`] finds for a `replaces`
+/// ID ([`credential::credential_id`]). Tests count the calls (#397).
+fn held_credential_id(held: &Json) -> Result<ContentId> {
+    #[cfg(test)]
+    tests::HELD_IDS.with(|n| n.set(n.get() + 1));
+    Ok(credential::credential_id(held)?)
+}
+
+/// The ID `trust atom --replaces` names for `named` (#354): the ID of the
+/// credential as `trust publish` ships it, its issuer's proof alone, when
+/// `source`'s stored credential with the ID `named` carries other proof
+/// members, or when `named` is a copy the store refused or skipped
+/// ([`Store::held_copy`], in this command or an earlier one) and the store
+/// holds that signature under another ID. A follower holds the shipped
+/// form, so a `replaces` of the copy's ID would withdraw nothing there.
+/// Otherwise `named` as it is.
+fn replaces_as_shipped(home: &Home, source: &str, named: ContentId) -> Result<ContentId> {
+    let store = home.open_store()?;
+    let larger = |credential: &&Json| credential.get("proof").and_then(Json::as_array).is_some_and(|m| m.len() > 1);
+    let mine = Query { source: Some(source.to_owned()), ..Query::default() };
+    let mut found = store.held_copy(&named);
+    if found.is_none() {
+        for record in store.query(&mine) {
+            let Some(own) = &record.credential else { continue };
+            for held in std::iter::once(own).chain(store.other_credentials(&record.id)).filter(larger) {
+                if credential::credential_id(held)? == named {
+                    found = Some(held);
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+    }
+    let Some(found) = found else { return Ok(named) };
+    let id = match record::issuer_signed(found) {
+        Some(shipped) => credential::credential_id(&shipped)?,
+        None => credential::credential_id(found)?,
+    };
+    if id != named {
+        eprintln!(
+            "note: --replaces names {id}, the credential {named} with its issuer's proof alone, as `trust publish` \
+             ships it"
+        );
+    }
+    Ok(id)
 }
 
 /// The records `supersession` has not replaced, by the core lens's rule
@@ -555,7 +640,7 @@ fn lens<W: Write>(home: &Home, offline: bool, args: LensArgs, out: &mut Output<W
     let current = match &check {
         Some(check) => {
             let signed = records.iter().filter(|r| r.is_signed()).map(|r| &r.atom);
-            not_replaced(&store, &Supersession::new(signed), &records, Some(check))?
+            not_replaced(&store, &supersession(&store, signed)?, &records, Some(check))?
         }
         None => current_unchecked(home, &store, &records)?,
     };
@@ -722,14 +807,16 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let did = signer.did();
     let store = home.open_store()?;
     let mine = Query { source: Some(did.clone()), ..Query::default() };
-    let owner = signer.owner();
+    let owner = Rc::new(signer.owner());
+    // Each of the owner's documents is indexed once, not once per atom (#361).
+    let indexes = DocumentIndexes::default();
     let records: Vec<&Record> = store.query(&mine).collect();
     // Followers see one credential per atom. The lens keeps an atom while any
     // of its credentials is live (protocol §6, #296), so ship a live one: the
     // record's own, else the first other one not replaced (by its ID, or as a
     // copy of a replaced credential's signature, #341). A follower's lens
     // then matches the owner's.
-    let supersession = Supersession::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom));
+    let supersession = supersession(&store, records.iter().filter(|r| r.is_signed()).map(|r| &r.atom))?;
     let (mut credentials, mut unsigned) = (Vec::new(), 0);
     for &record in &records {
         let Some(own) = &record.credential else {
@@ -738,16 +825,25 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
         };
         let mut credential = own;
         let held = std::iter::once(own).chain(store.other_credentials(&record.id));
-        supersession.keeps(&record.atom, held, |live| {
+        let kept = supersession.keeps(&record.atom, held, |live| {
             credential = live;
             true
         })?;
+        // Ship it as its issuer signed it: a copy's other proof members are
+        // dropped, never shipped (#354). A withdrawn copy whose issuer's
+        // proof alone no `replaces` here names (its issuer signed it with
+        // a larger proof set, and that set is replaced) is not shipped: a
+        // follower would hold it live where the owner's lens does not.
+        let stripped = record::issuer_signed(credential);
+        let credential = stripped.as_ref().unwrap_or(credential);
+        if stripped.is_some() && !kept && supersession.live(&[(&record.atom, credential)])?.iter().all(|&live| live) {
+            continue;
+        }
         // The store is a plain file: check the credential against this key's
         // own DID document (no network) before shipping it.
         let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
-        let verified = owner
-            .document_for(credential)
-            .and_then(|document| did::verify_atom_with(credential, document))
+        let verified = indexes
+            .verify_atom(&owner, credential)
             .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
             .map_err(anyhow::Error::from);
         if let Some(problem) = mismatch(&stored, verified) {
@@ -761,7 +857,7 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let feed = feed::build_as(&credentials, &signer.keypair, &signer.owner(), now())?;
 
     let feed_dir = if args.well_known { args.out.join(feed::WELL_KNOWN_DIR) } else { args.out.clone() };
-    fs::create_dir_all(&feed_dir).with_context(|| format!("creating {}", feed_dir.display()))?;
+    crate::io::create_dir_keeping(&feed_dir).with_context(|| format!("creating {}", feed_dir.display()))?;
     if args.well_known {
         // GitHub Pages (Jekyll) skips dot-directories such as .well-known unless the site has a .nojekyll file.
         // Made only when missing, through the same link checks as every `-o` output (#333).
@@ -937,7 +1033,7 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
                 let message = format!("{}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
                 eprintln!("error: {}", crate::io::escape_controls(&message));
                 out.json(
-                    &json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "error": format!("{err:#}") }),
+                    &json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "error": crate::io::escape_controls(&format!("{err:#}")) }),
                 )?;
             }
         }
@@ -1027,4 +1123,56 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     entry.pulled = Some(now());
     let feed = feeds::redact_userinfo_in_message(&entry.feed);
     Ok(json!({ "feed": feed, "owner": entry.owner, "status": "updated", "atoms": count, "added": added }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        /// The credentials [`held_credential_id`] hashed on this thread.
+        pub(super) static HELD_IDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// #397: [`supersession`] hashes the credential held for each distinct
+    /// `replaces` ID once, however many atoms name it (#388). Five atoms
+    /// name two noted copies, two name an ID the store never saw and one
+    /// names none: two hashes.
+    #[test]
+    fn supersession_hashes_each_named_credential_once() {
+        let alice = Keypair::from_seed(&[21; 32]);
+        let atom = TrustAtom::new(alice.did().as_str(), "urn:b")
+            .with_value("0.5".parse().unwrap())
+            .with_timestamp(Timestamp::UNIX_EPOCH);
+        let signed = Record::from_json(credential::sign_atom(&atom, &alice, Timestamp::UNIX_EPOCH).unwrap()).unwrap();
+        let copy = |n: usize| {
+            let mut credential = signed.credential.clone().unwrap();
+            credential["proof"] = json!([credential["proof"], { "type": "Junk", "n": n }]);
+            Record::from_json(credential).unwrap()
+        };
+        let (first, second) = (copy(0), copy(1));
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("atoms.ndjson")).unwrap();
+        assert_eq!(store.add_all(vec![signed.clone(), first.clone(), second.clone()]).unwrap(), [true, false, false]);
+        let id = |r: &Record| r.credential_id().unwrap().unwrap();
+        let (first, second) = (id(&first), id(&second));
+        assert!(store.held_copy(&first).is_some() && store.held_copy(&second).is_some());
+        let unseen = id(&copy(2));
+        let naming = |replaces: Option<ContentId>| {
+            let mut atom = TrustAtom::new(alice.did().as_str(), "urn:c").with_timestamp(Timestamp::UNIX_EPOCH);
+            atom.replaces = replaces;
+            atom
+        };
+        let atoms: Vec<TrustAtom> = [first, second, first, unseen, second, first, unseen]
+            .into_iter()
+            .map(Some)
+            .chain([None])
+            .map(naming)
+            .collect();
+        HELD_IDS.with(|n| n.set(0));
+        supersession(&store, &atoms).unwrap();
+        assert_eq!(HELD_IDS.with(Cell::get), 2, "one hash per distinct replaces ID the store holds a copy for");
+    }
 }
