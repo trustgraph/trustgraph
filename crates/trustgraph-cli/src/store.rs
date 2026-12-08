@@ -165,16 +165,15 @@ pub(crate) struct StoreLock {
 }
 
 impl StoreLock {
-    /// Creates the lock file, retrying while another process holds it. On
-    /// Unix it is made `0644` less the umask, as [`crate::io::FileMode::Home`]
-    /// files are: never group- or world-writable, so [`locked_message`]'s
+    /// Creates the lock file, retrying while another process holds it. It
+    /// is made as a [`crate::io::FileMode::Home`] file (`0644` less the umask
+    /// on Unix): never group- or world-writable, so [`locked_message`]'s
     /// checked read of it passes under a umask of `002` too (#443).
     fn acquire(path: PathBuf, timeout: Duration) -> Result<Self> {
         Self::acquire_with(path, timeout, |path| {
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+            crate::io::open_mode(&mut options, crate::io::FileMode::Home);
             options.open(path)
         })
     }
@@ -743,8 +742,7 @@ impl Store {
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         // Never group- or world-writable, which the checks refuse (#417).
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        crate::io::open_mode(&mut options, crate::io::FileMode::Home);
         let mut file = crate::io::open_home_file_with(&self.path, &mut options)
             .and_then(|file| file.context("its directory is gone"))
             .with_context(|| format!("writing {}", self.path.display()))?;
