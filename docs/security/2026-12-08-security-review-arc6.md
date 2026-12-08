@@ -14,12 +14,10 @@
 
 ## Summary
 
-No critical or high finding. Every arc #5 fix that landed holds (#419 floor, #420 local caps, #421 core caps, #415
-stray key and dangling link). The top finding is a regression made by #424 itself: its hard-link refusal treats a
-refused did:webvh cache entry as absent, so a local user can erase the rollback floor at will (S-1, #438, medium). The
-second medium is old: macOS ACLs are invisible to the mode checks, and key files inherit a parent's allow entries
-(S-2, #439). The lows are `check_home` gaps (S-3, S-4, #440) and a core memory cost (S-5, #441). S-1 should land before
-the next release that ships #424.
+No critical or high finding, and every arc #5 fix that landed holds (#419, #420, #421, #415). The top finding, S-1
+(#438, medium), is a regression made by #424: a refused did:webvh cache entry reads as absent, so a local user can erase
+the rollback floor. S-2 (#439, medium, old): macOS ACLs are invisible to the mode checks, and key files inherit them.
+Lows: `check_home` gaps (S-3, S-4, #440) and a core memory cost (S-5, #441). S-1 should land before #424 is released.
 
 ## Findings
 
@@ -36,7 +34,7 @@ the next release that ships #424.
 | S-9  | info   | CLI home     | `key list` skips a directory at `keys/X.json` as a "hard link"                                  | B7       | #443   |
 | S-10 | info   | Core DID     | A one-element proof array loses `created` for did:webvh key selection (fails closed)            | B8       | report |
 
-### S-1 (medium) CLI resolver: a hard-linked did:webvh cache entry reads as absent, so the next fetch drops the rollback floor
+### S-1 (medium) CLI resolver: a hard-linked did:webvh cache entry reads as absent, so a fetch drops the rollback floor
 
 - **Found by:** B1 (sonnet only; B rated it medium and called low defensible). Re-checked by the merge seat.
 - **Where:** `crates/trustgraph-cli/src/io.rs:572-586` (`check_one_link`, applied in `open_home_file_with` at
@@ -270,14 +268,16 @@ Compared with [`2026-12-08-security-review-arc5.md`](2026-12-08-security-review-
   - Arc #3 S-10 (report only), open for 4 reviews; 2026-12-08 S-8 and S-9 (report only), open for 5 reviews. Not
     re-checked.
 - **New:**
-  - S-1: new code (#424's link-count check, meeting #408's cache read that maps a refusal to a miss).
+  - S-1: new code (#424's link-count check, meeting #408's cache read that maps a refusal to a miss); also under
+    Regressed.
   - S-2: old code, newly found; #424's write-bit checks made the promise it breaks sharper.
   - S-3: old code, newly found (`check_uid`); S-4: new code (#424's `check_home`).
   - S-5, S-10: old core code, newly found.
   - S-6: new docs and comment drift from #424 and #425. S-7: old code under a new promise (#424's docs). S-8, S-9:
     new code (#424).
-- **Regressed:** none. S-1 is new behaviour rather than a fix undone: before #424 a hard link to a cache entry did
-  nothing, and arc #5 listed the cache-floor rules as sound.
+- **Regressed:**
+  - S-1 (#438), medium: arc #5 listed the cache-floor rules as checked and sound, and #424 broke them. Before #424 a
+    hard link to a cache entry did nothing.
 
 `last: 0/0/0/5/3 → now: 0/0/2/3/5`
 
