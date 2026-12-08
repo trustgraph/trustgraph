@@ -136,11 +136,27 @@ impl Home {
     }
 
     pub fn save_identity(&self, name: &str, identity: &Identity) -> Result<()> {
+        self.write_identity(name, identity, Install::Replace)
+    }
+
+    /// [`Home::save_identity`] that never replaces a file: one already at
+    /// `dids/<name>.json` fails with [`std::io::ErrorKind::AlreadyExists`]
+    /// and is left as it was (#382), for a copy that must not land on
+    /// another.
+    pub fn save_new_identity(&self, name: &str, identity: &Identity) -> Result<()> {
+        self.write_identity(name, identity, Install::New)
+    }
+
+    fn write_identity(&self, name: &str, identity: &Identity, install: Install) -> Result<()> {
         create_private_dir(&self.dids_dir())?;
         let path = self.identity_path(name);
         let mut json = serde_json::to_string_pretty(identity)?;
         json.push('\n');
-        crate::io::write_atomic(&path, json.as_bytes(), crate::io::FileMode::Default)
+        let write = match install {
+            Install::Replace => crate::io::write_atomic,
+            Install::New => crate::io::write_new,
+        };
+        write(&path, json.as_bytes(), crate::io::FileMode::Default)
             .with_context(|| format!("writing {}", path.display()))
     }
 
@@ -152,6 +168,14 @@ impl Home {
 
     pub fn save_identity_key(&self, stem: &str, keypair: &Keypair) -> Result<()> {
         save_key_file(&self.identity_key_path(stem), stem, keypair, Install::Replace)
+    }
+
+    /// [`Home::save_identity_key`] that never replaces a file: one already
+    /// at `dids/<stem>.key.json` fails with
+    /// [`std::io::ErrorKind::AlreadyExists`] and is left as it was (#382),
+    /// for a copy that must not land on a kept key.
+    pub fn save_new_identity_key(&self, stem: &str, keypair: &Keypair) -> Result<()> {
+        save_key_file(&self.identity_key_path(stem), stem, keypair, Install::New)
     }
 
     pub fn load_identity_key(&self, stem: &str) -> Result<Option<Keypair>> {

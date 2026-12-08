@@ -95,7 +95,11 @@ trust did webvh create --domain example.com [--path dids/alice] [--prerotate] [-
   new identity is saved. A stray file `trust` cannot copy (not a regular
   file, over 1 MiB, or reached through a link the checks refuse) stops the
   `create` before it writes anything. A `NAME.replaced-N`
-  number is taken while any `dids/NAME.replaced-N.*` file is there.
+  number is taken while any `dids/NAME.replaced-N.*` file is there, `NAME`
+  in any case (on macOS and Windows, `Alice.replaced-1.json` and
+  `alice.replaced-1.json` are one file). A copy is only ever written as a
+  new file: one already at its name stops the `create` with an error
+  naming it, and is left as it was.
 
 `trust did show` prints the DID and where to publish the log:
 
