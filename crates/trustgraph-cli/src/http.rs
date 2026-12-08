@@ -17,7 +17,6 @@
 //! `Content-Encoding` is decoded (#269).
 
 use std::ffi::OsStr;
-use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -108,7 +107,8 @@ fn parse_seconds(var: &str, value: Option<&OsStr>, default: Duration) -> Result<
 }
 
 /// Reads the whole body of `response` as UTF-8, failing with
-/// [`ureq::Error::BodyExceedsLimit`] once it passes `limit` bytes.
+/// [`ureq::Error::BodyExceedsLimit`] once it passes `limit` bytes: at most
+/// one byte past `limit` is read ([`crate::io::read_capped`]).
 ///
 /// The cap counts the body as `trust` sees it, after ureq has decoded any
 /// `Content-Encoding: gzip`. ureq's own `.limit(n)` sits below the decoder
@@ -120,16 +120,11 @@ fn parse_seconds(var: &str, value: Option<&OsStr>, default: Duration) -> Result<
 /// If the body passes `limit`, is not UTF-8, or the read fails (see
 /// [`error`]).
 pub fn read_body(response: &mut ureq::http::Response<ureq::Body>, limit: u64) -> Result<String> {
-    let mut bytes = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|err| error(ureq::Error::from(err)))?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
+    let Some(bytes) =
+        crate::io::read_capped(response.body_mut().as_reader(), limit).map_err(|err| error(ureq::Error::from(err)))?
+    else {
         return Err(error(ureq::Error::BodyExceedsLimit(limit)));
-    }
+    };
     String::from_utf8(bytes).map_err(|err| anyhow!("the response body is not UTF-8: {err}"))
 }
 
@@ -152,6 +147,8 @@ pub fn error(err: ureq::Error) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     use super::*;
 
     fn parse(value: Option<&str>) -> Result<Duration> {

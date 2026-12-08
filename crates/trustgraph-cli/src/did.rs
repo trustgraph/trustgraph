@@ -510,7 +510,6 @@ const KEY_FILE_CAP: u64 = 1 << 20;
 /// (S-5), one another user owns (#381: they may have chosen its key), one
 /// others can write (#417), or one with another hard link (#415).
 fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
-    use std::io::Read;
     let stem = format!("{name}.next");
     let from = home.identity_key_path(&stem);
     let cannot = || {
@@ -526,12 +525,9 @@ fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
     }
     // Checked on the file opened, the one read, and no link followed.
     let Some(file) = crate::io::open_keystore_file(&from)? else { return Ok(None) };
-    let mut bytes = Vec::new();
-    file.take(KEY_FILE_CAP + 1).read_to_end(&mut bytes).with_context(|| format!("reading {}", from.display()))?;
-    if bytes.len() as u64 > KEY_FILE_CAP {
-        return Err(cannot());
-    }
-    Ok(Some(bytes))
+    crate::io::read_capped(file, KEY_FILE_CAP)
+        .with_context(|| format!("reading {}", from.display()))?
+        .map_or_else(|| Err(cannot()), |bytes| Ok(Some(bytes)))
 }
 
 /// Copies `bytes`, a stray next key of key `name` ([`read_a_stray_next_key`]),

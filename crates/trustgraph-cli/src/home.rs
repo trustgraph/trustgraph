@@ -220,6 +220,9 @@ impl Home {
     /// another user owns (#381), one others can write (#417), one with
     /// another hard link (#415), or one that is a symbolic link (#390), is
     /// skipped, with a warning naming it: [`Home::load_key`] refuses it.
+    /// One that is not a regular file (a directory, a FIFO) fails the list,
+    /// with [`Home::load_key`]'s error naming it (#385); a directory is not
+    /// taken for a hard link, though it has two or more links (#443).
     pub fn list_keys(&self) -> Result<Vec<(String, Did)>> {
         let entries = match fs::read_dir(self.keys_dir()) {
             Ok(entries) => entries,
@@ -234,7 +237,9 @@ impl Home {
                 // A missing file is left to `load_key`.
                 #[cfg(unix)]
                 if let Some(Err(e)) = fs::symlink_metadata(&path).ok().map(|meta| {
-                    crate::io::check_not_link(&path, &meta).and_then(|()| crate::io::check_home_file(&path, &meta))
+                    crate::io::check_not_link(&path, &meta).and_then(|()| {
+                        if meta.is_file() { crate::io::check_keystore_file(&path, &meta) } else { Ok(()) }
+                    })
                 }) {
                     eprintln!("{}", crate::io::escape_controls(&format!("warning: skipped key `{name}`: {e}")));
                     continue;
@@ -307,7 +312,9 @@ fn read_keystore_file(path: &Path) -> Result<Option<String>> {
 /// is ([`crate::io::check_uid`], #378), while one of the caller's that
 /// others can write is made private, not refused; so is a `dir` that is a symbolic
 /// link, which the readers would refuse too ([`crate::io::check_not_link`],
-/// #390).
+/// #390). Making private one that others could write warns on stderr,
+/// naming it and its old mode (#443): readers refuse it, as someone could
+/// have renamed or replaced the files in it.
 fn create_private_dir(dir: &Path) -> Result<()> {
     let creating = || format!("creating {}", dir.display());
     crate::io::check_path(dir).with_context(creating)?;
@@ -337,9 +344,20 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         let meta = fs::metadata(dir).with_context(creating)?;
         crate::io::check_uid(dir, &meta).with_context(creating)?;
         let mut permissions = meta.permissions();
-        if permissions.mode() & 0o077 != 0 {
+        let old = permissions.mode() & 0o7777;
+        if old & 0o077 != 0 {
             permissions.set_mode(permissions.mode() & 0o700);
             fs::set_permissions(dir, permissions).with_context(|| format!("making {} private", dir.display()))?;
+            if old & 0o022 != 0 {
+                eprintln!(
+                    "{}",
+                    crate::io::escape_controls(&format!(
+                        "warning: {} was group- or world-writable (mode {old:04o}), so someone else could have \
+                         renamed or replaced the files in it; made it owner-only: check the keys in it",
+                        dir.display()
+                    ))
+                );
+            }
         }
     }
     Ok(())

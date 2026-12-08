@@ -328,7 +328,7 @@ fn open_keystore_file_unix(path: &Path) -> Result<Option<File>> {
     };
     if let Some(file) = &file {
         let meta = regular_file_metadata(path, file, not_a_keystore_file)?;
-        check_home_file(path, &meta)?;
+        check_keystore_file(path, &meta)?;
     }
     check_owner(dir_path, &dir_meta)?;
     Ok(file)
@@ -442,8 +442,9 @@ pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// is read is what a write there replaced. `Ok(None)` when no file is
 /// there, or it is not a regular file (a FIFO, a device, a directory), or
 /// it holds more than `cap` bytes (#363): only a regular file is opened,
-/// without following a link and without blocking, and at most `cap` bytes
-/// are read, so the read can neither hang nor grow without bound.
+/// without following a link and without blocking, and at most one byte
+/// past `cap` is read ([`read_capped`]), so the read can neither hang nor
+/// grow without bound.
 ///
 /// # Errors
 ///
@@ -485,9 +486,23 @@ pub fn read_keeping_checked(
         return Ok(None);
     }
     check(&meta)?;
+    read_capped(file, cap)
+}
+
+/// Reads `reader` to its end, but at most one byte past `limit`: that one
+/// byte tells a reader of exactly `limit` bytes from a longer one, which
+/// gives `Ok(None)`. The one capped read behind a web feed's or a DID's
+/// body ([`crate::http::read_body`], #269), a local feed's file (#420),
+/// [`read_keeping`] (#363) and a stray next key copied aside (#374), so
+/// they stay in step (#428).
+///
+/// # Errors
+///
+/// A read that fails.
+pub fn read_capped(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+    reader.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(u64::try_from(bytes.len()).is_ok_and(|len| len <= limit).then_some(bytes))
 }
 
 /// [`fs::create_dir_all`] for a directory the user named, such as
@@ -519,8 +534,14 @@ pub fn check_path(path: &Path) -> io::Result<()> {
 /// error names `path` and says what to do.
 #[cfg(unix)]
 pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    check_owner_as(path, meta, caller_uid())
+}
+
+/// [`check_owner`] for the user `uid` (see [`link_target_as`]).
+#[cfg(unix)]
+fn check_owner_as(path: &Path, meta: &fs::Metadata, uid: u32) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    check_uid(path, meta)?;
+    check_uid_as(path, meta, uid)?;
     if meta.mode() & 0o022 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -539,8 +560,14 @@ pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
 /// ([`check_path`]).
 #[cfg(unix)]
 pub fn check_uid(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    check_uid_as(path, meta, caller_uid())
+}
+
+/// [`check_uid`] for the user `uid` (see [`link_target_as`]).
+#[cfg(unix)]
+fn check_uid_as(path: &Path, meta: &fs::Metadata, uid: u32) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    if meta.uid() != caller_uid() {
+    if meta.uid() != uid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -562,6 +589,16 @@ pub fn check_home_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     check_one_link(path, meta)
 }
 
+/// [`check_home_file`] for a keystore file (a key file, an identity record,
+/// a next key): files [`write_new`] may write, so its hard-link refusal
+/// also names the temporary file a crash there (after the link, before the
+/// temporary file is removed) leaves beside it (#434).
+#[cfg(unix)]
+pub fn check_keystore_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    check_owner(path, meta)?;
+    one_link(path, meta, true)
+}
+
 /// Refuses the file `path`, whose metadata is `meta`, when it has more
 /// than one hard link (#415): a link another user planted in a shared
 /// `--home` (macOS lets anyone link to a file they cannot read) is a file
@@ -570,15 +607,32 @@ pub fn check_home_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
 /// and says what to do.
 #[cfg(unix)]
 pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    one_link(path, meta, false)
+}
+
+/// [`check_one_link`]; with `written_new`, for a file [`write_new`] may
+/// write, the error also names the temporary file it can leave (#434).
+/// Only there: no other write of `trust`'s links a temporary file.
+#[cfg(unix)]
+fn one_link(path: &Path, meta: &fs::Metadata, written_new: bool) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     if meta.nlink() > 1 {
+        let leftover = if written_new {
+            format!(
+                "if a `.{}.*.tmp` file is beside it, left by a write `trust` did not finish, it is likely the \
+                 second link (`ls -i` shows both with one inode number): remove it; otherwise ",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        } else {
+            String::new()
+        };
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
                 "refusing to use {}: it has {} hard links, so it may be another of your files under a second \
-                 name; move it aside (and copy it back, if it is yours)",
+                 name; {leftover}move it aside (and copy it back, if it is yours)",
                 path.display(),
-                meta.nlink()
+                meta.nlink(),
             ),
         ));
     }
@@ -593,51 +647,142 @@ pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
 /// as `/tmp`, where only an entry's owner can rename it). A group-writable
 /// directory above the home passes: with a umask of `002` and a group of
 /// the user's own (Ubuntu, Fedora), `~/.local` is one. The walk goes up to
-/// `/`: a directory anywhere above can rename the whole
-/// tree under it. A link on the way is not checked itself (it cannot be
-/// changed in place); the directory it sits in is, and its target is on
-/// the real path. The error names the directory and says what to do.
+/// `/`: a directory anywhere above can rename the whole tree under it.
+///
+/// The path is also walked one component at a time, each symbolic link
+/// followed as the kernel would (#440): every directory a component is
+/// looked up in passes the same rule, so does the one a link sits in, even
+/// on neither path above (reached through an earlier link), as whoever can
+/// write it can repoint the link; and a link in a sticky world-writable
+/// directory must be the caller's or that directory's owner's
+/// ([`check_link`]'s rule), as its owner can make it again. On macOS, a
+/// home on a volume mounted with ownership ignored (`noowners`) is refused
+/// too: every file there reads as owned by whoever looks, so the owner
+/// checks cannot tell the caller's files from anyone else's. The error
+/// names the directory, link or volume and says what to do; a directory
+/// that cannot be read is named too (#434).
 ///
 /// # Errors
 ///
-/// A directory refused as above, or one that cannot be read.
+/// A directory, link or volume refused as above, or one that cannot be
+/// read.
 #[cfg(unix)]
 pub fn check_home(home: &Path) -> io::Result<()> {
+    check_home_as(home, caller_uid())
+}
+
+/// [`check_home`] for the user `uid` (see [`link_target_as`]): so a test can
+/// show a directory above the home that another user owns refused (#433).
+#[cfg(unix)]
+fn check_home_as(home: &Path, uid: u32) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let home = std::path::absolute(home)?;
+    let unreadable = |dir: &Path, e: io::Error| {
+        io::Error::new(e.kind(), format!("checking the trust home: cannot read {}: {e}", dir.display()))
+    };
+    let home = std::path::absolute(home).map_err(|e| unreadable(home, e))?;
     match fs::metadata(&home) {
-        Ok(meta) => check_owner(&home, &meta)?,
+        Ok(meta) => check_owner_as(&home, &meta, uid)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+        Err(e) => return Err(unreadable(&home, e)),
     }
-    let mut dirs: Vec<PathBuf> = home.ancestors().skip(1).map(Path::to_path_buf).collect();
-    if let Some(there) = home.ancestors().find(|dir| dir.exists()) {
-        dirs.extend(fs::canonicalize(there)?.ancestors().skip(usize::from(there == home)).map(Path::to_path_buf));
-    }
-    for dir in dirs {
-        let meta = match fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.file_type().is_symlink() => continue,
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        let why = if meta.uid() != caller_uid() && meta.uid() != 0 {
-            format!("another user (uid {}) owns {}", meta.uid(), dir.display())
-        } else if meta.mode() & 0o002 != 0 && meta.mode() & 0o1000 == 0 {
-            format!("{} is world-writable, and not sticky", dir.display())
-        } else {
-            continue;
-        };
-        return Err(io::Error::new(
+    let refuse = |why: String| {
+        io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
                 "refusing to use the trust home {}: {why}, so others could rename or replace the home; use a trust \
                  home in a directory only you (or root) can change (--home, TRUST_HOME), or `chmod go-w` it",
                 home.display()
             ),
-        ));
+        )
+    };
+    let mut dirs: Vec<PathBuf> = home.ancestors().skip(1).map(Path::to_path_buf).collect();
+    if let Some(there) = home.ancestors().find(|dir| dir.exists()) {
+        #[cfg(target_os = "macos")]
+        check_ownership_on(&home, there)?;
+        let real = fs::canonicalize(there).map_err(|e| unreadable(there, e))?;
+        dirs.extend(real.ancestors().skip(usize::from(there == home)).map(Path::to_path_buf));
+    }
+    // The directories and links a lookup of the home passes through (#440).
+    let mut links: Vec<(PathBuf, u32)> = Vec::new();
+    walk_path(
+        &home,
+        |step| {
+            match step {
+                Walk::Dir(dir) => dirs.push(dir.to_path_buf()),
+                Walk::Link(link, meta) => links.push((link.to_path_buf(), meta.uid())),
+            }
+            Ok(())
+        },
+        unreadable,
+    )?;
+    for dir in dirs {
+        let meta = match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_symlink() => continue,
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(unreadable(&dir, e)),
+        };
+        if meta.uid() != uid && meta.uid() != 0 {
+            return Err(refuse(format!("another user (uid {}) owns {}", meta.uid(), dir.display())));
+        }
+        if meta.mode() & 0o002 != 0 && meta.mode() & 0o1000 == 0 {
+            return Err(refuse(format!("{} is world-writable, and not sticky", dir.display())));
+        }
+    }
+    for (link, link_uid) in links {
+        let dir = link.parent().unwrap_or(Path::new("/"));
+        let meta = fs::metadata(dir).map_err(|e| unreadable(dir, e))?;
+        if !followable(meta.mode(), meta.uid(), link_uid, uid) {
+            return Err(refuse(format!(
+                "another user (uid {link_uid}) owns the symbolic link {} on its path, in a sticky world-writable \
+                 directory, and could make it again to name another directory",
+                link.display()
+            )));
+        }
     }
     Ok(())
+}
+
+/// macOS's `MNT_IGNORE_OWNERSHIP` (`<sys/mount.h>`): a volume mounted with
+/// ownership ignored (`noowners`, Finder's "Ignore ownership on this
+/// volume"), where every file reads as owned by whoever looks.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+
+/// Whether a volume with the mount flags `flags` (`statfs`'s `f_flags`)
+/// ignores ownership ([`MNT_IGNORE_OWNERSHIP`]).
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn ignores_ownership(flags: u32) -> bool {
+    flags & MNT_IGNORE_OWNERSHIP != 0
+}
+
+/// Refuses the trust home `home`, whose first existing directory (itself or
+/// above it) is `there`, when `there` is on a volume mounted with
+/// ownership ignored (#440): no owner check means anything there. The
+/// error names the volume and says what to do.
+#[cfg(target_os = "macos")]
+fn check_ownership_on(home: &Path, there: &Path) -> io::Result<()> {
+    let stat = rustix::fs::statfs(there).map_err(|e| {
+        io::Error::new(
+            io::Error::from(e).kind(),
+            format!("checking the trust home: cannot read the volume of {}: {e}", there.display()),
+        )
+    })?;
+    if !ignores_ownership(stat.f_flags) {
+        return Ok(());
+    }
+    let name: Vec<u8> = stat.f_mntonname.iter().take_while(|&&c| c != 0).map(|&c| c.to_ne_bytes()[0]).collect();
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "refusing to use the trust home {}: it is on the volume {}, which ignores ownership, so every user \
+             there reads every file as their own and could read or change the home; turn ownership on for that \
+             volume (uncheck \"Ignore ownership on this volume\" in its Get Info window), or use a trust home on \
+             another volume (--home, TRUST_HOME)",
+            home.display(),
+            String::from_utf8_lossy(&name)
+        ),
+    ))
 }
 
 /// [`check_home`] off Unix: nothing is checked.
@@ -731,6 +876,41 @@ fn link_target_as(path: &Path, uid: u32) -> io::Result<PathBuf> {
 /// checks: the caller still names the file as it was given.
 #[cfg(unix)]
 fn check_path_as(path: &Path, uid: u32) -> io::Result<()> {
+    walk_path(
+        path,
+        |step| match step {
+            Walk::Dir(_) => Ok(()),
+            Walk::Link(link, meta) => check_link(link, meta, uid),
+        },
+        |_, e| e,
+    )
+}
+
+/// One step of [`walk_path`].
+#[cfg(unix)]
+enum Walk<'a> {
+    /// A directory the walk looks the next component up in: a real one,
+    /// with no link on its path (empty for the current directory).
+    Dir(&'a Path),
+    /// A symbolic link met, with its own metadata, before it is followed.
+    Link(&'a Path, &'a fs::Metadata),
+}
+
+/// Walks `path` one component at a time from its start, following each
+/// symbolic link as the kernel would, and calls `visit` for each directory
+/// a component is looked up in and for each link met (before following
+/// it); an error from `visit` stops the walk. Past a component that does
+/// not exist yet nothing can be a link, so the walk goes on lexically
+/// there, visiting nothing: a `..` returns to the directory before it,
+/// where the visits resume. Gives up after 40 links, as Linux does. A
+/// component that cannot be read stops the walk with `unreadable` of its
+/// path and the error.
+#[cfg(unix)]
+fn walk_path(
+    path: &Path,
+    mut visit: impl FnMut(Walk<'_>) -> io::Result<()>,
+    unreadable: impl Fn(&Path, io::Error) -> io::Error,
+) -> io::Result<()> {
     use std::path::Component;
     // `done` holds no link: each one met was followed.
     let mut done = PathBuf::new();
@@ -750,6 +930,7 @@ fn check_path_as(path: &Path, uid: u32) -> io::Result<()> {
                 missing -= 1;
             }
             Some(Component::Normal(name)) => {
+                visit(Walk::Dir(&done))?;
                 let here = done.join(name);
                 match fs::symlink_metadata(&here) {
                     Ok(meta) if meta.file_type().is_symlink() => {
@@ -760,8 +941,8 @@ fn check_path_as(path: &Path, uid: u32) -> io::Result<()> {
                                 path.display()
                             )));
                         }
-                        check_link(&here, &meta, uid)?;
-                        let target = fs::read_link(&here)?;
+                        visit(Walk::Link(&here, &meta))?;
+                        let target = fs::read_link(&here).map_err(|e| unreadable(&here, e))?;
                         if target.has_root() {
                             done = PathBuf::new();
                         }
@@ -772,7 +953,7 @@ fn check_path_as(path: &Path, uid: u32) -> io::Result<()> {
                         done = here;
                         missing = 1;
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(unreadable(&here, e)),
                 }
             }
             Some(Component::ParentDir) => {
@@ -1605,5 +1786,200 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&path).unwrap(), b"first");
+    }
+
+    /// #428: the one capped read takes exactly `limit` bytes, gives `None`
+    /// for one more, and reads no further than one byte past `limit`.
+    #[test]
+    fn read_capped_takes_the_limit_and_reads_one_byte_past_at_most() {
+        assert_eq!(read_capped(&b"abcd"[..], 4).unwrap().as_deref(), Some(&b"abcd"[..]));
+        assert_eq!(read_capped(&b""[..], 0).unwrap().as_deref(), Some(&b""[..]));
+        assert_eq!(read_capped(&b"a"[..], u64::MAX).unwrap().as_deref(), Some(&b"a"[..]));
+        let mut reader = &b"abcdefgh"[..];
+        assert_eq!(read_capped(&mut reader, 4).unwrap(), None);
+        assert_eq!(reader, b"fgh", "one byte past the limit is read, no more");
+    }
+
+    /// #433: a directory above the home that another user (not root) owns
+    /// is refused, naming it, and so is a home they own; the caller's own
+    /// pass. A test cannot make a directory another user owns, so the check
+    /// runs for another user instead ([`check_home_as`]).
+    #[cfg(unix)]
+    #[test]
+    fn check_home_refuses_a_directory_above_it_another_user_owns() {
+        let me = caller_uid();
+        if me == 0 {
+            eprintln!("skipped: as root, the directories here are root's, which the check allows");
+            return;
+        }
+        let other = me.wrapping_add(1);
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        check_home_as(&home, me).unwrap();
+        let err = check_home_as(&home, other).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        assert!(err.starts_with(&format!("refusing to use the trust home {}", home.display())), "{err}");
+        assert!(err.contains(&format!("another user (uid {me}) owns {},", dir.path().display())), "{err}");
+
+        fs::create_dir(&home).unwrap();
+        check_home_as(&home, me).unwrap();
+        let err = check_home_as(&home, other).unwrap_err().to_string();
+        assert!(err.starts_with(&format!("refusing to use {}: another user (uid {me})", home.display())), "{err}");
+    }
+
+    /// #434: a directory the home check cannot read is named in its error,
+    /// not left as a bare `Permission denied`.
+    #[cfg(unix)]
+    #[test]
+    fn check_home_names_a_directory_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if caller_uid() == 0 {
+            eprintln!("skipped: root reads every directory");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let home = locked.join("sub").join("home");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let checked = check_home(&home);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let err = checked.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        assert!(err.starts_with(&format!("checking the trust home: cannot read {}: ", home.display())), "{err}");
+    }
+
+    /// #434: the hard-link refusal names the temporary file a crash in
+    /// `write_new` (after the link, before the temporary file is removed)
+    /// leaves beside the file, as the likely second link.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_link_refusal_names_a_leftover_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("default.json");
+        fs::write(&path, b"key").unwrap();
+        fs::hard_link(&path, dir.path().join(".default.json.1.0.tmp")).unwrap();
+        let err = check_keystore_file(&path, &fs::metadata(&path).unwrap()).unwrap_err().to_string();
+        assert!(err.contains("it has 2 hard links"), "{err}");
+        assert!(err.contains("if a `.default.json.*.tmp` file is beside it"), "{err}");
+    }
+
+    /// #434: a home file no `write_new` writes (`contacts.json`,
+    /// `following.json`, the store: renamed into place or appended to) is
+    /// refused for a second link without the temporary-file hint, which
+    /// would send the user to a file that is not there.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_link_refusal_of_a_home_file_names_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        fs::write(&path, b"{}").unwrap();
+        fs::hard_link(&path, dir.path().join("elsewhere")).unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        for err in [check_home_file(&path, &meta).unwrap_err(), check_one_link(&path, &meta).unwrap_err()] {
+            let err = err.to_string();
+            assert!(err.contains("it has 2 hard links"), "{err}");
+            assert!(err.contains("move it aside (and copy it back, if it is yours)"), "{err}");
+            assert!(!err.contains("*.tmp"), "{err}");
+        }
+    }
+
+    /// #440 S-4: a link on the home path that sits in a world-writable,
+    /// non-sticky directory reached only through an earlier link (on neither
+    /// the path as given nor the real path) is refused, naming that
+    /// directory: whoever can write it can repoint the home. The same path
+    /// with the directory made private passes.
+    #[cfg(unix)]
+    #[test]
+    fn check_home_refuses_a_link_in_a_world_writable_dir_reached_through_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("open");
+        fs::create_dir(&open).unwrap();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        symlink(dir.path().join("real"), open.join("next")).unwrap();
+        symlink(open.join("next"), dir.path().join("hop")).unwrap();
+        let home = dir.path().join("hop").join("home");
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let err = check_home(&home).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        let open_real = fs::canonicalize(&open).unwrap();
+        assert!(err.starts_with(&format!("refusing to use the trust home {}", home.display())), "{err}");
+        assert!(err.contains(&format!("{} is world-writable, and not sticky", open_real.display())), "{err}");
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+        check_home(&home).unwrap();
+        fs::create_dir(dir.path().join("real").join("home")).unwrap();
+        check_home(&home).unwrap();
+    }
+
+    /// #440 S-4: a link on the home path in a sticky world-writable
+    /// directory (`/tmp`) is refused when another user owns it, naming the
+    /// link: they could make it again to name another directory. The
+    /// caller's own link there passes. A test cannot make a link another
+    /// user owns, so the check runs for another user instead
+    /// ([`check_home_as`]); the link names `/`, which root owns, so only the
+    /// link itself is another user's.
+    #[cfg(unix)]
+    #[test]
+    fn check_home_refuses_another_users_link_in_a_sticky_dir() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        struct Cleanup<'a>(&'a Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+        let me = caller_uid();
+        let tmp = Path::new("/tmp");
+        if !fs::metadata(tmp).is_ok_and(|meta| meta.mode() & 0o1002 == 0o1002 && meta.uid() != me) {
+            eprintln!("skipped: /tmp is not sticky and world-writable, or this test runs as its owner");
+            return;
+        }
+        let link = tmp.join(format!("trust-io-home-link-test-{}-{me}", std::process::id()));
+        let _ = fs::remove_file(&link);
+        symlink("/", &link).unwrap();
+        let _cleanup = Cleanup(&link);
+        let home = link.join(format!("trust-io-home-link-test-missing-{}", std::process::id()));
+        check_home_as(&home, me).unwrap();
+        let other = me.wrapping_add(1);
+        let err = check_home_as(&home, other).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        let name = link.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(err.starts_with(&format!("refusing to use the trust home {}", home.display())), "{err}");
+        assert!(err.contains(&format!("another user (uid {me}) owns the symbolic link ")), "{err}");
+        assert!(err.contains(&format!("{name} on its path, in a sticky world-writable directory")), "{err}");
+    }
+
+    /// #440 S-4: a link of the caller's own on the home path, in a directory
+    /// only the caller can write, passes, before the home is made and
+    /// after.
+    #[cfg(unix)]
+    #[test]
+    fn check_home_follows_the_callers_own_link() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        symlink(dir.path().join("real"), dir.path().join("mine")).unwrap();
+        let home = dir.path().join("mine").join("home");
+        check_home_as(&home, caller_uid()).unwrap();
+        fs::create_dir(dir.path().join("real").join("home")).unwrap();
+        check_home_as(&home, caller_uid()).unwrap();
+    }
+
+    /// #440 S-3: the macOS mount flag for a volume that ignores ownership
+    /// is `MNT_IGNORE_OWNERSHIP`, alone or with other flags; other flags
+    /// alone are not. A real `noowners` volume is not available in CI.
+    #[cfg(unix)]
+    #[test]
+    fn ignores_ownership_reads_the_noowners_flag() {
+        assert_eq!(MNT_IGNORE_OWNERSHIP, 0x0020_0000);
+        assert!(ignores_ownership(MNT_IGNORE_OWNERSHIP));
+        assert!(ignores_ownership(MNT_IGNORE_OWNERSHIP | 0x0000_1001));
+        assert!(!ignores_ownership(0));
+        assert!(!ignores_ownership(!MNT_IGNORE_OWNERSHIP));
     }
 }
