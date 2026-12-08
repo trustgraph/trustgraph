@@ -185,9 +185,10 @@ same way. At most 16 copies are noted for one signature of an atom, so a
 feed of copies cannot grow that file without end: a later copy is not
 noted (a `replaces` naming it withdraws nothing through it), with one
 warning per command. A file that holds more (from an older `trust`) is
-read up to 16 per signature, and the next write keeps those first 16. A line of `atoms.ndjson.copies` that is not valid UTF-8 or not a
-copy note is skipped with a warning, as a bad line of `atoms.ndjson` is,
-and the next write keeps it as it is.
+read up to 16 per signature, and the next write keeps those first 16. A
+line of `atoms.ndjson.copies` that is not valid UTF-8 or not a copy note
+is skipped with a warning, as a bad line of `atoms.ndjson` is, and the
+next write keeps it as it is.
 
 ### Reading the store
 

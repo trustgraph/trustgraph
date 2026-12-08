@@ -1113,4 +1113,27 @@ mod tests {
         resolver.store(&entry);
         assert!(resolver.cache_path(&entry.did).exists(), "the caller's own link is followed");
     }
+
+    /// #372: a `did:webvh` log is cached ([`Resolver::store_webvh`], which
+    /// makes the cache directory and takes the DID's lock in it before
+    /// [`Resolver::store`]) only after the links on the cache's path pass
+    /// the `-o` check: through another user's link in `/tmp` nothing is
+    /// made, and the log is still used.
+    #[cfg(unix)]
+    #[test]
+    fn a_webvh_log_is_not_cached_through_another_users_link() {
+        let Some(tmp) = crate::io::TmpLink::new("webvh-cache-link-test") else { return };
+        let home = Home::new(Some(tmp.link.join("home"))).unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+        let first = Keypair::from_seed(&[17; 32]);
+        let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
+        {
+            let _other = crate::io::AsUser::other();
+            resolver.add_webvh_log(&did, v1.clone(), None).unwrap();
+        }
+        assert_eq!(tmp.made(), Vec::<String>::new(), "nothing was made through the link");
+        Resolver::new(&home, true).unwrap().add_webvh_log(&did, v1.clone(), None).unwrap();
+        assert_eq!(resolver.read_cache(&did).unwrap().body, v1, "the caller's own link is followed");
+    }
 }
