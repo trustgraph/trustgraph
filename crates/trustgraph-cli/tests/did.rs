@@ -712,3 +712,66 @@ fn did_publish_replaces_the_output_file_whole() {
     let names: Vec<_> = std::fs::read_dir(doc.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, ["did.json"]);
 }
+
+/// `-o` keeps the user's file (#308): through a symbolic link, the file it
+/// points to is replaced and the link stays; an existing file keeps the
+/// mode the user gave it.
+#[cfg(unix)]
+#[test]
+fn did_publish_writes_through_a_symlink_and_keeps_the_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let site = env.file("site");
+    std::fs::create_dir_all(&site).unwrap();
+    let real = site.join("did.json");
+    std::fs::write(&real, "old\n").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let link = env.file("did.json");
+    std::os::unix::fs::symlink("site/did.json", &link).unwrap();
+
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", link.to_str().unwrap()], "");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
+    assert!(env.read("site/did.json").contains("did:web:example.com"), "the file it points to is replaced");
+    assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o7777, 0o640, "and keeps its mode");
+    let names: Vec<_> = std::fs::read_dir(&site).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["did.json"], "no temporary file is left");
+}
+
+/// Caching a `did:webvh` log takes the DID's cache lock (#320), with the
+/// same wait, `TRUST_LOCK_TIMEOUT` and error as the store lock; another
+/// run's lock is left alone, and the cache is not touched without it.
+#[test]
+fn caching_a_webvh_log_waits_for_its_cache_lock() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let create = ["did", "webvh", "create", "--domain", "example.com"];
+    let did = env.json(&[&create[..], &["--version-time", "2026-01-01T00:00:00Z", "-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    env.run(&["--offline", "did", "resolve", &did, "--log", log], "");
+    let cache = env.file("cache/did");
+    let entries: Vec<_> = std::fs::read_dir(&cache).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let mut lock = entries[0].clone().into_os_string();
+    lock.push(".lock");
+    std::fs::write(&lock, "1\n").unwrap();
+    let cached = std::fs::read(&entries[0]).unwrap();
+
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+    env.cmd()
+        .env("TRUST_LOCK_TIMEOUT", "1")
+        .args(["--offline", "did", "resolve", &did, "--log", log])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("the store is locked").and(predicate::str::contains(".json.lock")));
+    assert_eq!(std::fs::read(&entries[0]).unwrap(), cached, "nothing is cached without the lock");
+    assert!(std::path::Path::new(&lock).exists(), "another run's lock is left alone");
+
+    std::fs::remove_file(&lock).unwrap();
+    let resolved = env.json(&["--offline", "did", "resolve", &did, "--log", log], "");
+    assert_eq!(resolved[0]["didDocumentMetadata"]["versionNumber"], 2);
+}

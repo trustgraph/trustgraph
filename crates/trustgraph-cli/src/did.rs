@@ -302,8 +302,9 @@ fn publish<W: Write>(path: &Path, contents: &str, out: &mut Output<W>) -> Result
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     // Whole or not at all: a half-written log would break resolution for
-    // everyone until the next publish (#289).
-    crate::io::write_atomic(path, contents.as_bytes(), crate::io::FileMode::Default)
+    // everyone until the next publish (#289). The user's file stays theirs:
+    // a symbolic link is written through, and the file's mode kept (#308).
+    crate::io::write_atomic_keeping(path, contents.as_bytes())
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(false)
 }

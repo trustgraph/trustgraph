@@ -127,8 +127,55 @@ pub enum FileMode {
 /// the old bytes. The temporary file is removed on any error, but a crash
 /// between its creation and the rename leaves it behind.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    replace(path, bytes, mode, None)
+}
+
+/// [`write_atomic`] for a file the user named, such as `did publish -o`'s
+/// (#308). When `path` is a symbolic link, the file it points to (following
+/// every link) is replaced, so the link stays; the temporary file goes next
+/// to that file. When the file exists, the new one keeps its permissions
+/// (on Unix, its mode); a new file is made as [`FileMode::Default`].
+pub fn write_atomic_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = link_target(path)?;
+    let keep = match fs::metadata(&target) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    replace(&target, bytes, FileMode::Default, keep)
+}
+
+/// The file `path` names after following symbolic links: `path` itself
+/// when it is not a link, or a link's target (relative to the link's
+/// directory), which may not exist yet. Gives up after 40 links, as Linux
+/// does, so a loop of links fails rather than spins.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(dir) if target.is_relative() => dir.join(target),
+                    _ => target,
+                };
+            }
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(path),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
+}
+
+/// [`write_atomic`], giving the new file `keep` (an existing file's
+/// permissions) when there is one.
+fn replace(path: &Path, bytes: &[u8], mode: FileMode, keep: Option<fs::Permissions>) -> io::Result<()> {
     let (temp, mut file) = create_temp(path, mode)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| keep.map_or(Ok(()), |permissions| file.set_permissions(permissions)))
+        .and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
@@ -333,6 +380,35 @@ mod tests {
         fs::create_dir_all(dir.path().join("atoms.ndjson").join("in-the-way")).unwrap();
         assert!(write_atomic(&dir.path().join("atoms.ndjson"), b"x", FileMode::Default).is_err());
         assert_eq!(names_in(dir.path()), ["atoms.ndjson", "index.json"]);
+    }
+
+    // A user-named file (#308): its mode is kept, a symbolic link is
+    // written through (a dangling one makes its target), and a loop of
+    // links fails rather than spins.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeping_keeps_the_mode_and_the_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let file = dir.path().join("did.json");
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o604)).unwrap();
+        write_atomic_keeping(&file, b"new").unwrap();
+        assert_eq!((fs::read(&file).unwrap(), mode(&file)), (b"new".to_vec(), 0o604));
+
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let link = dir.path().join("link");
+        symlink("sub/target", &link).unwrap();
+        write_atomic_keeping(&link, b"made").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(sub.join("target")).unwrap(), b"made");
+        assert_eq!(names_in(&sub), ["target"]);
+
+        symlink("loop-b", dir.path().join("loop-a")).unwrap();
+        symlink("loop-a", dir.path().join("loop-b")).unwrap();
+        assert!(write_atomic_keeping(&dir.path().join("loop-a"), b"x").is_err());
     }
 
     // After the rename the directory is synced on Unix (#247). The sync is
