@@ -111,11 +111,19 @@ pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 
 /// Opens the file at `path` in the trust home (contacts, the feeds
 /// followed, the store, a DID cache entry) to read it, or `None` when there
-/// is none. Every check is made on the file opened, the one then read:
+/// is none. Every check is made on the file opened, the one then read
+/// ([`open_home_file_with`]):
 ///
+/// - On Unix, a symbolic link at `path` is not followed (`O_NOFOLLOW`, as
+///   [`open_keystore_file`] opens): it is refused with an error naming it
+///   ([`check_not_link`], #409), dangling or not. In a shared `--home`,
+///   another user's link could aim the read, and the write that follows it
+///   (a `contact add` saving the book), at a file the caller owns, such as
+///   a key file.
 /// - Only a regular file is opened (#395): anything else (a FIFO, a device,
 ///   a directory) is refused with an error naming it. On Unix it is opened
-///   without blocking, so a FIFO there is never waited on for a writer.
+///   without blocking, so a FIFO there is never waited on for a writer
+///   ([`open_regular_with`]).
 /// - On Unix, a file another user owns is refused, with an error naming it
 ///   and saying what to do ([`check_owner`], #391): in a shared `--home`
 ///   they may have chosen what is in it.
@@ -124,28 +132,232 @@ pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 ///
 /// A file refused as above, or one that cannot be opened.
 pub fn open_home_file(path: &Path) -> Result<Option<File>> {
-    let opening = || format!("opening {}", path.display());
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    // A FIFO's `open` would wait for a writer. A regular file's reads
-    // ignore the flag.
+    open_home_file_with(path, &mut options)
+}
+
+/// [`open_home_file`] with the caller's `options`, such as the store's
+/// append and the re-open that cuts a failed append back (#410): every
+/// check of [`open_home_file`] is made on the handle opened, before it is
+/// written to. On Unix the flags are `O_NOFOLLOW | O_NONBLOCK`; a regular
+/// file's reads and writes ignore `O_NONBLOCK`. `None` when there is no
+/// file (with `create`, when its directory is missing).
+///
+/// # Errors
+///
+/// A link, a file that is not a regular one or another user's, each
+/// refused with an error naming it, or one that cannot be opened.
+pub fn open_home_file_with(path: &Path, options: &mut fs::OpenOptions) -> Result<Option<File>> {
+    let Some((file, meta)) = open_regular_with(path, options, false, not_a_home_file)? else { return Ok(None) };
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    check_owner(path, &meta)?;
+    #[cfg(not(unix))]
+    let _ = meta;
+    Ok(Some(file))
+}
+
+/// [`open_home_file`] for a file that may be another user's, such as a
+/// followed local feed's `index.json` and `atoms.ndjson` (#402): only a
+/// regular file is opened, without blocking ([`open_regular`]), and its
+/// owner is not checked.
+///
+/// # Errors
+///
+/// A file that is not a regular file, or one that cannot be opened.
+pub fn open_any_owner_file(path: &Path) -> Result<Option<File>> {
+    Ok(open_regular(path)?.map(|(file, _)| file))
+}
+
+/// Opens the regular file at `path` to read it, with its metadata (the
+/// opened file's), or `None` when there is none. On Unix it is opened
+/// without blocking: a FIFO's `open` would wait for a writer, and a regular
+/// file's reads ignore the flag. Anything else (a FIFO, a device, a
+/// directory) is refused with an error naming it (#395).
+fn open_regular(path: &Path) -> Result<Option<(File, fs::Metadata)>> {
+    open_regular_or(path, not_a_home_file)
+}
+
+/// [`open_regular`], refusing a file that is not a regular file with the
+/// error `refusal` gives for `path`.
+fn open_regular_or(path: &Path, refusal: fn(&Path) -> String) -> Result<Option<(File, fs::Metadata)>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    open_regular_with(path, &mut options, true, refusal)
+}
+
+/// [`open_regular_or`] with the caller's `options` (on Unix, without
+/// blocking: a regular file's reads and writes ignore the flag). Unless
+/// `follow`, on Unix a symbolic link at `path` is not followed but refused
+/// with an error naming it ([`refuse_home_open`], #409, #410).
+fn open_regular_with(
+    path: &Path,
+    options: &mut fs::OpenOptions,
+    follow: bool,
+    refusal: fn(&Path) -> String,
+) -> Result<Option<(File, fs::Metadata)>> {
+    #[cfg(unix)]
+    {
+        let nofollow = if follow { 0 } else { libc::O_NOFOLLOW };
+        std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NONBLOCK | nofollow);
+    }
+    #[cfg(not(unix))]
+    let _ = follow;
     let file = match options.open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(opening),
+        #[cfg(unix)]
+        Err(e) if !follow => return Err(refuse_home_open(path, e, refusal)),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
     };
-    let meta = file.metadata().with_context(opening)?;
-    if !meta.is_file() {
-        let path = path.display();
-        bail!(
-            "opening {path}: it is not a regular file (a FIFO, a device or a directory), so it is not used; have it removed"
-        );
+    let meta = regular_file_metadata(path, &file, refusal)?;
+    Ok(Some((file, meta)))
+}
+
+/// The error of an open without following a link at `path` that failed
+/// with `e`: `refusal`'s when something other than a regular file or a
+/// link is there (a write's open of a FIFO with no reader fails, #410),
+/// otherwise [`refuse_a_link`]'s.
+#[cfg(unix)]
+fn refuse_home_open(path: &Path, e: io::Error, refusal: fn(&Path) -> String) -> anyhow::Error {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() && !meta.file_type().is_symlink() => anyhow::anyhow!(refusal(path)),
+        _ => refuse_a_link(path, e),
     }
+}
+
+/// The metadata of `file`, opened at `path`, when it is a regular file;
+/// otherwise (a FIFO, a device, a directory) the error `refusal` gives for
+/// `path`. Every open of a home or keystore file, to read it or to append
+/// to the store (#410), makes this one check (#395, #385, #404).
+fn regular_file_metadata(path: &Path, file: &File, refusal: fn(&Path) -> String) -> Result<fs::Metadata> {
+    let meta = file.metadata().with_context(|| format!("opening {}", path.display()))?;
+    if !meta.is_file() {
+        bail!(refusal(path));
+    }
+    Ok(meta)
+}
+
+/// The error for a file in the trust home that is not a regular file.
+fn not_a_home_file(path: &Path) -> String {
+    let path = path.display();
+    format!(
+        "opening {path}: it is not a regular file (a FIFO, a device or a directory), so it is not used; have it removed"
+    )
+}
+
+/// Opens the file at `path` in `keys/` or `dids/` (a key file or an
+/// identity record) to read it, or `None` when there is none. As
+/// [`open_home_file`], every check is made on what is opened (#404), and
+/// on Unix no symbolic link is followed (#390):
+///
+/// - The directory (`path`'s parent) is opened without following a link,
+///   and the file is opened in that directory without following one
+///   either (`O_NOFOLLOW`, as [`read_keeping_checked`] opens), so a link
+///   at either is refused with an error naming it: in a shared `--home`,
+///   another user's link could pick which of the caller's keys is used.
+/// - Only a regular file is opened, without blocking (#385): anything else
+///   (a FIFO, a device, a directory) is refused with an error naming it.
+/// - A file another user owns is refused (#381, #384), and then a directory
+///   another user owns (#390), also when the file is missing: each with an
+///   error naming it and saying what to do ([`check_owner`]).
+///
+/// # Errors
+///
+/// A file or directory refused as above, or one that cannot be opened.
+pub fn open_keystore_file(path: &Path) -> Result<Option<File>> {
     #[cfg(unix)]
-    check_owner(path, &meta)?;
-    Ok(Some(file))
+    return open_keystore_file_unix(path);
+    #[cfg(not(unix))]
+    Ok(open_regular_or(path, not_a_keystore_file)?.map(|(file, _)| file))
+}
+
+/// The error for a file in `keys/` or `dids/` that is not a regular file.
+fn not_a_keystore_file(path: &Path) -> String {
+    let path = path.display();
+    format!("refusing to use {path}: it is not a regular file (a FIFO, a device or a directory); have it removed")
+}
+
+/// [`open_keystore_file`] on Unix. The directory is opened first, and the
+/// file in it through that descriptor (`openat`), so the directory checked
+/// is the one the file is read from, even if a link is swapped in for it
+/// meanwhile. Where there is `O_PATH` (Linux, FreeBSD), the directory needs
+/// only search permission; elsewhere it is opened to read, and one its
+/// owner may search but not read (mode `0300`) is checked, and the file
+/// opened, by path instead, still without following a link at either.
+#[cfg(unix)]
+fn open_keystore_file_unix(path: &Path) -> Result<Option<File>> {
+    use rustix::fs::{Mode, OFlags};
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    const DIR: OFlags = OFlags::PATH;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    const DIR: OFlags = OFlags::RDONLY;
+    let (Some(dir_path), Some(name)) = (path.parent(), path.file_name()) else {
+        bail!("opening {}: not a file in a directory", path.display());
+    };
+    let dir =
+        match rustix::fs::open(dir_path, DIR | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+            Ok(fd) => Some(File::from(fd)),
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(rustix::io::Errno::ACCESS) => None,
+            Err(e) => return Err(refuse_a_link(dir_path, e.into())),
+        };
+    let dir_meta = match &dir {
+        Some(dir) => dir.metadata(),
+        None => fs::symlink_metadata(dir_path),
+    };
+    let dir_meta = dir_meta.with_context(|| format!("opening {}", dir_path.display()))?;
+    if !dir_meta.is_dir() {
+        return Err(refuse_a_link(dir_path, io::Error::other("not a directory")));
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let opened = match &dir {
+        Some(dir) => rustix::fs::openat(dir, name, flags, Mode::empty()),
+        None => rustix::fs::open(path, flags, Mode::empty()),
+    };
+    let file = match opened {
+        Ok(fd) => Some(File::from(fd)),
+        Err(rustix::io::Errno::NOENT) => None,
+        Err(e) => return Err(refuse_a_link(path, e.into())),
+    };
+    if let Some(file) = &file {
+        let meta = regular_file_metadata(path, file, not_a_keystore_file)?;
+        check_owner(path, &meta)?;
+    }
+    check_owner(dir_path, &dir_meta)?;
+    Ok(file)
+}
+
+/// The error of an open without following a link at `path` that failed
+/// with `e`: [`check_not_link`]'s when `path` is a symbolic link, otherwise
+/// `e`.
+#[cfg(unix)]
+fn refuse_a_link(path: &Path, e: io::Error) -> anyhow::Error {
+    if let Some(Err(link)) = fs::symlink_metadata(path).ok().map(|meta| check_not_link(path, &meta)) {
+        return link.into();
+    }
+    anyhow::Error::new(e).context(format!("opening {}", path.display()))
+}
+
+/// Refuses `path`, whose own metadata (no link followed) is `meta`, when it
+/// is a symbolic link: `keys/` and `dids/` and the files in them are never
+/// followed (#390), as in a shared `--home` another user's link could pick
+/// which of the caller's keys is used; nor are the other files in the trust
+/// home ([`open_home_file`], #409). The error names `path` and says what to
+/// do.
+#[cfg(unix)]
+pub fn check_not_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use {}: it is a symbolic link, which is not followed here; use a trust home you own \
+                 (--home, TRUST_HOME), or have it removed",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Who may read a file [`write_atomic`] writes.

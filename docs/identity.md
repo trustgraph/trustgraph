@@ -145,10 +145,14 @@ store is locked: …` error). A second `rotate` started at once waits, then
 rotates from the log the first saved.
 
 `trust key new NAME --force` and `trust key import NAME --force` refuse to
-replace a key that the did:webvh log of `NAME` lists in `updateKeys`: it may
-be the only key that can update or deactivate the DID. Rotate it with
-`trust did webvh rotate` instead. To replace it anyway, move
-`dids/NAME.json` aside first.
+replace a key that a did:webvh log of `NAME` lists in `updateKeys`: it may
+be the only key that can update or deactivate the DID. They read the log of
+`dids/NAME.json` and of each identity a `create --force` moved aside,
+`dids/NAME.replaced-N.json` (a replaced DID may still be published). Rotate
+the key of the current identity with `trust did webvh rotate` instead. To
+replace it anyway, move the identity file the error names aside first. A log
+that does not verify refuses too, and so does a key file that is there but
+does not load (unreadable, say): move it aside to replace it.
 
 **Old signatures stay valid.** A credential is checked against the version
 of the DID in force at its proof's `created` time (*historical
@@ -220,8 +224,8 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   kept for an hour; a `did:webvh` for its `ttl` (default an hour), but
   never longer than a day. The cache is re-verified every time it is read.
   An entry dated in the future (cached while the clock ran ahead) is stale.
-  On Unix, an entry another user owns, or any entry in a `cache/did/` that
-  another user owns, is skipped with a warning and the DID is fetched
+  On Unix, an entry another user owns or a symbolic link, or any entry in a
+  `cache/did/` that another user owns, is skipped with a warning and the DID is fetched
   again: in a shared `--home`, they could have planted a `did:web` document
   with their own key. So is every entry when another user owns `cache/` or
   the trust home above it, or `cache/` is a symbolic link: they could swap
@@ -370,11 +374,15 @@ Key files are written `0600` on Unix, also when `--force` replaces a looser
 key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. An existing `keys/` or `dids/` that another user owns is refused on
-Unix, with an error naming it, and left as it is: in a shared `--home`,
-that user could have made it to read the keys written there. So is a key
+Unix, when a key or identity is read as well as when one is written, with
+an error naming it, and left as it is: in a shared `--home`, that user
+could have made it to read the keys written there. So is a key
 file in `keys/` or `dids/` that another user owns: they may have chosen
 its secret key. So is an identity record (`dids/NAME.json`) that another
-user owns: they may have chosen the DID it names. Commands that use it stop
+user owns: they may have chosen the DID it names. On Unix, no symbolic
+link is followed there either: a `keys/` or `dids/` that is a link, or a
+key file or identity record that is one, is refused, as another user's
+link could pick which of your keys is used. Commands that use it stop
 with an error naming it, and `trust key list` skips a key file with a
 warning; have it removed. A key file or identity record that is not a
 regular file (a FIFO, a device, a directory) is refused, with an error
@@ -393,9 +401,12 @@ temporary file and the rename can leave a `.FILE.*.tmp` beside the file:
 no `trust` command reads it, and it is safe to delete. Only a key file's
 temporary file (in `keys/`, or of a `dids/*.key.json`) is `0600` and holds
 a secret; the others hold none and get a plain new file's mode. If a key
-file, `contacts.json`, `following.json` or `dids/NAME.json` is a symbolic
-link, a save replaces the link with a regular file and leaves the file it
-pointed to unchanged.
+file or `dids/NAME.json` is a symbolic link, a save replaces the link with a
+regular file and leaves the file it pointed to unchanged. A linked
+`contacts.json` or `following.json` is read before it is saved, and on Unix
+that read refuses the link, naming it: the command fails, and neither the
+link nor the file it points to changes. On other systems the link is
+followed to read, and the save replaces it as above.
 
 Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;

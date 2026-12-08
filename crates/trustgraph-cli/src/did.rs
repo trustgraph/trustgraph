@@ -356,27 +356,90 @@ pub fn save_key(home: &Home, name: &str, keypair: &Keypair, force: bool) -> Resu
     home.save_key(name, keypair, true)
 }
 
-/// Refuses when `keys/NAME.json` holds an update key of the did:webvh
-/// identity of key `name` ([`save_key`], #389). An identity log that does
-/// not verify refuses too: it cannot show the key is not one. A key file
-/// that will not load (none, or one `trust` refuses) is no key `rotate` can
-/// sign with, so replacing it loses nothing `trust` could use.
+/// Refuses when `keys/NAME.json` holds an update key of a did:webvh log of
+/// key `name` ([`save_key`]): that of its identity, `dids/NAME.json`
+/// (#389), or of an identity a `create --force` replaced and moved aside,
+/// each `dids/NAME.replaced-N.json` ([`replaced_identity_stems`], #411). A
+/// replaced DID may still be published, and `keys/NAME.json` may be the
+/// only key that can update or deactivate it. A log that does not verify
+/// refuses too: it cannot show the key is not one. With no did:webvh log,
+/// the key is replaced. With one, only a key file that is not there passes
+/// without a check: one there that will not load (unreadable, or one
+/// `trust` refuses) may still hold an update key, so it refuses (#411).
 fn refuse_to_replace_an_update_key(home: &Home, name: &str) -> Result<()> {
-    let Some(Identity { did, did_log: Some(log), .. }) = home.load_identity(name)? else { return Ok(()) };
-    let current = webvh::verify_log(&did, &log, None, None).with_context(|| {
-        format!(
-            "the did:webvh identity of key `{name}` (dids/{name}.json) is invalid; move it aside to replace the key"
-        )
-    })?;
-    let Ok(old) = home.load_key(name) else { return Ok(()) };
-    if current.parameters().update_keys.contains(&old.public().to_multibase()) {
+    let mut logs = Vec::new();
+    for stem in std::iter::once(name.to_owned()).chain(replaced_identity_stems(home, name)?) {
+        let Some(Identity { did, did_log: Some(log), .. }) = home.load_identity(&stem)? else { continue };
+        let current = webvh::verify_log(&did, &log, None, None).with_context(|| {
+            format!(
+                "the did:webvh identity dids/{stem}.json of key `{name}` is invalid; move it aside to replace the key"
+            )
+        })?;
+        logs.push((stem, did, current.parameters().update_keys.clone()));
+    }
+    if logs.is_empty() {
+        return Ok(());
+    }
+    let old = match home.load_key(name) {
+        Ok(old) => old,
+        Err(e) => {
+            let path = home.keys_dir().join(format!("{name}.json"));
+            return match fs::metadata(&path) {
+                Err(m) if m.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e).with_context(|| {
+                    format!(
+                        "keys/{name}.json did not load, so `trust` cannot tell whether it holds an update key of \
+                         {}: to replace it, move it aside first",
+                        logs[0].1
+                    )
+                }),
+            };
+        }
+    };
+    let key = old.public().to_multibase();
+    let Some((stem, did, _)) = logs.iter().find(|(_, _, update_keys)| update_keys.contains(&key)) else {
+        return Ok(());
+    };
+    if stem == name {
         bail!(
             "key `{name}` is an update key of {did}, and may be the only key that can update or deactivate it: \
              rotate it with `trust did webvh rotate --key {name}` instead (to replace it anyway, move \
              dids/{name}.json aside first)"
         );
     }
-    Ok(())
+    bail!(
+        "key `{name}` is an update key of {did}, the identity `create --force` replaced (dids/{stem}.json), and \
+         may be the only key that can update or deactivate it: to replace it anyway, move dids/{stem}.json aside \
+         first"
+    )
+}
+
+/// The stems of the identities of key `name` that `create --force` moved
+/// aside, each `dids/NAME.replaced-N.json` (`NAME.replaced-N`, sorted), for
+/// [`refuse_to_replace_an_update_key`]. `NAME` and the `.replaced-` infix
+/// are matched ignoring ASCII case ([`strip_key_name`]): a file of another
+/// key that matches only adds a log to check, never removes one.
+fn replaced_identity_stems(home: &Home, name: &str) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(home.dids_dir()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", home.dids_dir().display())),
+    };
+    let mut stems = Vec::new();
+    for entry in entries {
+        let file = entry.with_context(|| format!("listing {}", home.dids_dir().display()))?.file_name();
+        let Some(stem) = file.to_str().and_then(|f| f.strip_suffix(".json")) else { continue };
+        let n = strip_key_name(stem, name).and_then(|rest| {
+            rest.get(..".replaced-".len())
+                .filter(|infix| infix.eq_ignore_ascii_case(".replaced-"))
+                .map(|infix| &rest[infix.len()..])
+        });
+        if n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+            stems.push(stem.to_owned());
+        }
+    }
+    stems.sort();
+    Ok(stems)
 }
 
 fn resolve<W: Write>(home: &Home, offline: bool, args: &ResolveArgs, out: &mut Output<W>) -> Result<()> {
