@@ -2,10 +2,11 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, IsTerminal, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use trustgraph_core::json::Unique;
 
@@ -65,6 +66,198 @@ pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
+/// Escapes the control characters in `text` (`\u{1b}` for ESC, and so on),
+/// so that a message holding a string from a feed or DID host, or from a
+/// local file, cannot move the cursor, retitle the terminal or rewrite the
+/// line it is printed on (see #277). Everything else is kept as it is.
+pub(crate) fn escape_controls(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return text.into();
+    }
+    text.chars()
+        .map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() })
+        .collect::<String>()
+        .into()
+}
+
+/// Parses a local JSON file's text (a key, identity, contacts or cache
+/// file) into a `T`: a leading UTF-8 byte order mark is dropped (see
+/// [`strip_bom`]), and an object with the same key twice is an error (see
+/// [`trustgraph_core::json::from_str_as`]).
+pub fn parse_json_file<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    trustgraph_core::json::from_str_as(strip_bom(text))
+}
+
+/// Reads and parses the local JSON file at `path` (see [`parse_json_file`]).
+/// A missing file is `None`.
+pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(parse_json_file(&text).with_context(|| format!("parsing {}", path.display()))?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Who may read a file [`write_atomic`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileMode {
+    /// Only its owner: exactly `0600` on Unix (keys and other secrets).
+    Private,
+    /// As a plain new file: `0666` less the umask on Unix.
+    Default,
+}
+
+/// Writes a file whole or not at all. The bytes go to a new temporary file
+/// in the same directory (see [`create_temp`]), which is synced and then
+/// renamed over `path`; on Unix the directory is then synced too, so the
+/// rename survives a power loss (where the file system can sync a
+/// directory: see [`synced`]). A crash or a full disk leaves the old file
+/// as it was, and a reader that already has the old file open keeps reading
+/// the old bytes. The temporary file is removed on any error, but a crash
+/// between its creation and the rename leaves it behind.
+pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    let (temp, mut file) = create_temp(path, mode)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result?;
+    synced(path, sync_parent(path))
+}
+
+/// The result of syncing `path`'s directory after the rename: the file is
+/// already replaced (see #287). A file system that cannot sync a directory
+/// (`EINVAL` or `ENOTSUP`, as on some FUSE, SMB or vboxsf mounts) gets one
+/// warning on stderr, and the write succeeds. Any other error says that the
+/// file was replaced (each caller names the file).
+fn synced(path: &Path, sync: io::Result<()>) -> io::Result<()> {
+    match sync {
+        Ok(()) => Ok(()),
+        Err(e) if sync_unsupported(&e) => {
+            eprintln!("warning: wrote {}, but could not sync its directory: {e}", path.display());
+            Ok(())
+        }
+        Err(e) => {
+            Err(io::Error::new(e.kind(), format!("the file was replaced, but its directory could not be synced: {e}")))
+        }
+    }
+}
+
+/// Whether a directory sync failed because the file system cannot do it.
+/// Before Rust 1.86 (the MSRV is 1.85), `ENOTSUP` and `EOPNOTSUPP` map to
+/// an uncategorized kind, so the raw error number is checked too.
+fn sync_unsupported(e: &io::Error) -> bool {
+    if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(n) = e.raw_os_error() {
+        return n == libc::EINVAL || n == libc::ENOTSUP || n == libc::EOPNOTSUPP;
+    }
+    false
+}
+
+/// Writes a new file whole, like [`write_atomic`], but never replaces one:
+/// when `path` exists, even one another process made a moment ago, it
+/// fails with [`io::ErrorKind::AlreadyExists`] and leaves that file as it
+/// was (#275). The synced temporary file is hard-linked to `path`, which
+/// fails on an existing name on every platform, and then removed.
+///
+/// A file system without hard links (FAT, some network shares) refuses the
+/// link; then `path` is created with `create_new`, which never replaces a
+/// file either, but a crash mid-write there can leave part of the file.
+pub fn write_new(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    let (temp, mut file) = create_temp(path, mode)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let linked = written.map(|()| fs::hard_link(&temp, path));
+    let _ = fs::remove_file(&temp);
+    match linked? {
+        Ok(()) => sync_parent(path),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => write_new_in_place(path, bytes, mode),
+    }
+}
+
+/// [`write_new`] without a temporary file: creates `path` with
+/// `create_new` and writes it, removing it again if the write fails.
+fn write_new_in_place(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if mode == FileMode::Private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written?;
+    sync_parent(path)
+}
+
+/// Syncs the directory holding `path`, so a rename into it is durable.
+/// Windows cannot open a directory as a file; there this does nothing.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Creates a new, empty temporary file next to `path`, with `mode` on Unix.
+/// Its name, `.<file name>.<pid>.<n>.tmp`, is unique, starts with a dot and
+/// does not end in `.json`, so no key list or key load ever reads it.
+fn create_temp(path: &Path, mode: FileMode) -> io::Result<(PathBuf, File)> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if mode == FileMode::Private {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&temp) {
+            // A leftover from a crashed run with the same process id: try the next name.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 100 => {}
+            Err(e) => return Err(e),
+            Ok(file) => {
+                // The mode given at open is narrowed by the umask; set it exactly.
+                #[cfg(unix)]
+                if mode == FileMode::Private {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+                        drop(file);
+                        let _ = fs::remove_file(&temp);
+                        return Err(e);
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = mode;
+                return Ok((temp, file));
+            }
+        }
+    }
+}
+
 /// Writes JSON values, one per line (or pretty-printed).
 pub struct Output<W: Write> {
     out: W,
@@ -100,5 +293,114 @@ impl<W: Write> Output<W> {
     pub fn flush(&mut self) -> Result<()> {
         self.out.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    // The one writer behind key, feed and `following.json` writes (#248):
+    // it replaces the file whole and leaves no temporary file, and a rename
+    // that fails (the target is a directory) removes its temporary file.
+    #[test]
+    fn write_atomic_replaces_whole_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        write_atomic(&path, b"old", FileMode::Default).unwrap();
+        write_atomic(&path, b"new", FileMode::Default).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(names_in(dir.path()), ["index.json"]);
+
+        fs::create_dir_all(dir.path().join("atoms.ndjson").join("in-the-way")).unwrap();
+        assert!(write_atomic(&dir.path().join("atoms.ndjson"), b"x", FileMode::Default).is_err());
+        assert_eq!(names_in(dir.path()), ["atoms.ndjson", "index.json"]);
+    }
+
+    // After the rename the directory is synced on Unix (#247). The sync is
+    // not observable here; this checks a write into a bare file name (the
+    // current directory's `.`) still succeeds.
+    #[test]
+    fn sync_parent_accepts_a_bare_file_name() {
+        sync_parent(Path::new("Cargo.toml")).unwrap();
+        sync_parent(&std::env::temp_dir().join("x")).unwrap();
+    }
+
+    // A directory sync that the file system does not support is not an
+    // error: the file was already replaced (#287). Other errors are kept,
+    // and say that the file was replaced.
+    #[test]
+    fn a_directory_sync_is_best_effort_where_unsupported() {
+        let path = Path::new("keys/a.json");
+        assert!(synced(path, Ok(())).is_ok());
+        assert!(synced(path, Err(io::ErrorKind::Unsupported.into())).is_ok());
+        assert!(synced(path, Err(io::ErrorKind::InvalidInput.into())).is_ok());
+        #[cfg(unix)]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(22))).is_ok(), "EINVAL");
+        #[cfg(target_os = "linux")]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(95))).is_ok(), "ENOTSUP");
+        #[cfg(target_os = "macos")]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(45))).is_ok(), "ENOTSUP");
+        #[cfg(unix)]
+        for n in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP] {
+            assert!(synced(path, Err(io::Error::from_raw_os_error(n))).is_ok(), "errno {n}");
+        }
+        #[cfg(unix)]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(libc::EIO))).is_err(), "EIO");
+        let e = synced(path, Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().starts_with("the file was replaced, but its directory could not be synced"), "{e}");
+    }
+
+    // `Private` is exactly `0600`; `Default` is what a plain new file gets,
+    // as `fs::write` made it before (#248).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_sets_the_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let (private, default, plain) =
+            (dir.path().join("a.json"), dir.path().join("b.json"), dir.path().join("c.json"));
+        write_atomic(&private, b"{}", FileMode::Private).unwrap();
+        write_atomic(&default, b"{}", FileMode::Default).unwrap();
+        fs::write(&plain, b"{}").unwrap();
+        assert_eq!(mode(&private), 0o600);
+        assert_eq!(mode(&default), mode(&plain));
+    }
+
+    // #277: every control character is escaped, and nothing else changes.
+    #[test]
+    fn escape_controls_escapes_only_control_characters() {
+        assert!(matches!(escape_controls("plain ✓ text"), std::borrow::Cow::Borrowed("plain ✓ text")));
+        let escaped = escape_controls("a\u{1b}]0;owned\u{7}b\r\n\u{9b}c");
+        assert_eq!(escaped, r"a\u{1b}]0;owned\u{7}b\r\n\u{9b}c");
+        assert!(!escaped.chars().any(char::is_control), "{escaped:?}");
+    }
+
+    // `write_new` never replaces a file (#275): an existing one is kept and
+    // the error is `AlreadyExists`, with no temporary file left either way.
+    #[test]
+    fn write_new_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.json");
+        write_new(&path, b"first", FileMode::Private).unwrap();
+        let err = write_new(&path, b"second", FileMode::Private).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(names_in(dir.path()), ["key.json"]);
+        write_new_in_place(&dir.path().join("b.json"), b"x", FileMode::Default).unwrap();
+        assert_eq!(
+            write_new_in_place(&path, b"y", FileMode::Default).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"first");
     }
 }

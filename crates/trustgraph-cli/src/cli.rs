@@ -180,6 +180,12 @@ pub enum DidCommand {
         #[arg(default_value = "default", value_parser = parse_existing_key_name)]
         name: String,
     },
+    /// Drop a did:web or did:webvh from the DID cache, so the next lookup
+    /// fetches it again (e.g. after a forked did:webvh log was cached)
+    Forget {
+        /// The DID to drop
+        did: String,
+    },
     /// did:web: sign as your own domain (a did.json you host)
     #[command(subcommand)]
     Web(DidWebCommand),

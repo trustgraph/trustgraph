@@ -52,6 +52,8 @@ the feed's owner: a feed only carries its owner's own statements. To pass on
 what others say, sign rollups (`trust lens --rollup | trust sign`).
 
 Blank lines are ignored. Duplicate atoms are dropped when publishing.
+A line may be at most 64 KiB, and a feed at most 1,000,000 atoms; `trust`
+fetches at most 64 MiB of `atoms.ndjson` from a web feed.
 
 ## `index.json`
 
@@ -127,6 +129,9 @@ whole feed, and nothing from it is stored.
    proof verifies and whose issuer is the owner.
 5. The number of atoms equals `atomCount`.
 
+No line may be over 64 KiB (checked before any line is parsed), and
+`atomCount` may be at most 1,000,000.
+
 The digest check (3) catches any change to the atoms file after the index
 was signed. The per-atom check (4) means even a re-signed index can't vouch
 for a forged or foreign atom.
@@ -187,12 +192,13 @@ default one, so `https://example.com:/@alice` is the feed
 between the empty port and the last `@`: `https://first.last:/pw@host/`,
 `https://first.last:/pw/@host/` and `https://first.last:#pw/@host/` are
 refused as a user name and password. On Windows, `file://C:/x/@y` is the path
-`C:/x/@y` (a drive, when the last `@` comes right after a `/`); elsewhere
-there are no drives, so it and `file://u:/pw/@host/x` are refused the same
-way. A feed an older `trust` stored with a password (one caught as above)
-is never pulled, and shows the same way in `trust following`, `trust pull` and
-`trust unfollow`, `"feed"` fields on stdout included: everything up to its
-last `@` is hidden, so an `@` in its path hides its host too
+`C:/x/@y`, and `file://C:\x\@y` the path `C:\x\@y` (a drive, when the last
+`@` comes right after a `/` or `\`); elsewhere there are no drives, so they
+and `file://u:/pw/@host/x` are refused the same way. A feed an older `trust`
+stored with a password (one caught as above) is never pulled, and shows the
+same way in `trust following`, `trust pull` and `trust unfollow`, `"feed"`
+fields on stdout included: everything up to its last `@` is hidden, so an
+`@` in its path hides its host too
 (`https://***@alice/index.json`), since that much could be the password.
 `trust unfollow` finds it by its URL without the password, or, typed with
 `***`, as `trust following` shows it, unless two followed feeds differ only in
@@ -215,7 +221,11 @@ directory (`trust info` shows where):
   no `ETag`, an index with the same `atomsDigest` as last time is still
   recognised, and `atoms.ndjson` is not downloaded again. Digests are
   compared as IDs, so a `Qm…` digest remembered by an older `trust` matches
-  the same digest written `bafkrei…`.
+  the same digest written `bafkrei…`. Only a verified index updates what is
+  remembered: an index with last time's digest is not verified, so its
+  `ETag` is not kept, and the last verified one is sent again. An `ETag`
+  that is not an entity tag (`"…"` or `W/"…"`), such as `*`, is never
+  stored or sent.
 - **Owner pinning.** The owner's DID is recorded on the first pull. A later
   index signed by anyone else is rejected (unfollow and follow again to
   accept a new owner). A different owner is rejected before it is resolved.
@@ -230,6 +240,12 @@ directory (`trust info` shows where):
   work, with their owners resolved from the cache only.
 - **No rollbacks.** An index whose `validFrom` is older than the last one
   pulled is rejected, so an old copy of a feed can't be replayed.
+- **No future dates.** An index whose `validFrom` is more than 5 minutes
+  ahead of your clock is rejected by `trust follow` and `trust pull`, before
+  anything is stored. Otherwise one forward-dated index would become the
+  date every later index must beat, and lock out the owner's honest updates.
+  A future date already stored in `following.json` (by a `trust` from
+  before this check) is ignored on the next pull, with a note on stderr.
 
 State is only updated after a feed verifies completely. Atoms already pulled
 stay in the store after `trust unfollow` (the store is append-only).

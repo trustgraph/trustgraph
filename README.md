@@ -152,17 +152,20 @@ at a time, for scripts that want the pieces.
 | `trust did resolve DID` | Resolve a `did:key`, `did:web` or `did:webvh` to its DID document |
 | `trust did webvh create --domain D [--path P]` / `rotate` | Sign as a `did:webvh` on your domain, and rotate its key ([identity](docs/identity.md)) |
 | `trust did web create --domain D` / `trust did show` | Sign as a `did:web`; show which DID a key signs as |
+| `trust did forget DID` | Drop a DID from the DID cache, so it is fetched again ([identity](docs/identity.md)) |
 | `trust info` | Show where keys and data live |
 | `trust completions SHELL` | Shell completions |
 
 Input is read from `FILE` or stdin and may be a single JSON document, NDJSON,
 or concatenated JSON (or `vc+jwt` tokens, one per line); a leading UTF-8 byte
 order mark, as Windows editors and PowerShell write, is ignored. So is one at
-the start of a secret piped to `trust key import`, or of a feed's `index.json`
-(but not of its `atoms.ndjson`, whose digest covers its exact bytes). An object with
+the start of a secret piped to `trust key import`, of a feed's `index.json`
+or a fetched `did.json`, or of a key, identity or `contacts.json` file in the
+`trust` home (but not of a feed's `atoms.ndjson`, whose digest covers its exact
+bytes). An object with
 the same key twice, at any depth, is an error: in input, in a `vc+jwt` token's
-header and payload, and in the feeds, store and DID documents and logs that
-`trust` reads. An atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
+header and payload, in the feeds, store and DID documents and logs that
+`trust` reads, and in its key, identity and contacts files. An atom must be a JSON object. Add `--pretty` to any command for readable output. Keys,
 contacts and the store live in the platform data directory, or in
 `$TRUST_HOME`. `$TRUST_KEY` selects the key. Several `trust add` runs can
 write to the store at once: each holds `atoms.ndjson.lock` while it appends,

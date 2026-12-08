@@ -236,6 +236,57 @@ fn did_webvh_key_rotation_with_pre_rotation() {
     assert_eq!(latest["didDocumentMetadata"]["versionNumber"], 3);
 }
 
+/// A cached did:webvh log is only replaced by one that extends it: a host
+/// serving the pre-rotation prefix of the log can't bring a rotated-out key
+/// back, online or offline, nor can `did resolve --log` (#270).
+#[test]
+fn a_shorter_webvh_log_never_replaces_the_cached_one() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let create = ["did", "webvh", "create", "--domain", "example.com", "--prerotate"];
+    let did = env.json(&[&create[..], &["--version-time", "2026-01-01T00:00:00Z", "-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let prefix = env.read("did.jsonl");
+    std::fs::write(env.file("prefix.jsonl"), &prefix).unwrap();
+    // Signed by key 1, but dated after it is rotated out.
+    let forged = env.sign("https://a.example", "2026-02-15T00:00:00Z");
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+
+    env.server.publish("/.well-known/did.jsonl", env.read("did.jsonl"));
+    assert_eq!(env.verify(&[], &forged)[0]["valid"], false, "key 1 was rotated out");
+
+    // The host serves the old prefix: the failed check refetches it, and it is refused.
+    env.server.publish("/.well-known/did.jsonl", prefix);
+    let output = env.cmd().arg("verify").write_stdin(forged.as_str()).output().unwrap();
+    let result: Json = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["valid"], false, "{result}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("does not extend the cached one"), "{stderr}");
+    assert_eq!(env.verify(&["--offline"], &forged)[0]["valid"], false, "the cache still holds the rotated log");
+    assert_eq!(env.json(&["--offline", "did", "resolve", &did], "")[0]["didDocumentMetadata"]["versionNumber"], 2);
+
+    // Nor does a shorter log given with `did resolve --log` replace it.
+    let prefix_file = env.file("prefix.jsonl");
+    env.cmd()
+        .args(["--offline", "did", "resolve", &did, "--log", prefix_file.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"versionNumber\":2"))
+        .stderr(predicate::str::contains("does not extend the cached one"));
+    assert_eq!(env.verify(&["--offline"], &forged)[0]["valid"], false);
+
+    // A log that extends the cached one is taken as usual.
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log], "");
+    let latest = env.sign("https://c.example", "2026-03-15T00:00:00Z");
+    env.server.publish("/.well-known/did.jsonl", env.read("did.jsonl"));
+    assert_eq!(env.verify(&[], &latest)[0]["valid"], true);
+    assert_eq!(env.json(&["--offline", "did", "resolve", &did], "")[0]["didDocumentMetadata"]["versionNumber"], 3);
+}
+
 #[test]
 fn tampered_or_wrong_logs_are_rejected() {
     let env = Env::new();
@@ -362,4 +413,302 @@ fn did_json_with_a_duplicate_key_is_refused() {
     let result = &env.verify(&[], &atom)[0];
     assert_eq!(result["valid"], false, "{result}");
     assert!(result["error"].as_str().unwrap().contains("duplicate key `id`"), "{result}");
+}
+
+/// A server that sends `body` gzipped, with `Content-Encoding: gzip`, for
+/// every request. Returns its origin.
+fn serve_gzip(body: &[u8]) -> String {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(body).unwrap();
+    let body = encoder.finish().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+        }
+    });
+    origin
+}
+
+/// The `did.json` cap (8 MiB) bounds the decoded body, not the gzip bytes
+/// on the wire (#269).
+#[test]
+fn a_gzip_did_json_is_capped_after_decoding() {
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    let atom = env.run(&["atom", "--key", "org", "-t", "https://sushi.example", "-v", "1", "--sign"], "");
+
+    // Under the cap, a gzip did.json resolves.
+    let origin = serve_gzip(env.read("did.json").as_bytes());
+    let output = env.cmd().env("TRUST_DID_TEST_ORIGIN", &origin).arg("verify").write_stdin(atom.as_str()).output();
+    let result: Json = serde_json::from_slice(&output.unwrap().stdout).unwrap();
+    assert_eq!(result["valid"], true, "{result}");
+
+    // The same document with 9 MiB of JSON whitespace: a few KiB of gzip,
+    // but past the cap once decoded.
+    let mut padded = env.read("did.json").into_bytes();
+    padded.extend(std::iter::repeat_n(b' ', 9 * 1024 * 1024));
+    let origin = serve_gzip(&padded);
+    let other = Env::new();
+    let output = other.cmd().env("TRUST_DID_TEST_ORIGIN", &origin).arg("verify").write_stdin(atom.as_str()).output();
+    let result: Json = serde_json::from_slice(&output.unwrap().stdout).unwrap();
+    assert_eq!(result["valid"], false, "{result}");
+    assert!(result["error"].as_str().unwrap().contains("larger than"), "{result}");
+}
+
+/// See #246: a did.json that starts with a UTF-8 byte order mark resolves.
+#[test]
+fn did_json_with_a_bom_resolves() {
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    let atom = env.run(&["atom", "--key", "org", "-t", "https://sushi.example", "-v", "1", "--sign"], "");
+    env.server.publish("/.well-known/did.json", format!("\u{feff}{}", env.read("did.json")));
+    let result = &env.verify(&[], &atom)[0];
+    assert_eq!(result["valid"], true, "{result}");
+}
+
+/// See #246: a fetched did:webvh log (`did.jsonl`) that starts with a UTF-8
+/// byte order mark resolves, as a `--log FILE` does.
+#[test]
+fn did_webvh_log_with_a_bom_resolves() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
+    env.run(&[&args[..], &[log.to_str().unwrap()]].concat(), "");
+    let credential = env.sign("https://sushi.example", "2026-01-15T00:00:00Z");
+    env.server.publish("/.well-known/did.jsonl", format!("\u{feff}{}", env.read("did.jsonl")));
+    let result = &env.verify(&[], &credential)[0];
+    assert_eq!(result["valid"], true, "{result}");
+}
+
+/// See #276: when `trust did webvh rotate` cannot save the new active key,
+/// the committed next key stays on disk and the log is unchanged, and a
+/// retry still rotates to that key. The fresh next key it then commits to is
+/// kept too, so a later rotation works.
+#[cfg(unix)]
+#[test]
+fn did_webvh_rotate_keeps_the_committed_next_key_when_a_write_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    let committed = env.read("dids/default.next.key.json");
+    let identity = env.read("dids/default.json");
+    let rotate = |time: &str| env.cmd().args(["did", "webvh", "rotate", "--version-time", time, "-o", log]).assert();
+
+    // `keys/` is read-only: the active-key write fails.
+    let keys = env.file("keys");
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = rotate("2026-02-01T00:00:00Z").failure();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    failed.stderr(predicate::str::contains("keys"));
+    assert_eq!(env.read("dids/default.next.key.json"), committed, "the committed next key is kept");
+    assert_eq!(env.read("dids/default.json"), identity, "the log is unchanged");
+    assert!(env.file("dids/default.next.pending.key.json").exists(), "the fresh next key is saved first");
+
+    // A retry rotates to the committed key, and the next rotation works.
+    rotate("2026-02-01T00:00:00Z").success();
+    let committed_did = serde_json::from_str::<Json>(&committed).unwrap()["did"].clone();
+    let active: Json = serde_json::from_str(&env.read("keys/default.json")).unwrap();
+    assert_eq!(active["did"], committed_did);
+    assert!(!env.file("dids/default.next.pending.key.json").exists());
+    rotate("2026-03-01T00:00:00Z").success();
+    env.server.publish("/.well-known/did.jsonl", env.read("did.jsonl"));
+    let did = env.json(&["did", "show"], "")[0]["did"].as_str().unwrap().to_owned();
+    let latest = &env.json(&["did", "resolve", &did], "")[0];
+    assert_eq!(latest["didDocumentMetadata"]["versionNumber"], 3);
+}
+
+/// See #288: a fetched `did-witness.json` that starts with a UTF-8 byte
+/// order mark resolves, as a `--witness FILE` does.
+#[test]
+fn did_witness_with_a_bom_resolves() {
+    // A did:webvh log whose entries need witness proofs (the didwebvh vectors).
+    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../trustgraph-core/tests/vectors/didwebvh/witness-threshold");
+    let log = std::fs::read_to_string(vectors.join("did.jsonl")).unwrap();
+    let witness = std::fs::read_to_string(vectors.join("did-witness.json")).unwrap();
+    let did = "did:webvh:QmaaKkr6nu7uSTpjSfAr3r7xBezNZGpWu6Gwtgqr6A4ynC:example.com";
+
+    let env = Env::new();
+    env.server.publish("/.well-known/did.jsonl", log);
+    env.server.publish("/.well-known/did-witness.json", format!("\u{feff}{witness}"));
+    let resolved = &env.json(&["did", "resolve", did], "")[0];
+    assert_eq!(resolved["didDocument"]["id"], did);
+}
+
+/// See #276: a rotation that stopped after saving the committed next key as
+/// the active key, and before saving the log, is finished by a retry with
+/// the retired key, which is kept. Without that retired key, the retry
+/// fails and names the file.
+#[test]
+fn did_webvh_rotate_finishes_a_rotation_that_stopped_before_the_log() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    let did = env.json(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = env.sign("https://a.example", "2026-01-15T00:00:00Z");
+    let old = env.read("keys/default.json");
+    let committed = env.read("dids/default.next.key.json");
+    let rotate =
+        || env.cmd().args(["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log]).assert();
+
+    // The stopped rotation's state: the committed key is active, the log is not rotated.
+    std::fs::write(env.file("keys/default.json"), &committed).unwrap();
+    rotate().failure().stderr(predicate::str::contains("dids/default.retired-1.key.json"));
+    // A retired key that is not an update key of the log is not used.
+    std::fs::write(env.file("dids/default.retired-1.key.json"), &committed).unwrap();
+    rotate().failure().stderr(predicate::str::contains("dids/default.retired-1.key.json"));
+
+    std::fs::write(env.file("dids/default.retired-1.key.json"), &old).unwrap();
+    assert_eq!(
+        env.json(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "")[0]["version"],
+        2
+    );
+    assert_eq!(env.read("dids/default.retired-1.key.json"), old, "the retired key is kept");
+    let did_of = |text: &str| serde_json::from_str::<Json>(text).unwrap()["did"].clone();
+    assert_eq!(did_of(&env.read("keys/default.json")), did_of(&committed));
+
+    // The new key signs, and atoms from both keys verify.
+    let after = env.sign("https://b.example", "2026-02-15T00:00:00Z");
+    assert!(after.contains(&format!("{did}#key-2")), "{after}");
+    env.server.publish("/.well-known/did.jsonl", env.read("did.jsonl"));
+    let results = env.verify(&[], &format!("{before}{after}"));
+    assert!(results.iter().all(|r| r["valid"] == true), "{results:?}");
+}
+
+/// See #276: a rotation never replaces a retired key with a different one.
+#[test]
+fn did_webvh_rotate_keeps_a_different_retired_key() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    env.run(&["key", "new", "other"], "");
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
+    env.run(&[&args[..], &[log.to_str().unwrap()]].concat(), "");
+    let other = env.read("keys/other.json");
+    std::fs::write(env.file("dids/default.retired-1.key.json"), &other).unwrap();
+    env.cmd()
+        .args(["did", "webvh", "rotate", "-o", log.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("dids/default.retired-1.key.json holds a different key"));
+    assert_eq!(env.read("dids/default.retired-1.key.json"), other);
+}
+
+/// See #276: a rotation that stopped after saving the log, and before
+/// replacing the committed next key with the pending one, is finished by the
+/// next rotation, which then rotates to the pending key.
+#[test]
+fn did_webvh_rotate_finishes_a_rotation_that_stopped_after_the_log() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
+    env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
+    let rotate = |time: &str| env.json(&["did", "webvh", "rotate", "--version-time", time, "-o", log], "");
+    rotate("2026-02-01T00:00:00Z");
+
+    // The stopped rotation's state: the fresh next key is still pending, and
+    // the committed next key file still holds the now active key.
+    let fresh = env.read("dids/default.next.key.json");
+    // A pending key that the log did not commit to is never installed.
+    let active = env.read("keys/default.json");
+    std::fs::write(env.file("dids/default.next.key.json"), &active).unwrap();
+    std::fs::write(env.file("dids/default.next.pending.key.json"), env.read("dids/default.retired-1.key.json"))
+        .unwrap();
+    env.cmd().args(["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log]).assert().failure();
+    assert_eq!(env.read("dids/default.next.key.json"), active, "an uncommitted pending key is not installed");
+    std::fs::write(env.file("dids/default.next.pending.key.json"), &fresh).unwrap();
+    std::fs::write(env.file("dids/default.next.key.json"), env.read("keys/default.json")).unwrap();
+
+    assert_eq!(rotate("2026-03-01T00:00:00Z")[0]["version"], 3);
+    let did_of = |text: &str| serde_json::from_str::<Json>(text).unwrap()["did"].clone();
+    assert_eq!(did_of(&env.read("keys/default.json")), did_of(&fresh));
+    assert!(!env.file("dids/default.next.pending.key.json").exists());
+    assert_eq!(rotate("2026-04-01T00:00:00Z")[0]["version"], 4);
+}
+
+/// #292: when a log that the honest one does not extend was cached first,
+/// the refusal names `trust did forget`, which drops the cache entry so the
+/// honest log is taken.
+#[test]
+fn did_forget_drops_a_cached_log_the_honest_one_does_not_extend() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let create = ["did", "webvh", "create", "--domain", "example.com"];
+    let did = env.json(&[&create[..], &["--version-time", "2026-01-01T00:00:00Z", "-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let honest = env.file("honest.jsonl");
+    std::fs::write(&honest, env.read("did.jsonl")).unwrap();
+    // The cache holds a log the honest one does not extend.
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+    env.run(&["--offline", "did", "resolve", &did, "--log", log], "");
+    let honest = honest.to_str().unwrap();
+    env.cmd()
+        .args(["--offline", "did", "resolve", &did, "--log", honest])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"versionNumber\":2"))
+        .stderr(predicate::str::contains(format!("trust did forget {did}")));
+
+    assert_eq!(env.json(&["did", "forget", &did], ""), [serde_json::json!({ "did": did, "forgotten": true })]);
+    assert_eq!(env.json(&["did", "forget", &did], ""), [serde_json::json!({ "did": did, "forgotten": false })]);
+    env.cmd()
+        .args(["--offline", "did", "resolve", &did])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not in the cache"));
+    let resolved = env.json(&["--offline", "did", "resolve", &did, "--log", honest], "");
+    assert_eq!(resolved[0]["didDocumentMetadata"]["versionNumber"], 1);
+    env.cmd().args(["did", "forget", "not-a-did"]).assert().failure();
+}
+
+/// The published file is replaced whole, never rewritten in place (#289):
+/// another name for the old file (a hard link here; a web server's open
+/// copy in practice) keeps the old bytes, and no temporary file is left.
+#[cfg(unix)]
+#[test]
+fn did_publish_replaces_the_output_file_whole() {
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let doc = env.file("site").join("did.json");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(&doc, "old\n").unwrap();
+    let old = env.file("old.json");
+    std::fs::hard_link(&doc, &old).unwrap();
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    assert!(env.read("site/did.json").contains("did:web:example.com"));
+    assert_eq!(env.read("old.json"), "old\n", "the old file was replaced, not truncated and rewritten");
+    let names: Vec<_> = std::fs::read_dir(doc.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["did.json"]);
 }

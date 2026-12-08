@@ -28,9 +28,9 @@ A flag always wins over its environment variable: `--home` over
 | `TRUST_KEY` | The default for `--key`, on every command that takes it (see below). Unset, the key is `default` |
 | `TRUST_OFFLINE` | `true` is the same as `--offline`; `false` is the default. Any other value (`1`, `yes`) is an error |
 | `TRUST_HTTP_TIMEOUT` | How long a fetch may stall, in whole seconds, at least 1 (default 30). Applies to feed and DID fetches ([feeds](feeds.md)) |
-| `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
+| `TRUST_LOCK_TIMEOUT` | How long a run waits for another run's store or `following.json` lock, in whole seconds, at least 1 (default 10). See [the store lock](#the-store-lock) |
 | `HTTPS_PROXY`, `NO_PROXY` | The usual proxy settings, for feed and DID fetches |
-| `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback `http://` origin instead of the DID's domain |
+| `TRUST_DID_TEST_ORIGIN` | For tests only: fetch `did:web` and `did:webvh` documents from this loopback origin instead of the DID's domain: `http://` and a host of `127.0.0.1`, `localhost` or `[::1]`, with an optional port and no user name or path (anything else is an error) |
 
 ## Command flags
 
@@ -44,7 +44,7 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 
 | command | flags |
 | :--- | :--- |
-| `key new [NAME]` | `--force`: replace an existing key with the same name |
+| `key new [NAME]` | `--force`: replace an existing key with the same name. Without it, of two runs creating the same name at once, one fails and the other's key is kept |
 | `key import [NAME]` | `--force`: replace an existing key with the same name |
 | `contact add NAME DID` | `--force`: replace an existing contact with the same name |
 | `contact list` | `--format json\|table` (default `json`) |
@@ -110,11 +110,37 @@ held by process <pid>`. Set `TRUST_LOCK_TIMEOUT` to a whole number of seconds,
 at least 1, to wait longer or shorter; any other value fails every command
 that opens the store.
 
+`trust follow`, `trust unfollow` and `trust pull` hold `following.json.lock`
+the same way (the same wait, `TRUST_LOCK_TIMEOUT` and `the store is locked: …`
+error, naming `following.json.lock`) while each updates `following.json`, only
+for the moment of the update, not while a feed downloads. A pull writes back
+only the feeds it pulled, and only those still listed as it found them, so a
+feed unfollowed or followed while a slow pull runs stays that way.
+
 `trust` never deletes a lock it did not make: it cannot tell for sure on
 every platform whether that process is still running, and a reused process
 id would make a live lock look stale. If process `<pid>` is not running
 (`ps -p <pid>` on Linux and macOS, `tasklist /FI "PID eq <pid>"` on Windows),
 a crashed run left the file behind: delete it.
+
+### Signed and unsigned copies
+
+A signed credential and an unsigned copy of its atom have the same atom ID.
+The store keeps one record per ID, and a signed one wins: when only an
+unsigned copy is stored, `trust add`, `pull` and `follow` append the signed
+credential and report it as added, and `trust query --signed-only` and the
+lens use it from then on. An unsigned copy added after a signed one is not
+added and changes nothing. The store is never rewritten: both lines stay in
+`atoms.ndjson`.
+
+When one atom was signed twice (two different credentials, one atom ID),
+the second is stored too and reported as added, but the atom keeps one
+record, the first. A signed `replaces` withdraws only the credential it
+names ([protocol](protocol.md) §6), so the lens keeps the atom until every
+one of its credentials is replaced. With `--signed-only`, a credential
+other than the record's counts only when it verifies; one that does not is
+ignored with a warning. `trust publish` ships one credential per atom, one
+that is not replaced when there is one, so a follower's lens matches yours.
 
 ### Reading the store
 
@@ -157,6 +183,12 @@ a crashed run left the file behind: delete it.
 | `--version-id <VERSION_ID>` | `did:webvh`: resolve the version with this `versionId` |
 | `--version-number <VERSION_NUMBER>` | `did:webvh`: resolve this version number |
 | `--version-time <VERSION_TIME>` | `did:webvh`: resolve the version in force at this time (RFC 3339) |
+
+**`trust did forget DID`** takes no flags: it drops the DID's entry from the
+DID cache (`cache/did/` in the trust home) and prints
+`{"did": …, "forgotten": true|false}`. Use it when a forked `did:webvh` log
+was cached first and the honest one is refused as not extending it
+([identity](identity.md)).
 
 **`trust did web create`** and **`trust did webvh create`**
 

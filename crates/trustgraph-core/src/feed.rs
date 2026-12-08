@@ -70,6 +70,14 @@ pub const WELL_KNOWN_DIR: &str = ".well-known/trust";
 /// The credential `type` of a feed index.
 pub const TRUST_FEED_CREDENTIAL: &str = "TrustFeedCredential";
 
+/// The longest `atoms.ndjson` line accepted, in bytes (64 KiB): a signed
+/// Trust Atom is well under 2 KiB. A longer line is refused before it is
+/// parsed, so one line cannot be blown up into a huge JSON tree (#277).
+pub const MAX_ATOM_LINE: usize = 64 * 1024;
+
+/// The most atoms a feed may hold (`atomCount`).
+pub const MAX_ATOM_COUNT: usize = 1_000_000;
+
 /// The `type` pre-v1 feed indexes used. Recognised only to explain why such
 /// an index is rejected.
 const LEGACY_INDEX_TYPE: &str = "TrustFeedIndex";
@@ -164,6 +172,9 @@ impl FeedIndex {
             .and_then(Json::as_u64)
             .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| bad("`atomCount` must be a non-negative integer"))?;
+        if atom_count > MAX_ATOM_COUNT {
+            return Err(bad(&format!("`atomCount` is {atom_count}; a feed holds at most {MAX_ATOM_COUNT} atoms")));
+        }
         let atoms_digest = subject
             .get("atomsDigest")
             .and_then(Json::as_str)
@@ -231,9 +242,16 @@ pub fn build_as(credentials: &[Json], keypair: &Keypair, owner: &Resolved, updat
         let item = |e: Error| Error::InvalidFeed(format!("atom {}: {e}", n + 1));
         let atom = verify_atom(json, owner).map_err(item)?;
         if seen.insert(atom.id()?) {
-            atoms.push_str(&serde_json::to_string(json)?);
+            let line = serde_json::to_string(json)?;
+            if line.len() > MAX_ATOM_LINE {
+                return Err(bad(&format!("atom {}: it is longer than {MAX_ATOM_LINE} bytes", n + 1)));
+            }
+            atoms.push_str(&line);
             atoms.push('\n');
         }
+    }
+    if seen.len() > MAX_ATOM_COUNT {
+        return Err(bad(&format!("{} atoms; a feed holds at most {MAX_ATOM_COUNT}", seen.len())));
     }
     let updated = updated
         .round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
@@ -326,8 +344,18 @@ pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<Verifi
         return Err(Error::Verification(format!("{ATOMS_FILE} does not match the digest in {INDEX_FILE}")));
     }
 
+    // Measure every line before any is parsed (#277).
+    let lines = || atoms.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+    if let Some((n, line)) = lines().find(|(_, l)| l.len() > MAX_ATOM_LINE) {
+        return Err(bad(&format!(
+            "{ATOMS_FILE} line {} is {} bytes, over the limit of {MAX_ATOM_LINE}",
+            n + 1,
+            line.len()
+        )));
+    }
+
     let mut records = Vec::new();
-    for (n, line) in atoms.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+    for (n, line) in lines() {
         let at = |e: Error| match e {
             Error::Verification(msg) => Error::Verification(format!("{ATOMS_FILE} line {}: {msg}", n + 1)),
             other => bad(&format!("{ATOMS_FILE} line {}: {other}", n + 1)),
@@ -592,6 +620,47 @@ mod tests {
         }
         let bob = format!("{}\n", signed(&Keypair::from_seed(&[2; 32]), "urn:x"));
         assert!(verify(&index_for(&bob, 1), &bob).unwrap_err().to_string().contains("not the feed owner"));
+    }
+
+    /// An `atoms.ndjson` line over [`MAX_ATOM_LINE`], or an `atomCount`
+    /// over [`MAX_ATOM_COUNT`], is refused before any line is parsed, even
+    /// when the owner signed it (#277).
+    #[test]
+    fn rejects_a_huge_line_and_count_before_parsing() {
+        let owner = alice();
+        let index_for = |atoms: &str, count: usize| {
+            let index = FeedIndex {
+                owner: owner.did().to_string(),
+                updated: at(),
+                atom_count: count,
+                atoms_digest: digest(atoms),
+            };
+            sign_index(&index, &owner).unwrap()
+        };
+        let huge = format!("[{}0]\n", "0,".repeat(MAX_ATOM_LINE / 2));
+        let err = verify(&index_for(&huge, 1), &huge).unwrap_err().to_string();
+        assert!(err.contains(&format!("line 1 is {} bytes", huge.len() - 1)), "{err}");
+
+        let many = index_for("", MAX_ATOM_COUNT + 1);
+        let err = verify(&many, "").unwrap_err().to_string();
+        assert!(err.contains("at most 1000000 atoms"), "{err}");
+        // Every line is measured before any is parsed; the limits are inclusive.
+        let both = format!("{{oops\n{huge}");
+        assert!(verify(&index_for(&both, 2), &both).unwrap_err().to_string().contains("line 2 is"));
+        let edge = format!("{}\n", "x".repeat(MAX_ATOM_LINE));
+        assert!(!verify(&index_for(&edge, 1), &edge).unwrap_err().to_string().contains("over the limit"));
+        assert!(!verify(&index_for("", MAX_ATOM_COUNT), "").unwrap_err().to_string().contains("at most"));
+    }
+
+    /// Publishing refuses a credential whose line would be over
+    /// [`MAX_ATOM_LINE`], naming it, so no feed is built that no reader
+    /// would accept (#277).
+    #[test]
+    fn build_refuses_an_atom_line_over_the_limit() {
+        let long = signed(&alice(), &format!("https://a.example/{}", "x".repeat(MAX_ATOM_LINE)));
+        let short = signed(&alice(), "https://a.example");
+        let err = build(&[short, long], &alice(), at()).unwrap_err().to_string();
+        assert!(err.contains(&format!("atom 2: it is longer than {MAX_ATOM_LINE} bytes")), "{err}");
     }
 
     #[test]

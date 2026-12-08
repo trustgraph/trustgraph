@@ -34,12 +34,18 @@ pub struct Contacts {
 
 impl Contacts {
     /// Loads contacts from `path`. A missing file means no contacts.
+    /// A name that breaks the name rule (one copied in by hand, such as a
+    /// DID) gets a warning: only `@NAME` names it (#277).
     pub fn load(path: PathBuf) -> Result<Self> {
-        let names = match fs::read_to_string(&path) {
-            Ok(json) => serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
+        let names: BTreeMap<String, String> = crate::io::read_json_file(&path)?.unwrap_or_default();
+        for name in names.keys().filter(|name| !is_name_shaped(name)) {
+            let name = crate::io::escape_controls(name);
+            eprintln!(
+                "warning: {}: `{name}` is not a valid contact name (letters, digits, `-` and `_`); only `@{name}` \
+                 names it",
+                path.display()
+            );
+        }
         Ok(Self { path, names })
     }
 
@@ -49,7 +55,8 @@ impl Contacts {
         }
         let mut json = serde_json::to_string_pretty(&self.names)?;
         json.push('\n');
-        fs::write(&self.path, json).with_context(|| format!("writing {}", self.path.display()))
+        crate::io::write_atomic(&self.path, json.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", self.path.display()))
     }
 
     /// Adds (or with `force`, replaces) a contact and saves the book.
@@ -88,16 +95,18 @@ impl Contacts {
                 None => bail!("no contact named `{name}`; add one with `trust contact add {name} <DID>`"),
             };
         }
+        // Only input shaped like a name is looked up: a contact named like a
+        // DID never replaces that DID (#277).
+        if !is_name_shaped(input) {
+            return Ok(input.to_owned());
+        }
         if let Some(id) = self.names.get(input) {
             return Ok(id.clone());
         }
-        if !input.is_empty() && input.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
-            bail!(
-                "`{input}` is not a contact or an absolute URI; give a full URI (such as did:key:z6Mk… or \
-                 https://example.com), or add a contact with `trust contact add {input} <DID>`"
-            );
-        }
-        Ok(input.to_owned())
+        bail!(
+            "`{input}` is not a contact or an absolute URI; give a full URI (such as did:key:z6Mk… or \
+             https://example.com), or add a contact with `trust contact add {input} <DID>`"
+        )
     }
 
     /// Display names for identifiers (`did → @name`). If several contacts
@@ -111,9 +120,47 @@ impl Contacts {
     }
 }
 
+/// True if `input` could be a contact name: letters, digits, `-` and `_`
+/// (the characters of the name rule; a legacy name may start with `-`).
+fn is_name_shaped(input: &str) -> bool {
+    !input.is_empty() && input.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // See #231: a contact book is read like any local JSON file: a BOM is
+    // dropped, and the same name twice is refused, not read as its last value.
+    #[test]
+    fn load_strips_a_bom_and_refuses_duplicate_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        fs::write(&path, "\u{feff}{\"bob\": \"did:key:z6MkBob\"}").unwrap();
+        assert_eq!(Contacts::load(path.clone()).unwrap().resolve("bob").unwrap(), "did:key:z6MkBob");
+        fs::write(&path, r#"{"bob": "did:key:z6MkBob", "bob": "did:key:z6MkEve"}"#).unwrap();
+        let err = format!("{:#}", Contacts::load(path).unwrap_err());
+        assert!(err.contains("duplicate key `bob`"), "{err}");
+    }
+
+    // A save replaces `contacts.json` whole (see #248): a reader that has
+    // the old file open keeps the old book, and no temporary file is left.
+    #[test]
+    fn save_replaces_the_file_whole() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        let mut contacts = Contacts::load(path.clone()).unwrap();
+        contacts.add("bob", "did:key:z6MkBob", false).unwrap();
+        let mut held = fs::File::open(&path).unwrap();
+        contacts.add("carol", "did:key:z6MkCarol", false).unwrap();
+        let mut text = String::new();
+        held.read_to_string(&mut text).unwrap();
+        assert!(!text.contains("carol"), "{text}");
+        assert_eq!(Contacts::load(path).unwrap().iter().count(), 2);
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["contacts.json"]);
+    }
 
     #[test]
     fn add_resolve_and_remove() {
@@ -151,5 +198,18 @@ mod tests {
         let path = dir.path().join("contacts.json");
         fs::write(&path, "[1, 2]").unwrap();
         assert!(format!("{:#}", Contacts::load(path).unwrap_err()).contains("contacts.json"));
+    }
+
+    // A contact named like a DID never replaces that DID (#277): only
+    // input shaped like a name is looked up bare; `@NAME` still names it.
+    #[test]
+    fn a_contact_named_like_a_did_does_not_replace_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        fs::write(&path, r#"{"did:web:alice.example": "did:key:z6MkMallory", "bob": "did:key:z6MkBob"}"#).unwrap();
+        let contacts = Contacts::load(path).unwrap();
+        assert_eq!(contacts.resolve("did:web:alice.example").unwrap(), "did:web:alice.example");
+        assert_eq!(contacts.resolve("@did:web:alice.example").unwrap(), "did:key:z6MkMallory");
+        assert_eq!(contacts.resolve("bob").unwrap(), "did:key:z6MkBob");
     }
 }

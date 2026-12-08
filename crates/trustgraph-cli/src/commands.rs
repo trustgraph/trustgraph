@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::CommandFactory;
 use jiff::{Timestamp, Unit};
 use serde_json::{Value as Json, json};
@@ -373,8 +373,13 @@ fn checked<'a>(
     if !q.signed_only {
         return Ok(records.collect());
     }
-    let check = StoredCheck::new(home, offline)?;
-    Ok(records
+    Ok(verified(&StoredCheck::new(home, offline)?, records))
+}
+
+/// The signed `records` that pass `check` ([`StoredCheck::problem`]); each
+/// record that fails is skipped with a warning on stderr.
+fn verified<'a>(check: &StoredCheck, records: impl Iterator<Item = &'a Record>) -> Vec<&'a Record> {
+    records
         .filter(|stored| {
             if !stored.is_signed() {
                 return false;
@@ -382,12 +387,12 @@ fn checked<'a>(
             match check.problem(stored) {
                 None => true,
                 Some(problem) => {
-                    eprintln!("warning: skipped stored atom {}: {problem}", stored.id);
+                    eprintln!("warning: skipped stored atom {}: {}", stored.id, crate::io::escape_controls(&problem));
                     false
                 }
             }
         })
-        .collect())
+        .collect()
 }
 
 /// [`Supersession::current`] for stored records that were not checked
@@ -395,16 +400,64 @@ fn checked<'a>(
 /// credential verifies and holds the stored atom (see [`StoredCheck`]);
 /// otherwise it is ignored with a warning on stderr. Never fetches: a
 /// `did:web` or `did:webvh` issuer verifies only from the DID cache.
-fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
+fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
     let check = StoredCheck::new(home, true)?;
     let mut replacing = Vec::new();
     for record in records.iter().filter(|r| r.is_signed() && r.atom.replaces.is_some()) {
         match check.problem(record) {
             None => replacing.push(&record.atom),
-            Some(problem) => eprintln!("warning: ignored the replaces of stored atom {}: {problem}", record.id),
+            Some(problem) => eprintln!(
+                "warning: ignored the replaces of stored atom {}: {}",
+                record.id,
+                crate::io::escape_controls(&problem)
+            ),
         }
     }
-    Ok(Supersession::new(replacing).filter(records)?)
+    not_replaced(store, &Supersession::new(replacing), records, None)
+}
+
+/// The records `supersession` has not replaced, as the core lens
+/// (`api::graph`) reads them: a `replaces` withdraws only the credential it
+/// names (protocol §6), so an atom stays while any of its credentials is
+/// live: its record's own, or another the store holds for it
+/// ([`Store::other_credentials`], #296). With `check` (`--signed-only`),
+/// another credential counts only when it verifies and holds the stored
+/// atom ([`StoredCheck`]); one that fails is ignored with a warning on
+/// stderr.
+fn not_replaced<'a>(
+    store: &Store,
+    supersession: &Supersession,
+    records: &[&'a Record],
+    check: Option<&StoredCheck>,
+) -> Result<Vec<&'a Record>> {
+    let mut current = Vec::with_capacity(records.len());
+    for &record in records {
+        let mut live = match record.credential_id()? {
+            Some(id) => !supersession.is_replaced(&record.atom, id),
+            None => true,
+        };
+        for other in store.other_credentials(&record.id) {
+            if live {
+                break;
+            }
+            if supersession.is_replaced(&record.atom, credential::credential_id(other)?) {
+                continue;
+            }
+            let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(other.clone()) };
+            match check.and_then(|check| check.problem(&stored)) {
+                None => live = true,
+                Some(problem) => eprintln!(
+                    "warning: ignored another credential of stored atom {}: {}",
+                    record.id,
+                    crate::io::escape_controls(&problem)
+                ),
+            }
+        }
+        if live {
+            current.push(record);
+        }
+    }
+    Ok(current)
 }
 
 fn query<W: Write>(home: &Home, offline: bool, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {
@@ -490,9 +543,20 @@ fn lens<W: Write>(home: &Home, offline: bool, args: LensArgs, out: &mut Output<W
 
     let store = home.open_store()?;
     let q = Query { signed_only: args.signed_only, ..Query::default() };
-    let records = checked(home, offline, store.query(&q), &q)?;
-    // Under --signed-only every record was just checked.
-    let current = if args.signed_only { Supersession::current(&records)? } else { current_unchecked(home, &records)? };
+    // Under --signed-only every record is checked, and so is any other
+    // credential that keeps a record current.
+    let check = if args.signed_only { Some(StoredCheck::new(home, offline)?) } else { None };
+    let records: Vec<&Record> = match &check {
+        Some(check) => verified(check, store.query(&q)),
+        None => store.query(&q).collect(),
+    };
+    let current = match &check {
+        Some(check) => {
+            let signed = records.iter().filter(|r| r.is_signed()).map(|r| &r.atom);
+            not_replaced(&store, &Supersession::new(signed), &records, Some(check))?
+        }
+        None => current_unchecked(home, &store, &records)?,
+    };
     let graph: TrustGraph = current.into_iter().map(|r| &r.atom).collect();
     let mut entries = graph.lens(&agent, &options);
     if let Some(limit) = args.limit {
@@ -657,24 +721,37 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let store = home.open_store()?;
     let mine = Query { source: Some(did.clone()), ..Query::default() };
     let owner = signer.owner();
+    let records: Vec<&Record> = store.query(&mine).collect();
+    // Followers see one credential per atom. The lens keeps an atom while any
+    // of its credentials is live (protocol §6, #296), so ship a live one: the
+    // record's own, else the first other one not replaced. A follower's lens
+    // then matches the owner's.
+    let supersession = Supersession::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom));
     let (mut credentials, mut unsigned) = (Vec::new(), 0);
-    for record in store.query(&mine) {
-        match &record.credential {
-            Some(credential) => {
-                // The store is a plain file: check each credential against
-                // this key's own DID document (no network) before shipping it.
-                let verified = owner
-                    .document_for(credential)
-                    .and_then(|document| did::verify_atom_with(credential, &document))
-                    .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
-                    .map_err(anyhow::Error::from);
-                if let Some(problem) = mismatch(record, verified) {
-                    bail!("stored atom {}: {problem}; no feed written", record.id);
-                }
-                credentials.push(credential.clone());
+    for &record in &records {
+        let Some(own) = &record.credential else {
+            unsigned += 1;
+            continue;
+        };
+        let mut credential = own;
+        for candidate in std::iter::once(own).chain(store.other_credentials(&record.id)) {
+            if !supersession.is_replaced(&record.atom, credential::credential_id(candidate)?) {
+                credential = candidate;
+                break;
             }
-            None => unsigned += 1,
         }
+        // The store is a plain file: check the credential against this key's
+        // own DID document (no network) before shipping it.
+        let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
+        let verified = owner
+            .document_for(credential)
+            .and_then(|document| did::verify_atom_with(credential, &document))
+            .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
+            .map_err(anyhow::Error::from);
+        if let Some(problem) = mismatch(&stored, verified) {
+            bail!("stored atom {}: {problem}; no feed written", record.id);
+        }
+        credentials.push(credential.clone());
     }
     if unsigned > 0 {
         eprintln!("note: skipped {unsigned} unsigned atom(s); `trust sign` them and `trust add` them to publish");
@@ -707,37 +784,44 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     Ok(Outcome::Success)
 }
 
-/// Writes a file via a temporary file and a rename, so readers never see
-/// half of it.
+/// Writes a published feed file whole (see [`crate::io::write_atomic`]), so
+/// readers never see half of it.
 fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+    crate::io::write_atomic(path, bytes, crate::io::FileMode::Default)
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {
     let location = Location::parse(&args.feed)?;
     let path = home.following_path();
-    let mut following = Following::load(&path)?;
     let mut entry = Followed { feed: location.name(), ..Followed::default() };
-    if following.get(&entry.feed).is_some() {
-        bail!("already following {}; use `trust pull` to update it", feeds::redact_userinfo_in_message(&entry.feed));
+    let already = |feed: &str| {
+        anyhow!("already following {}; use `trust pull` to update it", feeds::redact_userinfo_in_message(feed))
+    };
+    if Following::load(&path)?.get(&entry.feed).is_some() {
+        return Err(already(&entry.feed));
     }
-    if args.no_pull {
-        out.json(&json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "following": true }))?;
+    let report = if args.no_pull {
+        json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "following": true })
     } else {
         // Only follow feeds that verify.
-        let report = pull_one(resolver, &location, &mut entry, &mut home.open_store()?)?;
-        out.json(&report)?;
-    }
-    following.feeds.push(entry);
-    following.save(&path)?;
+        pull_one(resolver, &location, &mut entry, &mut home.open_store()?)?
+    };
+    // The pull can take minutes: add the feed to the list as it is now,
+    // under its lock, so changes made meanwhile are kept (#275).
+    Following::update(&path, |following| {
+        if following.get(&entry.feed).is_some() {
+            return Err(already(&entry.feed));
+        }
+        following.feeds.push(entry.clone());
+        Ok(())
+    })?;
+    out.json(&report)?;
     Ok(Outcome::Success)
 }
 
 fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Outcome> {
     let path = home.following_path();
-    let mut following = Following::load(&path)?;
     // Match what was typed, or what it resolves to without any user name
     // and password. Failing that, match a feed an older `trust` stored with
     // one by the same URL without it, so long as only one feed matches.
@@ -760,22 +844,26 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
         is(&without_userinfo(stored))
             || typed_userinfo && is(&without_userinfo(&feeds::redact_userinfo_in_message(stored)))
     };
-    let exact = following.feeds.iter().any(|f| is(&f.feed));
-    let gone = |f: &Followed| if exact { is(&f.feed) } else { is_old(&f.feed) };
-    let matching = following.feeds.iter().filter(|f| gone(f)).count();
-    if matching > 1 && !exact {
-        bail!(
-            "{} matches {matching} followed feeds that differ only in a user name or password; give the one to stop \
-             following in full, or edit {}",
-            feeds::redact_userinfo_in_message(feed),
-            path.display()
-        );
-    }
-    let Some(removed) = following.feeds.iter().find(|f| gone(f)).map(|f| f.feed.clone()) else {
-        bail!("not following {}; see `trust following`", feeds::redact_userinfo_in_message(feed));
-    };
-    following.feeds.retain(|f| !gone(f));
-    following.save(&path)?;
+    // Under the list's lock, so a `pull` or `follow` running meanwhile
+    // cannot put the feed back (#275).
+    let removed = Following::update(&path, |following| {
+        let exact = following.feeds.iter().any(|f| is(&f.feed));
+        let gone = |f: &Followed| if exact { is(&f.feed) } else { is_old(&f.feed) };
+        let matching = following.feeds.iter().filter(|f| gone(f)).count();
+        if matching > 1 && !exact {
+            bail!(
+                "{} matches {matching} followed feeds that differ only in a user name or password; give the one to \
+                 stop following in full, or edit {}",
+                feeds::redact_userinfo_in_message(feed),
+                path.display()
+            );
+        }
+        let Some(removed) = following.feeds.iter().find(|f| gone(f)).map(|f| f.feed.clone()) else {
+            bail!("not following {}; see `trust following`", feeds::redact_userinfo_in_message(feed));
+        };
+        following.feeds.retain(|f| !gone(f));
+        Ok(removed)
+    })?;
     // Typed with a user name and password (`***` too), it may resolve to a
     // wrong split of them (`user:p@ss/word@host` to host `ss`): show what
     // was stored.
@@ -816,13 +904,16 @@ fn following<W: Write>(home: &Home, format: ListFormat, out: &mut Output<W>) -> 
 
 fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mut Output<W>) -> Result<Outcome> {
     let path = home.following_path();
-    let mut following = Following::load(&path)?;
+    // Read without the lock: a pull can take minutes. What it changes is
+    // written back by `save_pulled`, under the lock.
+    let following = Following::load(&path)?;
     let mut store = home.open_store()?;
     if let Some(feed) = feed {
         let location = Location::parse(feed)?;
-        let report = if let Some(entry) = following.get_mut(&location.name()) {
-            let report = pull_one(resolver, &location, entry, &mut store);
-            following.save(&path)?;
+        let report = if let Some(found) = following.get(&location.name()) {
+            let mut entry = found.clone();
+            let report = pull_one(resolver, &location, &mut entry, &mut store);
+            save_pulled(&path, vec![(found.clone(), entry)])?;
             report?
         } else {
             // A one-off pull of a feed you don't follow: nothing is remembered.
@@ -833,20 +924,47 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
     }
 
     let mut outcome = Outcome::Success;
-    for entry in &mut following.feeds {
-        match Location::parse(&entry.feed).and_then(|location| pull_one(resolver, &location, entry, &mut store)) {
+    let mut pulled = Vec::new();
+    for found in following.feeds {
+        let mut entry = found.clone();
+        let result =
+            Location::parse(&entry.feed).and_then(|location| pull_one(resolver, &location, &mut entry, &mut store));
+        match result {
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
-                eprintln!("error: {}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
+                let message = format!("{}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
+                eprintln!("error: {}", crate::io::escape_controls(&message));
                 out.json(
                     &json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "error": format!("{err:#}") }),
                 )?;
             }
         }
+        pulled.push((found, entry));
     }
-    following.save(&path)?;
+    save_pulled(&path, pulled)?;
     Ok(outcome)
+}
+
+/// Writes back what a pull changed, as `(found, pulled)` pairs: the entry
+/// as the pull read it, and as it left it. Under the list's lock, each
+/// changed entry replaces the one still exactly as the pull found it; an
+/// entry unfollowed, followed again or pulled by another run meanwhile is
+/// left as that run made it, so a slow pull never undoes an `unfollow` or
+/// moves a newer pull's marks back (#275).
+fn save_pulled(path: &Path, pulled: Vec<(Followed, Followed)>) -> Result<()> {
+    let changed: Vec<_> = pulled.into_iter().filter(|(found, entry)| found != entry).collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Following::update(path, |following| {
+        for (found, entry) in changed {
+            if let Some(stored) = following.feeds.iter_mut().find(|stored| **stored == found) {
+                *stored = entry;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Fetches one feed, verifies all of it, and adds its atoms to the store.
@@ -862,8 +980,9 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
         Fetch::Fetched(fetched) => fetched,
     };
     let Some(atoms) = fetched.atoms else {
-        // Same digest as last time: nothing new to verify or store.
-        entry.etag = fetched.etag;
+        // Same digest as last time: nothing new to verify or store. The
+        // index was not verified, so nothing from it is kept either, not
+        // even its ETag: a forged stub could pin a stale copy (#272).
         return Ok(unchanged(entry));
     };
     // Check the pinned owner first, so a changed owner is never resolved.
@@ -873,7 +992,28 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     }
     let verified =
         resolver.with_resolved(&owner, |resolved| Ok(feed::verify_with(&fetched.index, &atoms, resolved)?))?;
-    if let Some(last) = entry.updated.filter(|last| verified.index.updated < *last) {
+    // A forward-dated index would become the rollback floor below and lock
+    // out every honest index until that date, so refuse it before any state
+    // is stored. The same skew as a did:webvh `versionTime`.
+    let clock = now();
+    let horizon = clock.saturating_add(did::webvh::CLOCK_SKEW).unwrap_or(clock);
+    if verified.index.updated > horizon {
+        bail!(
+            "feed is dated {}, in the future (it is now {clock}); refusing it so it can't block later updates",
+            verified.index.updated
+        );
+    }
+    // A future date stored before that check existed (#291) would still lock
+    // out every honest index until then: treat it as unset.
+    let stored = entry.updated.filter(|last| {
+        let future = *last > horizon;
+        if future {
+            let feed = feeds::redact_userinfo_in_message(&entry.feed);
+            eprintln!("note: {feed}: ignoring the stored date of the last pull ({last}): it is in the future");
+        }
+        !future
+    });
+    if let Some(last) = stored.filter(|last| verified.index.updated < *last) {
         bail!("feed was updated {}, before the copy already pulled ({last})", verified.index.updated);
     }
     let count = verified.records.len();

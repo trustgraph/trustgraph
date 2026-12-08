@@ -17,8 +17,9 @@ use trustgraph_core::feed::{ATOMS_FILE, INDEX_FILE, WELL_KNOWN_DIR};
 
 /// The largest `index.json` we will read.
 const INDEX_LIMIT: u64 = 1024 * 1024;
-/// The largest `atoms.ndjson` we will read.
-const ATOMS_LIMIT: u64 = 256 * 1024 * 1024;
+/// The largest `atoms.ndjson` we will read: tens of thousands of atoms,
+/// each verified and kept in memory (#277).
+const ATOMS_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// Where a feed's `index.json` lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,10 +132,17 @@ fn authority(input: &str) -> (usize, &str) {
 /// when exactly `/` comes between it and that last `@`:
 /// `https://first.last:/pw@host/`, `https://first.last:/pw/@host/` and
 /// `https://first.last:#pw/@host/` are a user name and password. On Windows,
-/// a `file://` URL's drive (`file://C:/x/@y`) is no user name either, when
-/// that last `@` comes right after a `/`.
+/// a `file://` URL's drive (`file://C:/x/@y`, or `file://C:\x\@y`, where
+/// the drive ends at its `\`) is no user name either, when that last `@`
+/// comes right after a `/` or `\`.
 fn userinfo(input: &str) -> Option<(usize, usize)> {
-    let (start, authority) = authority(input);
+    let (start, mut authority) = authority(input);
+    let scheme = &input[..start];
+    if let Some((drive, _)) =
+        authority.split_at_checked(2).filter(|(drive, rest)| is_drive(scheme, drive) && rest.starts_with('\\'))
+    {
+        authority = drive;
+    }
     if let Some(at) = authority.rfind('@') {
         return Some((start, start + at));
     }
@@ -143,8 +151,8 @@ fn userinfo(input: &str) -> Option<(usize, usize)> {
         input[..last].contains(':')
     } else {
         let just_slash = &input[start + authority.len()..last] == "/";
-        let after_slash = input[..last].ends_with('/');
-        !(is_host_and_port(authority, just_slash) || after_slash && is_drive(&input[..start], authority))
+        let after_slash = input[..last].ends_with(['/', '\\']);
+        !(is_host_and_port(authority, just_slash) || after_slash && is_drive(scheme, authority))
     };
     shaped.then_some((start, last))
 }
@@ -173,8 +181,9 @@ fn is_host_and_port(authority: &str, empty_port: bool) -> bool {
 }
 
 /// True if `authority`, after `scheme` (`file://`), is a Windows drive
-/// (`C:`), as in `file://C:/x/@y`. Only on Windows: elsewhere there are no
-/// drives, and `file://u:/pw/@host/x` is a user name and password.
+/// (`C:`), as in `file://C:/x/@y` or `file://C:\x\@y`. Only on Windows:
+/// elsewhere there are no drives, and `file://u:/pw/@host/x` is a user name
+/// and password.
 fn is_drive(scheme: &str, authority: &str) -> bool {
     cfg!(windows)
         && scheme.eq_ignore_ascii_case("file://")
@@ -304,7 +313,7 @@ pub fn fetch(location: &Location, cached: Option<&Followed>) -> Result<Fetch> {
                 );
             }
             let agent = crate::http::agent(Duration::from_secs(300), false)?;
-            let etag = cached.and_then(|c| c.etag.as_deref());
+            let etag = cached.and_then(|c| c.etag.as_deref()).filter(|etag| is_entity_tag(etag));
             let Some((body, etag)) = get(&agent, url, etag, INDEX_LIMIT)? else {
                 return Ok(Fetch::NotModified);
             };
@@ -354,6 +363,18 @@ fn redirect_warning(requested: &str, landed: &ureq::http::Uri) -> Option<String>
     })
 }
 
+/// Whether `etag` is an RFC 9110 entity-tag: `"…"` or `W/"…"`, with only
+/// `etagc` characters between the quotes. Anything else, `*` above all
+/// (which matches every version in `If-None-Match`), is never stored or
+/// sent (#272).
+fn is_entity_tag(etag: &str) -> bool {
+    let opaque = etag.strip_prefix("W/").unwrap_or(etag);
+    opaque.len() >= 2
+        && opaque.starts_with('"')
+        && opaque.ends_with('"')
+        && opaque[1..opaque.len() - 1].bytes().all(|b| b == 0x21 || (0x23..=0x7e).contains(&b) || b >= 0x80)
+}
+
 /// GETs `url`. Returns `None` on `304 Not Modified`.
 fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result<Option<(String, Option<String>)>> {
     let mut request = agent.get(url);
@@ -369,14 +390,13 @@ fn get(agent: &ureq::Agent, url: &str, etag: Option<&str>, limit: u64) -> Result
         304 if etag.is_some() => return Ok(None),
         status => bail!("fetching {url}: HTTP {status}"),
     }
-    let etag = response.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_string()
-        .map_err(crate::http::error)
-        .with_context(|| format!("reading {url}"))?;
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .filter(|etag| is_entity_tag(etag))
+        .map(str::to_owned);
+    let body = crate::http::read_body(&mut response, limit).with_context(|| format!("reading {url}"))?;
     Ok(Some((body, etag)))
 }
 
@@ -433,23 +453,43 @@ impl Following {
         }
         let mut json = serde_json::to_string_pretty(self)?;
         json.push('\n');
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
-        fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+        crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// Loads the list under its lock (`following.json.lock`, see
+    /// [`crate::store::lock`]), lets `change` edit it, and saves it, so a
+    /// `follow`, `unfollow` or `pull` in another process is never lost
+    /// (#275). Nothing is saved when `change` fails.
+    pub fn update<T>(path: &Path, change: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let _lock = crate::store::lock(path)?;
+        let mut following = Self::load(path)?;
+        let value = change(&mut following)?;
+        following.save(path)?;
+        Ok(value)
     }
 
     pub fn get(&self, feed: &str) -> Option<&Followed> {
         self.feeds.iter().find(|f| f.feed == feed)
-    }
-
-    pub fn get_mut(&mut self, feed: &str) -> Option<&mut Followed> {
-        self.feeds.iter_mut().find(|f| f.feed == feed)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_entity_tags_are_kept() {
+        for good in ["\"abc\"", "W/\"abc\"", "\"\""] {
+            assert!(is_entity_tag(good), "{good}");
+        }
+        for bad in ["*", "abc", "\"abc", "W/abc", "\"a\"b\"", "\"a b\"", "w/\"abc\"", ""] {
+            assert!(!is_entity_tag(bad), "{bad}");
+        }
+    }
 
     fn web_url(input: &str) -> String {
         match Location::parse(input).unwrap() {
@@ -681,7 +721,11 @@ mod tests {
     fn a_drive_is_no_path_off_windows() {
         // A drive is read only on Windows: elsewhere `file://u:/pw/@host/x`
         // is user `u` and password `/pw/`, refused and hidden.
-        for (input, shown) in [("file://u:/pw/@host/x", "file://***@host/x"), ("file://C:/x/@y", "file://***@y")] {
+        for (input, shown) in [
+            ("file://u:/pw/@host/x", "file://***@host/x"),
+            ("file://C:/x/@y", "file://***@y"),
+            (r"file://C:\x\@y", "file://***@y"),
+        ] {
             let err = format!("{:#}", Location::parse(input).expect_err(input));
             assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
             assert!(!err.contains("pw") && !err.contains("u:/") && !err.contains("C:/"), "{input}: {err}");
@@ -698,6 +742,48 @@ mod tests {
         let url = format!("file://{}", feed.display().to_string().replace('\\', "/"));
         let expected = Location::Local(fs::canonicalize(&feed).unwrap().join(INDEX_FILE));
         assert_eq!(Location::parse(&url).unwrap(), expected, "{url}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_url_with_a_drive_and_backslashes_has_no_user_name() {
+        // `file://C:\x\@y`, as a Windows user pastes it, is the path
+        // `C:\x\@y`, not user `C:\x\` (see #249).
+        let dir = tempfile::tempdir().unwrap();
+        let feed = dir.path().join("@y");
+        fs::create_dir(&feed).unwrap();
+        let url = format!("file://{}", feed.display());
+        assert!(url.contains('\\'), "{url}");
+        let expected = Location::Local(fs::canonicalize(&feed).unwrap().join(INDEX_FILE));
+        assert_eq!(Location::parse(&url).unwrap(), expected, "{url}");
+        for input in [r"file://C:\x\@y", r"FILE://c:\x\a@b\@y", r"file://C:\x/@y"] {
+            assert_eq!(redact_userinfo(input), input);
+            assert_eq!(redact_userinfo_in_message(input), input);
+            assert_eq!(strip_userinfo(input), input);
+            if let Err(err) = Location::parse(input) {
+                assert!(!err.to_string().contains("user name or password"), "{input}: {err}");
+            }
+        }
+        // As with `/`: a drive then a password is still refused and hidden.
+        for (input, shown) in
+            [(r"file://C:\x\pw@host", "file://***@host"), (r"file://C:\x/pw@host/y", "file://***@host/y")]
+        {
+            let err = format!("{:#}", Location::parse(input).expect_err(input));
+            assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
+            assert!(!err.contains("pw"), "{input}: {err}");
+            assert_eq!(redact_userinfo_in_message(input), shown);
+        }
+    }
+
+    #[test]
+    fn a_file_url_with_a_user_name_is_refused_everywhere() {
+        // The drive fix for #249 leaves a real user name refused on every platform.
+        for (input, shown) in [("file://u:p@host/x", "file://***@host/x"), (r"file://u:p@host\x", r"file://***@host\x")]
+        {
+            let err = format!("{:#}", Location::parse(input).expect_err(input));
+            assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
+            assert!(!err.contains("u:p"), "{input}: {err}");
+        }
     }
 
     #[test]

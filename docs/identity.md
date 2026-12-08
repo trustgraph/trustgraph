@@ -95,6 +95,16 @@ pre-rotation, the committed one) becomes the update and signing key
 `dids/NAME.retired-N.key.json`. Republish `did.jsonl`; until you do,
 verifiers won't accept atoms signed with the new key.
 
+If a rotation stops partway (an error, or the process is killed), every key
+stays on disk, and running `trust did webvh rotate` again finishes it: it
+signs with the retired key if `keys/NAME.json` already holds the new one,
+and picks up the pending next key (`dids/NAME.next.pending.key.json`) if the
+log already commits to it. When it stopped after the log was saved, the
+log already holds version N+1, so the retry also rotates once more, to
+version N+2: republish `did.jsonl` after it. A rotation never replaces a
+`dids/NAME.retired-N.key.json` that holds a different key; it stops
+instead.
+
 **Old signatures stay valid.** A credential is checked against the version
 of the DID in force at its proof's `created` time (*historical
 resolution*), so atoms you signed before the rotation still verify. The
@@ -118,6 +128,23 @@ pre-rotation commitments, that the document's `id` keeps the SCID (and only
 moves if portable, with the old DID in `alsoKnownAs`), deactivation, and
 witness approvals (`did-witness.json`) when witnesses are configured. Any
 failure rejects the whole log.
+
+An entry may carry at most 16 proofs (`webvh::MAX_ENTRY_PROOFS`); one
+proof by an authorized update key is all the spec asks for, and `trust`
+writes one. A log with an entry that carries more is rejected before any
+proof is checked, and the error names the limit: each proof is checked over
+the whole entry, so the cap bounds what one large entry costs to verify.
+Approvals in `did-witness.json` have no such cap, because each is checked
+over the `versionId` alone.
+
+A `witness` parameter may list at most 256 witnesses
+(`webvh::MAX_WITNESSES`); a log that lists more is rejected, and the error
+names the limit. Approvals from keys that are not witnesses are ignored
+without checking their signatures, so the witness check costs time linear in
+the size of `did.jsonl` and `did-witness.json`. Versions share the
+`updateKeys`, `nextKeyHashes`, `watchers` and `witness` they inherit rather
+than copying them, and signers and pre-rotation commitments are looked up in
+sets, so a long list set once does not add to the cost of every later entry.
 
 Two vectors in the DIF test suite and in didwebvh-ts disagree with the spec
 text, and `trust` (like didwebvh-rs) rejects them:
@@ -143,7 +170,8 @@ the old key then stop verifying, which is why `did:webvh` is preferred.
 feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
 `did:key`:
 
-- They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit.
+- They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit on the
+  body after any gzip `Content-Encoding` is decoded.
 - They cache what they fetch in `<trust home>/cache/did/`. A `did:web` is
   kept for an hour; a `did:webvh` for its `ttl` (default an hour). The
   cache is re-verified every time it is read.
@@ -151,6 +179,16 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
   fetched again.
+- A cached `did:webvh` log is only replaced by a log that extends it: one
+  that keeps every cached version, with the same `versionId`s. A shorter
+  or rewritten log, from the host or from `trust did resolve --log`, could
+  bring back a key that was rotated out, so the cached log is kept and
+  used, and a warning on stderr says what was refused.
+- If the log cached first was itself a fork (so the honest log is refused
+  with that warning), `trust did forget DID` drops the cache entry
+  (`<trust home>/cache/did/<CID of the DID>.json`); the next lookup fetches
+  the log again, or `trust did resolve DID --log did.jsonl` loads the one
+  you trust.
 - Each DID is looked up at most once per run, and the outcome is
   remembered until the command exits, even when it can't be cached (an
   unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
@@ -159,7 +197,7 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   home signs for it), the error says so: it is most likely not published
   yet. `trust lens --signed-only` and `trust query --signed-only` skip
   your own ratings until it is.
-- `--offline` (or `TRUST_OFFLINE=1`) never touches the network and uses the
+- `--offline` (or `TRUST_OFFLINE=true`) never touches the network and uses the
   cache, however old. `trust follow` and `trust pull` then only read local
   feeds.
 - To verify offline without ever fetching, load a log you were given:
@@ -250,6 +288,7 @@ adding the did:webvh DID to `alsoKnownAs`.
 | `keys/NAME.json` | The key `NAME` (current signing and update key) |
 | `dids/NAME.json` | `NAME`'s did:webvh log or did:web document |
 | `dids/NAME.next.key.json` | The committed next key (pre-rotation) |
+| `dids/NAME.next.pending.key.json` | The new next key, kept only if a rotation stopped partway: the next `trust did webvh rotate` finishes it |
 | `dids/NAME.retired-N.key.json` | Keys retired by rotation |
 | `cache/did/*.json` | Fetched DID documents and logs |
 
@@ -258,7 +297,21 @@ key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
 away. A key file is written whole: `trust` writes a temporary file
 (`.NAME.json.*.tmp`) beside it, syncs it, and renames it over the old one,
-so a crash or a full disk during `--force` leaves the old key as it was. Key names, like contact names, are 1 to 64 letters, digits, `-` and
+so a crash or a full disk during `--force` leaves the old key as it was.
+On Unix `trust` then syncs the directory, so the new key survives a power
+loss once the command succeeds. A file system that cannot sync a directory
+(some FUSE, SMB and VirtualBox shared-folder mounts) gets a warning instead
+of an error: the file was written. `contacts.json`, `following.json` and
+`dids/NAME.json` are written the same way. A crash between creating the
+temporary file and the rename can leave a `.FILE.*.tmp` beside the file:
+no `trust` command reads it, and it is safe to delete. Only a key file's
+temporary file (in `keys/`, or of a `dids/*.key.json`) is `0600` and holds
+a secret; the others hold none and get a plain new file's mode. If a key
+file, `contacts.json`, `following.json` or `dids/NAME.json` is a symbolic
+link, a save replaces the link with a regular file and leaves the file it
+pointed to unchanged.
+
+Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;
 such a key (`-x`, or one made only of dashes, like `-`) is refused too, and
 the error says to rename `keys/-x.json` (and any `dids/-x.*` files) to a
