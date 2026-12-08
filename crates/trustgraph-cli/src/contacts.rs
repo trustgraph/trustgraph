@@ -34,8 +34,18 @@ pub struct Contacts {
 
 impl Contacts {
     /// Loads contacts from `path`. A missing file means no contacts.
+    /// A name that breaks the name rule (one copied in by hand, such as a
+    /// DID) gets a warning: only `@NAME` names it (#277).
     pub fn load(path: PathBuf) -> Result<Self> {
-        let names = crate::io::read_json_file(&path)?.unwrap_or_default();
+        let names: BTreeMap<String, String> = crate::io::read_json_file(&path)?.unwrap_or_default();
+        for name in names.keys().filter(|name| !is_name_shaped(name)) {
+            let name = crate::io::escape_controls(name);
+            eprintln!(
+                "warning: {}: `{name}` is not a valid contact name (letters, digits, `-` and `_`); only `@{name}` \
+                 names it",
+                path.display()
+            );
+        }
         Ok(Self { path, names })
     }
 
@@ -85,16 +95,18 @@ impl Contacts {
                 None => bail!("no contact named `{name}`; add one with `trust contact add {name} <DID>`"),
             };
         }
+        // Only input shaped like a name is looked up: a contact named like a
+        // DID never replaces that DID (#277).
+        if !is_name_shaped(input) {
+            return Ok(input.to_owned());
+        }
         if let Some(id) = self.names.get(input) {
             return Ok(id.clone());
         }
-        if !input.is_empty() && input.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
-            bail!(
-                "`{input}` is not a contact or an absolute URI; give a full URI (such as did:key:z6Mk… or \
-                 https://example.com), or add a contact with `trust contact add {input} <DID>`"
-            );
-        }
-        Ok(input.to_owned())
+        bail!(
+            "`{input}` is not a contact or an absolute URI; give a full URI (such as did:key:z6Mk… or \
+             https://example.com), or add a contact with `trust contact add {input} <DID>`"
+        )
     }
 
     /// Display names for identifiers (`did → @name`). If several contacts
@@ -106,6 +118,12 @@ impl Contacts {
         }
         labels
     }
+}
+
+/// True if `input` could be a contact name: letters, digits, `-` and `_`
+/// (the characters of the name rule; a legacy name may start with `-`).
+fn is_name_shaped(input: &str) -> bool {
+    !input.is_empty() && input.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 #[cfg(test)]
@@ -180,5 +198,18 @@ mod tests {
         let path = dir.path().join("contacts.json");
         fs::write(&path, "[1, 2]").unwrap();
         assert!(format!("{:#}", Contacts::load(path).unwrap_err()).contains("contacts.json"));
+    }
+
+    // A contact named like a DID never replaces that DID (#277): only
+    // input shaped like a name is looked up bare; `@NAME` still names it.
+    #[test]
+    fn a_contact_named_like_a_did_does_not_replace_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        fs::write(&path, r#"{"did:web:alice.example": "did:key:z6MkMallory", "bob": "did:key:z6MkBob"}"#).unwrap();
+        let contacts = Contacts::load(path).unwrap();
+        assert_eq!(contacts.resolve("did:web:alice.example").unwrap(), "did:web:alice.example");
+        assert_eq!(contacts.resolve("@did:web:alice.example").unwrap(), "did:key:z6MkMallory");
+        assert_eq!(contacts.resolve("bob").unwrap(), "did:key:z6MkBob");
     }
 }

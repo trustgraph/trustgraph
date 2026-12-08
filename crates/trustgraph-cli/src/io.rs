@@ -66,6 +66,20 @@ pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
+/// Escapes the control characters in `text` (`\u{1b}` for ESC, and so on),
+/// so that a message holding a string from a feed or DID host, or from a
+/// local file, cannot move the cursor, retitle the terminal or rewrite the
+/// line it is printed on (see #277). Everything else is kept as it is.
+pub(crate) fn escape_controls(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return text.into();
+    }
+    text.chars()
+        .map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() })
+        .collect::<String>()
+        .into()
+}
+
 /// Parses a local JSON file's text (a key, identity, contacts or cache
 /// file) into a `T`: a leading UTF-8 byte order mark is dropped (see
 /// [`strip_bom`]), and an object with the same key twice is an error (see

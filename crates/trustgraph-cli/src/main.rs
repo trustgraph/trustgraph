@@ -30,7 +30,9 @@ fn main() -> ExitCode {
         Ok(Outcome::Failed) => ExitCode::FAILURE,
         Err(err) if is_broken_pipe(&err) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            // An error can quote a feed or DID host: no control character
+            // from it reaches the terminal (#277).
+            eprintln!("error: {}", io::escape_controls(&format!("{err:#}")));
             ExitCode::FAILURE
         }
     }

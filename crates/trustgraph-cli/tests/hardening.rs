@@ -506,3 +506,34 @@ fn an_empty_port_or_a_drive_then_a_slash_ended_password_is_hidden_on_stderr() {
     let listed = stdout(env.cmd().arg("following").assert().success().get_output());
     assert!(listed.trim().is_empty(), "{listed}");
 }
+
+/// A feed host cannot reach the terminal with control characters (#277):
+/// an `issuer` holding an OSC title sequence is refused, and the error is
+/// printed with the sequence escaped, from `pull` of one feed and of all.
+#[test]
+fn control_characters_from_a_feed_never_reach_the_terminal() {
+    let env = Env::new();
+    let site = tempfile::tempdir().unwrap();
+    let issuer = "did:web:\u{1b}]0;owned\u{7}\u{1b}[2Kexample.com";
+    let digest = trustgraph_core::feed::digest("").to_string();
+    let index = serde_json::json!({
+        "@context": ["https://www.w3.org/ns/credentials/v2", "https://trustgraph.net/ns/v1"],
+        "type": ["VerifiableCredential", "TrustFeedCredential"],
+        "issuer": issuer,
+        "validFrom": "2026-01-01T00:00:00Z",
+        "credentialSubject": { "id": issuer, "atomCount": 0, "atomsDigest": digest },
+        "proof": {},
+    });
+    std::fs::write(site.path().join("index.json"), index.to_string()).unwrap();
+    std::fs::write(site.path().join("atoms.ndjson"), "").unwrap();
+    let feed = site.path().to_str().unwrap();
+    // Pinned to another owner, as `next` printed the new one raw.
+    let following = serde_json::json!({ "feeds": [{ "feed": feed, "owner": "did:key:z6MkPinned" }] });
+    std::fs::write(env.home.path().join("following.json"), following.to_string()).unwrap();
+    for args in [&["pull", feed][..], &["pull"]] {
+        let err = env.stderr(args);
+        assert!(err.contains("owned"), "{args:?}: {err}");
+        assert!(err.contains(r"\u{1b}]0;owned\u{7}"), "{args:?}: {err}");
+        assert!(!err.contains('\u{1b}') && !err.contains('\u{7}'), "{args:?}: {err:?}");
+    }
+}

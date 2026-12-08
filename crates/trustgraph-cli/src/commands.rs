@@ -837,7 +837,8 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
-                eprintln!("error: {}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
+                let message = format!("{}: {err:#}", feeds::redact_userinfo_in_message(&entry.feed));
+                eprintln!("error: {}", crate::io::escape_controls(&message));
                 out.json(
                     &json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "error": format!("{err:#}") }),
                 )?;
