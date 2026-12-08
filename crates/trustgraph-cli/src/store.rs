@@ -66,9 +66,10 @@ const LOCK_TIMEOUT_ENV: &str = "TRUST_LOCK_TIMEOUT";
 /// How often [`Store::add`] retries a held lock.
 const LOCK_RETRY: Duration = Duration::from_millis(5);
 
-/// An exclusive lock on a store, held as a lock file created with
-/// `create_new` (atomic on every platform). Dropping it removes the file.
-struct StoreLock {
+/// An exclusive lock on a store (or on another file, see [`lock`]), held as
+/// a lock file created with `create_new` (atomic on every platform).
+/// Dropping it removes the file.
+pub(crate) struct StoreLock {
     path: PathBuf,
 }
 
@@ -139,6 +140,15 @@ fn locked_message(path: &Path, timeout: Duration) -> String {
         path.display(),
         timeout.as_secs_f32()
     )
+}
+
+/// Takes the lock on the file at `path` (the lock file `<path>.lock`),
+/// waiting for another process's as [`Store::add_all`] does, up to
+/// [`LOCK_TIMEOUT_ENV`] seconds. Hold it across a load, change and save of
+/// that file, so two runs never lose each other's changes.
+pub(crate) fn lock(path: &Path) -> Result<StoreLock> {
+    let timeout = crate::http::seconds_from_env(LOCK_TIMEOUT_ENV, LOCK_TIMEOUT)?;
+    StoreLock::acquire(lock_path(path), timeout)
 }
 
 impl Drop for StoreLock {

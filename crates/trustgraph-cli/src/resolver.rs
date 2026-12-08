@@ -304,8 +304,10 @@ impl Resolver {
     /// Caching is best effort: a failure only costs a fetch next time.
     fn store(&self, entry: &Cached) {
         let path = self.cache_path(&entry.did);
-        let written = fs::create_dir_all(&self.cache_dir)
-            .and_then(|()| fs::write(&path, serde_json::to_vec(entry).unwrap_or_default()));
+        let written = fs::create_dir_all(&self.cache_dir).and_then(|()| {
+            // Whole or not at all: a crash never leaves half an entry (#289).
+            crate::io::write_atomic(&path, &serde_json::to_vec(entry).unwrap_or_default(), crate::io::FileMode::Default)
+        });
         if let Err(e) = written {
             eprintln!("warning: could not cache {}: {e}", entry.did);
         }
@@ -632,5 +634,25 @@ mod tests {
         ] {
             assert!(!is_loopback_origin(bad), "{bad}");
         }
+    }
+
+    /// A cache entry is replaced whole, never rewritten in place (#289): a
+    /// hard link to the old entry keeps the old bytes.
+    #[cfg(unix)]
+    #[test]
+    fn cache_entries_are_replaced_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let resolver = Resolver::new(&home, true).unwrap();
+        let entry =
+            Cached { did: "did:web:example.com".into(), fetched: Timestamp::now(), body: "{}".into(), witness: None };
+        let path = resolver.cache_path(&entry.did);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "old").unwrap();
+        let old = tmp.path().join("old");
+        fs::hard_link(&path, &old).unwrap();
+        resolver.store(&entry);
+        assert_eq!(resolver.read_cache(&entry.did).unwrap().body, "{}");
+        assert_eq!(fs::read_to_string(&old).unwrap(), "old", "replaced, not truncated and rewritten");
     }
 }
