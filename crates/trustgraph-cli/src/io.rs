@@ -589,9 +589,11 @@ pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
 /// it, or what is in it (#405, #417): the home itself, when there, must
 /// pass [`check_owner`]; and each directory above it, on the path as given
 /// (made absolute) and on its real path (links followed), must be owned by
-/// the caller or root, and not be group- or world-writable unless it is
-/// sticky (such as `/tmp`, where only an entry's owner can rename it). The
-/// walk goes up to `/`: a directory anywhere above can rename the whole
+/// the caller or root, and not be world-writable unless it is sticky (such
+/// as `/tmp`, where only an entry's owner can rename it). A group-writable
+/// directory above the home passes: with a umask of `002` and a group of
+/// the user's own (Ubuntu, Fedora), `~/.local` is one. The walk goes up to
+/// `/`: a directory anywhere above can rename the whole
 /// tree under it. A link on the way is not checked itself (it cannot be
 /// changed in place); the directory it sits in is, and its target is on
 /// the real path. The error names the directory and says what to do.
@@ -621,8 +623,8 @@ pub fn check_home(home: &Path) -> io::Result<()> {
         };
         let why = if meta.uid() != caller_uid() && meta.uid() != 0 {
             format!("another user (uid {}) owns {}", meta.uid(), dir.display())
-        } else if meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0 {
-            format!("{} is group- or world-writable, and not sticky", dir.display())
+        } else if meta.mode() & 0o002 != 0 && meta.mode() & 0o1000 == 0 {
+            format!("{} is world-writable, and not sticky", dir.display())
         } else {
             continue;
         };

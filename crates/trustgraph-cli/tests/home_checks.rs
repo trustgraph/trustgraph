@@ -223,3 +223,36 @@ fn files_trust_writes_pass_its_own_checks_with_a_umask_of_002() {
     ok(&["--offline", "did", "resolve", &did, "--log", log]);
     ok(&["--offline", "did", "resolve", &did]);
 }
+
+/// #405: a home reached through a symbolic link is checked on its real
+/// path too: here the link's own directory is fine, but the directory it
+/// leads into is world-writable.
+#[test]
+fn a_home_through_a_link_into_a_directory_others_can_write_is_refused() {
+    let env = Env::under("open");
+    let link = env.root.path().join("link");
+    symlink(env.root.path().join("open"), &link).unwrap();
+    let via_link = |args: &[&str]| {
+        let mut cmd = env.cmd(args);
+        cmd.env("TRUST_HOME", link.join("home"));
+        cmd
+    };
+    via_link(&["key", "new"]).assert().success();
+    env.chmod("open", 0o777);
+    let err = via_link(&["key", "list"]).assert().failure().get_output().stderr.clone();
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("open is world-writable, and not sticky"), "{err}");
+}
+
+/// #405: a group-writable directory above the home, owned by the caller
+/// (a umask of `002` makes one), passes; a world-writable one that is not
+/// sticky is refused.
+#[test]
+fn a_home_under_a_group_writable_directory_of_the_callers_is_used() {
+    let env = Env::under("mine");
+    env.chmod("mine", 0o775);
+    env.run(&["key", "new"], "");
+    env.run(&["key", "list"], "");
+    env.chmod("mine", 0o777);
+    env.fails(&["key", "list"], "", "mine is world-writable, and not sticky");
+}
