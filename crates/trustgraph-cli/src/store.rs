@@ -34,6 +34,9 @@
 //!
 //! Each atom's signatures are kept in a hash set, each worked out once, and
 //! at most [`MAX_OTHER_CREDENTIALS`] other credentials per atom (#342).
+//! Each stored credential's signature is kept beside it, so finding the
+//! credential that holds a signature is a lookup, not a signature worked out
+//! again for each of the atom's credentials (#388).
 //!
 //! A copy the store refuses or skips still names its signature: its
 //! credential ID is noted ([`Store::held_copy`]), so a `replaces` naming the
@@ -47,6 +50,7 @@
 //! noted when the store is read. At most [`MAX_COPIES_PER_SIGNATURE`]
 //! copies are noted for one signature of an atom, read or written (#370).
 
+use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -70,11 +74,19 @@ use trustgraph_core::{ContentId, Query, Record, record};
 pub struct Store {
     path: PathBuf,
     records: Vec<Record>,
+    /// For each record in `records`, at the same index, its credential's
+    /// signature (`None` for an unsigned record): set when [`Store::keep`]
+    /// stores the record, or worked out on first need ([`own_signature`]),
+    /// once (#388).
+    own_signatures: Vec<OnceCell<Option<Signature>>>,
     /// Each stored ID and its record's index in `records`.
     ids: HashMap<ContentId, usize>,
     /// For an ID held by a signed record, the other signed credentials
     /// stored for the same atom.
     others: HashMap<ContentId, Vec<Json>>,
+    /// For an ID with other credentials in `others`, each one's index there
+    /// by its signature, kept by [`Store::keep`] (#388).
+    other_signatures: HashMap<ContentId, HashMap<Signature, usize>>,
     /// For an ID another record came in for, what is held for it, made on
     /// first need ([`Store::held`]).
     held: HashMap<ContentId, Held>,
@@ -263,8 +275,10 @@ impl Store {
         let mut store = Self {
             path,
             records: Vec::new(),
+            own_signatures: Vec::new(),
             ids: HashMap::new(),
             others: HashMap::new(),
+            other_signatures: HashMap::new(),
             held: HashMap::new(),
             copies: HashMap::new(),
             copies_per_signature: HashMap::new(),
@@ -341,6 +355,7 @@ impl Store {
             // A new ID: nothing to tell it from, so no signature is needed.
             entry.insert(self.records.len());
             self.records.push(record);
+            self.own_signatures.push(OnceCell::new());
             return Ok(());
         }
         let signature = signature(&record);
@@ -354,14 +369,15 @@ impl Store {
     }
 
     /// What is held for `id`, `None` when it is not stored. Made on first
-    /// need from the record's signature (others are only kept through
-    /// [`Store::keep`], which keeps it up to date) and worked out once.
+    /// need from the record's signature ([`own_signature`]; others are only
+    /// kept through [`Store::keep`], which keeps it up to date) and worked
+    /// out once.
     fn held(&mut self, id: &ContentId) -> Option<&Held> {
         let &i = self.ids.get(id)?;
-        let records = &self.records;
+        let (records, cells) = (&self.records, &self.own_signatures);
         Some(self.held.entry(*id).or_insert_with(|| {
             let mut held = Held::default();
-            held.take(signature(&records[i]));
+            held.take(own_signature(records, cells, i).cloned());
             held
         }))
     }
@@ -369,7 +385,8 @@ impl Store {
     /// Keeps `record`, whose signature is `signature`, in memory if it adds
     /// to the store ([`Held::adds`]); a signed record takes the place of the
     /// unsigned one with its ID, and another signed credential for a signed
-    /// record's atom is kept beside it.
+    /// record's atom is kept beside it. The signature is kept with what it
+    /// signs ([`Store::held_copy`], #388).
     fn keep(&mut self, record: Record, signature: Option<Signature>) -> Adds {
         let adds = Held::adds(self.held(&record.id), signature.as_ref());
         if adds == Adds::No {
@@ -378,17 +395,25 @@ impl Store {
         if adds != Adds::Yes {
             return adds;
         }
-        self.held.entry(record.id).or_default().take(signature);
+        self.held.entry(record.id).or_default().take(signature.clone());
         if let Some(&i) = self.ids.get(&record.id) {
             match record.credential {
                 Some(credential) if self.records[i].is_signed() => {
-                    self.others.entry(record.id).or_default().push(credential);
+                    let others = self.others.entry(record.id).or_default();
+                    if let Some(signature) = signature {
+                        self.other_signatures.entry(record.id).or_default().insert(signature, others.len());
+                    }
+                    others.push(credential);
                 }
-                _ => self.records[i] = record,
+                _ => {
+                    self.records[i] = record;
+                    self.own_signatures[i] = OnceCell::from(signature);
+                }
             }
         } else {
             self.ids.insert(record.id, self.records.len());
             self.records.push(record);
+            self.own_signatures.push(OnceCell::from(signature));
         }
         Adds::Yes
     }
@@ -586,12 +611,19 @@ impl Store {
     /// whose credential ID is `id`: a copy the store refused or skipped for
     /// holding that signature already (#354). `None` when no such copy was
     /// seen, or what holds its signature is not stored (a failed batch).
+    ///
+    /// A lookup: each stored credential's signature is worked out once per
+    /// command, not again on each call (#388).
     pub fn held_copy(&self, id: &ContentId) -> Option<&Json> {
         let (atom, signature) = self.copies.get(id)?;
-        let own = self.records.get(*self.ids.get(atom)?)?.credential.as_ref();
-        own.into_iter()
-            .chain(self.other_credentials(atom))
-            .find(|credential| credential_signature(credential) == *signature)
+        let &i = self.ids.get(atom)?;
+        if let Some(&k) = self.other_signatures.get(atom).and_then(|others| others.get(signature)) {
+            return self.other_credentials(atom).get(k);
+        }
+        if own_signature(&self.records, &self.own_signatures, i) != Some(signature) {
+            return None;
+        }
+        self.records.get(i)?.credential.as_ref()
     }
 
     /// Warns, once per atom per command, of each record of a batch not
@@ -754,14 +786,19 @@ enum Signature {
 
 /// The signature of `record`'s credential, `None` for an unsigned record.
 fn signature(record: &Record) -> Option<Signature> {
-    let credential = record.credential.as_ref()?;
-    #[cfg(test)]
-    tests::SIGNATURES.with(|n| n.set(n.get() + 1));
-    Some(credential_signature(credential))
+    Some(credential_signature(record.credential.as_ref()?))
+}
+
+/// The signature of `records[i]` ([`signature`]), kept in `cells[i]`
+/// ([`Store::own_signatures`]): worked out on first need, once (#388).
+fn own_signature<'a>(records: &[Record], cells: &'a [OnceCell<Option<Signature>>], i: usize) -> Option<&'a Signature> {
+    cells.get(i)?.get_or_init(|| records.get(i).and_then(signature)).as_ref()
 }
 
 /// The signature of a signed `credential` ([`signature`]).
 fn credential_signature(credential: &Json) -> Signature {
+    #[cfg(test)]
+    tests::SIGNATURES.with(|n| n.set(n.get() + 1));
     match record::signature(credential) {
         Some(signature) => Signature::Issuer(signature.to_owned()),
         None => Signature::Whole(credential.to_string()),
@@ -1437,5 +1474,51 @@ mod tests {
         assert_eq!(lines.len(), 2, "{}", notes());
         assert_eq!(lines[0], note.trim_end());
         assert_ne!(lines[1], lines[0]);
+    }
+
+    /// #388: [`Store::held_copy`] is a lookup. Once a store is open, finding
+    /// the credential held for a noted copy works out no signature, however
+    /// often it is asked and however many credentials the atom holds; an
+    /// own credential whose signature `open` did not need costs one, on the
+    /// first call only. An unsigned record upgraded by its signed one is
+    /// found by the signed one's signature.
+    #[test]
+    fn a_held_copy_is_a_lookup() {
+        let records = signings_and_copies(i64::try_from(MAX_OTHER_CREDENTIALS).unwrap() + 1);
+        let pairs: Vec<(ContentId, &Record)> =
+            records.chunks(2).map(|pair| (pair[1].credential_id().unwrap().unwrap(), &pair[0])).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let lines: String = records.iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
+        fs::write(&path, lines).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.other_credentials(&records[0].id).len(), MAX_OTHER_CREDENTIALS);
+        SIGNATURES.with(|n| n.set(0));
+        for _ in 0..100 {
+            for (copy, signed) in &pairs {
+                assert_eq!(store.held_copy(copy), signed.credential.as_ref());
+            }
+        }
+        assert_eq!(SIGNATURES.with(Cell::get), 0, "no signature worked out again");
+
+        // The own credential alone, its copy noted in the copies file.
+        let (signed, copy) = (&records[0], &records[1]);
+        let copy_id = pairs[0].0;
+        let path = dir.path().join("one.ndjson");
+        assert!(Store::open(&path).unwrap().add(signed.clone()).unwrap());
+        assert!(!Store::open(&path).unwrap().add(copy.clone()).unwrap());
+        let store = Store::open(&path).unwrap();
+        SIGNATURES.with(|n| n.set(0));
+        for _ in 0..100 {
+            assert_eq!(store.held_copy(&copy_id), signed.credential.as_ref());
+        }
+        assert_eq!(SIGNATURES.with(Cell::get), 1, "worked out on the first call only");
+
+        let path = dir.path().join("upgrade.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(Record { credential: None, ..signed.clone() }).unwrap());
+        assert!(store.add(signed.clone()).unwrap());
+        assert!(!store.add(copy.clone()).unwrap());
+        assert_eq!(store.held_copy(&copy_id), signed.credential.as_ref(), "the upgraded record");
     }
 }
