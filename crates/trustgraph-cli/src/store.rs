@@ -19,6 +19,12 @@
 //! appended and counts as added, and in memory it takes the unsigned one's
 //! place, whatever the order of their lines. An unsigned record never
 //! replaces or shadows a signed one.
+//!
+//! Two different signed credentials for one atom (the same author signed it
+//! twice) are both stored. The first stays the atom's record; the others are
+//! kept beside it ([`Store::other_credentials`]). A `replaces` withdraws only
+//! the credential it names (protocol §6), so the atom stays current until
+//! every one of its credentials is replaced (#296).
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -28,6 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use serde_json::Value as Json;
 use trustgraph_core::{ContentId, Query, Record};
 
 /// An append-only NDJSON file of [`Record`]s.
@@ -43,6 +50,9 @@ pub struct Store {
     records: Vec<Record>,
     /// Each stored ID and its record's index in `records`.
     ids: HashMap<ContentId, usize>,
+    /// For an ID held by a signed record, the other signed credentials
+    /// stored for the same atom.
+    others: HashMap<ContentId, Vec<Json>>,
     /// One message per skipped line, as printed on stderr.
     warnings: Vec<String>,
     /// The file ends without a newline, so the next append must add one first.
@@ -171,6 +181,7 @@ impl Store {
             path,
             records: Vec::new(),
             ids: HashMap::new(),
+            others: HashMap::new(),
             warnings: Vec::new(),
             unterminated: false,
             loaded: 0,
@@ -239,23 +250,39 @@ impl Store {
     }
 
     /// True if `record` is new to the store: its ID is not stored, or only
-    /// an unsigned record holds it and `record` is signed.
+    /// an unsigned record holds it and `record` is signed, or `record` is a
+    /// signed credential not yet stored for its atom.
     fn is_new(&self, record: &Record) -> bool {
-        self.ids.get(&record.id).is_none_or(|&i| outranks(record.is_signed(), self.records[i].is_signed()))
+        let Some(&i) = self.ids.get(&record.id) else { return true };
+        let held = &self.records[i];
+        adds_to(record, held)
+            && self.other_credentials(&record.id).iter().all(|c| Some(c) != record.credential.as_ref())
     }
 
     /// Keeps `record` in memory if it is new ([`Store::is_new`]); a signed
-    /// record takes the place of the unsigned one with its ID.
+    /// record takes the place of the unsigned one with its ID, and another
+    /// signed credential for a signed record's atom is kept beside it.
     fn keep(&mut self, record: Record) {
         if !self.is_new(&record) {
             return;
         }
         if let Some(&i) = self.ids.get(&record.id) {
-            self.records[i] = record;
+            match record.credential {
+                Some(credential) if self.records[i].is_signed() => {
+                    self.others.entry(record.id).or_default().push(credential);
+                }
+                _ => self.records[i] = record,
+            }
         } else {
             self.ids.insert(record.id, self.records.len());
             self.records.push(record);
         }
+    }
+
+    /// The other signed credentials stored for the atom `id`, besides the
+    /// one its record holds. Each verified when it was added.
+    pub fn other_credentials(&self, id: &ContentId) -> &[Json] {
+        self.others.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// The warnings for lines skipped when the store was opened, each naming
@@ -267,7 +294,8 @@ impl Store {
 
     /// Adds a record. Returns `false` (and writes nothing) if an atom with
     /// the same ID is already stored, by this process or another, unless the
-    /// stored one is unsigned and `record` is signed: that upgrade is added.
+    /// stored one is unsigned and `record` is signed (that upgrade is added),
+    /// or `record` is a signed credential not yet stored for that atom.
     ///
     /// Holds the store's lock file while it reads other processes' appends,
     /// checks and writes, waiting up to [`LOCK_TIMEOUT`] (or [`LOCK_TIMEOUT_ENV`]) for another process's lock.
@@ -292,14 +320,14 @@ impl Store {
         }
         let _lock = StoreLock::acquire(lock_path(&self.path), self.lock_timeout)?;
         self.refresh()?;
-        // Each ID this batch adds, and whether its record there is signed.
-        let mut batch: HashMap<ContentId, bool> = HashMap::new();
+        // Each ID this batch adds, and the records it adds for it.
+        let mut batch: HashMap<ContentId, Vec<&Record>> = HashMap::new();
         let added: Vec<bool> = records
             .iter()
             .map(|r| {
-                let new = self.is_new(r) && batch.get(&r.id).is_none_or(|&signed| outranks(r.is_signed(), signed));
+                let new = self.is_new(r) && batch.get(&r.id).is_none_or(|held| held.iter().all(|h| adds_to(r, h)));
                 if new {
-                    batch.insert(r.id, r.is_signed());
+                    batch.entry(r.id).or_default().push(r);
                 }
                 new
             })
@@ -372,10 +400,11 @@ fn write_batch(file: &mut File, bytes: &[u8], fail_after: Option<usize>) -> std:
     file.flush()
 }
 
-/// The one rule between two records with the same ID: a signed record
-/// outranks an unsigned one held for that ID, and nothing else outranks.
-fn outranks(signed: bool, held_signed: bool) -> bool {
-    signed && !held_signed
+/// The one rule between two records with the same ID: a signed record adds
+/// to an unsigned one held for that ID (it outranks it) or to a signed one
+/// with a different credential (#296); nothing else adds.
+fn adds_to(record: &Record, held: &Record) -> bool {
+    record.credential.as_ref().is_some_and(|credential| held.credential.as_ref() != Some(credential))
 }
 
 /// The lock file for the store at `path`: the same name plus `.lock`.

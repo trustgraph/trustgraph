@@ -373,8 +373,13 @@ fn checked<'a>(
     if !q.signed_only {
         return Ok(records.collect());
     }
-    let check = StoredCheck::new(home, offline)?;
-    Ok(records
+    Ok(verified(&StoredCheck::new(home, offline)?, records))
+}
+
+/// The signed `records` that pass `check` ([`StoredCheck::problem`]); each
+/// record that fails is skipped with a warning on stderr.
+fn verified<'a>(check: &StoredCheck, records: impl Iterator<Item = &'a Record>) -> Vec<&'a Record> {
+    records
         .filter(|stored| {
             if !stored.is_signed() {
                 return false;
@@ -387,7 +392,7 @@ fn checked<'a>(
                 }
             }
         })
-        .collect())
+        .collect()
 }
 
 /// [`Supersession::current`] for stored records that were not checked
@@ -395,7 +400,7 @@ fn checked<'a>(
 /// credential verifies and holds the stored atom (see [`StoredCheck`]);
 /// otherwise it is ignored with a warning on stderr. Never fetches: a
 /// `did:web` or `did:webvh` issuer verifies only from the DID cache.
-fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
+fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
     let check = StoredCheck::new(home, true)?;
     let mut replacing = Vec::new();
     for record in records.iter().filter(|r| r.is_signed() && r.atom.replaces.is_some()) {
@@ -408,7 +413,51 @@ fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a 
             ),
         }
     }
-    Ok(Supersession::new(replacing).filter(records)?)
+    not_replaced(store, &Supersession::new(replacing), records, None)
+}
+
+/// The records `supersession` has not replaced, as the core lens
+/// (`api::graph`) reads them: a `replaces` withdraws only the credential it
+/// names (protocol §6), so an atom stays while any of its credentials is
+/// live: its record's own, or another the store holds for it
+/// ([`Store::other_credentials`], #296). With `check` (`--signed-only`),
+/// another credential counts only when it verifies and holds the stored
+/// atom ([`StoredCheck`]); one that fails is ignored with a warning on
+/// stderr.
+fn not_replaced<'a>(
+    store: &Store,
+    supersession: &Supersession,
+    records: &[&'a Record],
+    check: Option<&StoredCheck>,
+) -> Result<Vec<&'a Record>> {
+    let mut current = Vec::with_capacity(records.len());
+    for &record in records {
+        let mut live = match record.credential_id()? {
+            Some(id) => !supersession.is_replaced(&record.atom, id),
+            None => true,
+        };
+        for other in store.other_credentials(&record.id) {
+            if live {
+                break;
+            }
+            if supersession.is_replaced(&record.atom, credential::credential_id(other)?) {
+                continue;
+            }
+            let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(other.clone()) };
+            match check.and_then(|check| check.problem(&stored)) {
+                None => live = true,
+                Some(problem) => eprintln!(
+                    "warning: ignored another credential of stored atom {}: {}",
+                    record.id,
+                    crate::io::escape_controls(&problem)
+                ),
+            }
+        }
+        if live {
+            current.push(record);
+        }
+    }
+    Ok(current)
 }
 
 fn query<W: Write>(home: &Home, offline: bool, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {
@@ -494,9 +543,20 @@ fn lens<W: Write>(home: &Home, offline: bool, args: LensArgs, out: &mut Output<W
 
     let store = home.open_store()?;
     let q = Query { signed_only: args.signed_only, ..Query::default() };
-    let records = checked(home, offline, store.query(&q), &q)?;
-    // Under --signed-only every record was just checked.
-    let current = if args.signed_only { Supersession::current(&records)? } else { current_unchecked(home, &records)? };
+    // Under --signed-only every record is checked, and so is any other
+    // credential that keeps a record current.
+    let check = if args.signed_only { Some(StoredCheck::new(home, offline)?) } else { None };
+    let records: Vec<&Record> = match &check {
+        Some(check) => verified(check, store.query(&q)),
+        None => store.query(&q).collect(),
+    };
+    let current = match &check {
+        Some(check) => {
+            let signed = records.iter().filter(|r| r.is_signed()).map(|r| &r.atom);
+            not_replaced(&store, &Supersession::new(signed), &records, Some(check))?
+        }
+        None => current_unchecked(home, &store, &records)?,
+    };
     let graph: TrustGraph = current.into_iter().map(|r| &r.atom).collect();
     let mut entries = graph.lens(&agent, &options);
     if let Some(limit) = args.limit {
@@ -661,24 +721,37 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     let store = home.open_store()?;
     let mine = Query { source: Some(did.clone()), ..Query::default() };
     let owner = signer.owner();
+    let records: Vec<&Record> = store.query(&mine).collect();
+    // Followers see one credential per atom. The lens keeps an atom while any
+    // of its credentials is live (protocol §6, #296), so ship a live one: the
+    // record's own, else the first other one not replaced. A follower's lens
+    // then matches the owner's.
+    let supersession = Supersession::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom));
     let (mut credentials, mut unsigned) = (Vec::new(), 0);
-    for record in store.query(&mine) {
-        match &record.credential {
-            Some(credential) => {
-                // The store is a plain file: check each credential against
-                // this key's own DID document (no network) before shipping it.
-                let verified = owner
-                    .document_for(credential)
-                    .and_then(|document| did::verify_atom_with(credential, &document))
-                    .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
-                    .map_err(anyhow::Error::from);
-                if let Some(problem) = mismatch(record, verified) {
-                    bail!("stored atom {}: {problem}; no feed written", record.id);
-                }
-                credentials.push(credential.clone());
+    for &record in &records {
+        let Some(own) = &record.credential else {
+            unsigned += 1;
+            continue;
+        };
+        let mut credential = own;
+        for candidate in std::iter::once(own).chain(store.other_credentials(&record.id)) {
+            if !supersession.is_replaced(&record.atom, credential::credential_id(candidate)?) {
+                credential = candidate;
+                break;
             }
-            None => unsigned += 1,
         }
+        // The store is a plain file: check the credential against this key's
+        // own DID document (no network) before shipping it.
+        let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
+        let verified = owner
+            .document_for(credential)
+            .and_then(|document| did::verify_atom_with(credential, &document))
+            .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
+            .map_err(anyhow::Error::from);
+        if let Some(problem) = mismatch(&stored, verified) {
+            bail!("stored atom {}: {problem}; no feed written", record.id);
+        }
+        credentials.push(credential.clone());
     }
     if unsigned > 0 {
         eprintln!("note: skipped {unsigned} unsigned atom(s); `trust sign` them and `trust add` them to publish");
@@ -923,13 +996,24 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     // out every honest index until that date, so refuse it before any state
     // is stored. The same skew as a did:webvh `versionTime`.
     let clock = now();
-    if verified.index.updated > clock.saturating_add(did::webvh::CLOCK_SKEW).unwrap_or(clock) {
+    let horizon = clock.saturating_add(did::webvh::CLOCK_SKEW).unwrap_or(clock);
+    if verified.index.updated > horizon {
         bail!(
             "feed is dated {}, in the future (it is now {clock}); refusing it so it can't block later updates",
             verified.index.updated
         );
     }
-    if let Some(last) = entry.updated.filter(|last| verified.index.updated < *last) {
+    // A future date stored before that check existed (#291) would still lock
+    // out every honest index until then: treat it as unset.
+    let stored = entry.updated.filter(|last| {
+        let future = *last > horizon;
+        if future {
+            let feed = feeds::redact_userinfo_in_message(&entry.feed);
+            eprintln!("note: {feed}: ignoring the stored date of the last pull ({last}): it is in the future");
+        }
+        !future
+    });
+    if let Some(last) = stored.filter(|last| verified.index.updated < *last) {
         bail!("feed was updated {}, before the copy already pulled ({last})", verified.index.updated);
     }
     let count = verified.records.len();

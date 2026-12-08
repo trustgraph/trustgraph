@@ -152,6 +152,7 @@ at a time, for scripts that want the pieces.
 | `trust did resolve DID` | Resolve a `did:key`, `did:web` or `did:webvh` to its DID document |
 | `trust did webvh create --domain D [--path P]` / `rotate` | Sign as a `did:webvh` on your domain, and rotate its key ([identity](docs/identity.md)) |
 | `trust did web create --domain D` / `trust did show` | Sign as a `did:web`; show which DID a key signs as |
+| `trust did forget DID` | Drop a DID from the DID cache, so it is fetched again ([identity](docs/identity.md)) |
 | `trust info` | Show where keys and data live |
 | `trust completions SHELL` | Shell completions |
 

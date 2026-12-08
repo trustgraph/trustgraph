@@ -990,6 +990,33 @@ fn accepts_a_feed_index_dated_within_the_clock_skew() {
     assert_eq!(bob.targets(), ["https://sushi.example"]);
 }
 
+/// #291: a future `updated` stored before the forward-date check existed
+/// must not lock a follower out of newer honest indexes.
+#[test]
+fn a_future_date_already_stored_does_not_lock_out_the_next_honest_index() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    alice.publish(dir.path(), &[]);
+    bob.run(&["follow", path]);
+
+    // What an older `trust` could have stored from a forward-dated index.
+    let following_path = bob.home.path().join("following.json");
+    let mut following: Json = serde_json::from_str(&fs::read_to_string(&following_path).unwrap()).unwrap();
+    following["feeds"][0]["updated"] = json!("2099-01-01T00:00:00Z");
+    fs::write(&following_path, following.to_string()).unwrap();
+
+    alice.rate("https://ramen.example", "0.5");
+    alice.publish(dir.path(), &[]);
+    bob.cmd().arg("pull").assert().success().stderr(predicate::str::contains("2099-01-01T00:00:00Z"));
+    let mut targets = bob.targets();
+    targets.sort();
+    assert_eq!(targets, ["https://ramen.example", "https://sushi.example"]);
+    let following: Json = serde_json::from_str(&fs::read_to_string(&following_path).unwrap()).unwrap();
+    assert_ne!(following["feeds"][0]["updated"], "2099-01-01T00:00:00Z", "the honest date replaces it");
+}
+
 /// A `pull` waiting on a slow feed never undoes an `unfollow` or a
 /// `follow` made meanwhile (#275): it writes back only the entries it
 /// pulled, and only where the list still holds them as it found them.

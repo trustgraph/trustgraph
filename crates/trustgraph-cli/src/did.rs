@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde_json::{Value as Json, json};
 use trustgraph_core::did::web::WebDid;
 use trustgraph_core::did::webvh::{self, VersionQuery};
-use trustgraph_core::did::{self, DidDocument, Resolved};
+use trustgraph_core::did::{self, DidDocument, Method, Resolved};
 use trustgraph_core::{Keypair, TrustAtom, credential, jose};
 
 use crate::cli::{DidCommand, DidWebCommand, DidWebvhCommand, LocationArgs, ResolveArgs};
@@ -95,6 +95,15 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             let method = did.split(':').nth(1).unwrap_or_default().to_owned();
             let url = trustgraph_core::api::did_document_url(&did).ok();
             out.json(&json!({ "name": name, "did": did, "method": method, "url": url }))?;
+        }
+        DidCommand::Forget { did } => {
+            let (did, rest) = did::split_did_url(&did);
+            if !rest.is_empty() {
+                bail!("expected a DID, not a DID URL: `{did}{rest}`");
+            }
+            Method::of(did)?;
+            let forgotten = Resolver::new(home, true)?.forget(did)?;
+            out.json(&json!({ "did": did, "forgotten": forgotten }))?;
         }
         DidCommand::Web(DidWebCommand::Create { location, key, output, force }) => {
             let name = key.key;

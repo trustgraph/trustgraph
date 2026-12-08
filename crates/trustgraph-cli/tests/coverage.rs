@@ -33,6 +33,7 @@ const COVERED: &[(&str, &str)] = &[
     ("add", "cli.rs store_and_query"),
     ("query", "cli.rs store_and_query"),
     ("lens", "cli.rs lens_and_rollups"),
+    ("did forget", "did.rs did_forget_drops_a_cached_log_the_honest_one_does_not_extend"),
     ("did resolve", "did.rs resolve_other_dids"),
     ("did show", "did.rs did_webvh_identity_signs_and_verifies_over_https"),
     ("did web create", "did.rs did_web_identity"),

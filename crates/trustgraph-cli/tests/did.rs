@@ -654,6 +654,45 @@ fn did_webvh_rotate_finishes_a_rotation_that_stopped_after_the_log() {
     assert_eq!(rotate("2026-04-01T00:00:00Z")[0]["version"], 4);
 }
 
+/// #292: when a log that the honest one does not extend was cached first,
+/// the refusal names `trust did forget`, which drops the cache entry so the
+/// honest log is taken.
+#[test]
+fn did_forget_drops_a_cached_log_the_honest_one_does_not_extend() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let log = env.file("did.jsonl");
+    let log = log.to_str().unwrap();
+    let create = ["did", "webvh", "create", "--domain", "example.com"];
+    let did = env.json(&[&create[..], &["--version-time", "2026-01-01T00:00:00Z", "-o", log]].concat(), "")[0]["did"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let honest = env.file("honest.jsonl");
+    std::fs::write(&honest, env.read("did.jsonl")).unwrap();
+    // The cache holds a log the honest one does not extend.
+    env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
+    env.run(&["--offline", "did", "resolve", &did, "--log", log], "");
+    let honest = honest.to_str().unwrap();
+    env.cmd()
+        .args(["--offline", "did", "resolve", &did, "--log", honest])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"versionNumber\":2"))
+        .stderr(predicate::str::contains(format!("trust did forget {did}")));
+
+    assert_eq!(env.json(&["did", "forget", &did], ""), [serde_json::json!({ "did": did, "forgotten": true })]);
+    assert_eq!(env.json(&["did", "forget", &did], ""), [serde_json::json!({ "did": did, "forgotten": false })]);
+    env.cmd()
+        .args(["--offline", "did", "resolve", &did])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not in the cache"));
+    let resolved = env.json(&["--offline", "did", "resolve", &did, "--log", honest], "");
+    assert_eq!(resolved[0]["didDocumentMetadata"]["versionNumber"], 1);
+    env.cmd().args(["did", "forget", "not-a-did"]).assert().failure();
+}
+
 /// The published file is replaced whole, never rewritten in place (#289):
 /// another name for the old file (a hard link here; a web server's open
 /// copy in practice) keeps the old bytes, and no temporary file is left.

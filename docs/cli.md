@@ -133,6 +133,15 @@ lens use it from then on. An unsigned copy added after a signed one is not
 added and changes nothing. The store is never rewritten: both lines stay in
 `atoms.ndjson`.
 
+When one atom was signed twice (two different credentials, one atom ID),
+the second is stored too and reported as added, but the atom keeps one
+record, the first. A signed `replaces` withdraws only the credential it
+names ([protocol](protocol.md) §6), so the lens keeps the atom until every
+one of its credentials is replaced. With `--signed-only`, a credential
+other than the record's counts only when it verifies; one that does not is
+ignored with a warning. `trust publish` ships one credential per atom, one
+that is not replaced when there is one, so a follower's lens matches yours.
+
 ### Reading the store
 
 **`trust query`**
@@ -174,6 +183,12 @@ added and changes nothing. The store is never rewritten: both lines stay in
 | `--version-id <VERSION_ID>` | `did:webvh`: resolve the version with this `versionId` |
 | `--version-number <VERSION_NUMBER>` | `did:webvh`: resolve this version number |
 | `--version-time <VERSION_TIME>` | `did:webvh`: resolve the version in force at this time (RFC 3339) |
+
+**`trust did forget DID`** takes no flags: it drops the DID's entry from the
+DID cache (`cache/did/` in the trust home) and prints
+`{"did": …, "forgotten": true|false}`. Use it when a forked `did:webvh` log
+was cached first and the honest one is refused as not extending it
+([identity](identity.md)).
 
 **`trust did web create`** and **`trust did webvh create`**
 
