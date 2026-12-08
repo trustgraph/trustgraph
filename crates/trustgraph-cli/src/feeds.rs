@@ -17,8 +17,9 @@ use trustgraph_core::feed::{ATOMS_FILE, INDEX_FILE, WELL_KNOWN_DIR};
 
 /// The largest `index.json` we will read.
 const INDEX_LIMIT: u64 = 1024 * 1024;
-/// The largest `atoms.ndjson` we will read.
-const ATOMS_LIMIT: u64 = 256 * 1024 * 1024;
+/// The largest `atoms.ndjson` we will read: tens of thousands of atoms,
+/// each verified and kept in memory (#277).
+const ATOMS_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// Where a feed's `index.json` lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +138,9 @@ fn authority(input: &str) -> (usize, &str) {
 fn userinfo(input: &str) -> Option<(usize, usize)> {
     let (start, mut authority) = authority(input);
     let scheme = &input[..start];
-    if let Some(drive) = authority.get(..2).filter(|d| is_drive(scheme, d) && authority[2..].starts_with('\\')) {
+    if let Some((drive, _)) =
+        authority.split_at_checked(2).filter(|(drive, rest)| is_drive(scheme, drive) && rest.starts_with('\\'))
+    {
         authority = drive;
     }
     if let Some(at) = authority.rfind('@') {
@@ -707,7 +710,11 @@ mod tests {
     fn a_drive_is_no_path_off_windows() {
         // A drive is read only on Windows: elsewhere `file://u:/pw/@host/x`
         // is user `u` and password `/pw/`, refused and hidden.
-        for (input, shown) in [("file://u:/pw/@host/x", "file://***@host/x"), ("file://C:/x/@y", "file://***@y")] {
+        for (input, shown) in [
+            ("file://u:/pw/@host/x", "file://***@host/x"),
+            ("file://C:/x/@y", "file://***@y"),
+            (r"file://C:\x\@y", "file://***@y"),
+        ] {
             let err = format!("{:#}", Location::parse(input).expect_err(input));
             assert!(err.contains("user name or password") && err.contains(shown), "{input}: {err}");
             assert!(!err.contains("pw") && !err.contains("u:/") && !err.contains("C:/"), "{input}: {err}");

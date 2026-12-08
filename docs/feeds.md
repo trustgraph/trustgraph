@@ -52,6 +52,8 @@ the feed's owner: a feed only carries its owner's own statements. To pass on
 what others say, sign rollups (`trust lens --rollup | trust sign`).
 
 Blank lines are ignored. Duplicate atoms are dropped when publishing.
+A line may be at most 64 KiB, and a feed at most 1,000,000 atoms; `trust`
+reads at most 64 MiB of `atoms.ndjson`.
 
 ## `index.json`
 
@@ -126,6 +128,9 @@ whole feed, and nothing from it is stored.
 4. Every line of `atoms.ndjson` is a signed v1 Trust Atom credential whose
    proof verifies and whose issuer is the owner.
 5. The number of atoms equals `atomCount`.
+
+No line may be over 64 KiB (checked before any line is parsed), and
+`atomCount` may be at most 1,000,000.
 
 The digest check (3) catches any change to the atoms file after the index
 was signed. The per-atom check (4) means even a re-signed index can't vouch

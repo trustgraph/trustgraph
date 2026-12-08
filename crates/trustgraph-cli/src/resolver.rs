@@ -75,11 +75,11 @@ pub struct Resolver {
 impl Resolver {
     pub fn new(home: &Home, offline: bool) -> Result<Self> {
         let origin_override = std::env::var(ORIGIN_OVERRIDE_ENV).ok().filter(|o| !o.is_empty());
-        if let Some(origin) = &origin_override {
-            let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"];
-            if !loopback.iter().any(|prefix| origin.starts_with(prefix)) {
-                bail!("{ORIGIN_OVERRIDE_ENV} must be a loopback http:// origin (it is for tests)");
-            }
+        if origin_override.as_deref().is_some_and(|origin| !is_loopback_origin(origin)) {
+            bail!(
+                "{ORIGIN_OVERRIDE_ENV} must be a loopback http:// origin, such as http://127.0.0.1:8080, with no \
+                 user name or path (it is for tests)"
+            );
         }
         Ok(Self {
             home: home.clone(),
@@ -181,10 +181,9 @@ impl Resolver {
             }
             Ok(doc)
         };
-        let fresh = |c: &Cached| Timestamp::now().duration_since(c.fetched) < WEB_TTL;
-        let cached = self.cached(did, fresh, |c| parse(&c.body).map(|_| ()))?;
-        if let Some(entry) = cached {
-            return Ok(Resolved::Document(Box::new(parse(&entry.body)?)));
+        let fresh = |c: &Cached, _: &DidDocument| Timestamp::now().duration_since(c.fetched) < WEB_TTL;
+        if let Some(document) = self.cached(did, fresh, |c| parse(&c.body))? {
+            return Ok(Resolved::Document(Box::new(document)));
         }
         let url = did.parse::<WebDid>()?.document_url();
         self.fetched.borrow_mut().insert(did.to_owned());
@@ -196,14 +195,19 @@ impl Resolver {
     }
 
     fn resolve_webvh(&self, did: &str) -> Result<DidLog> {
-        let verify = |c: &Cached| webvh::verify_log(did, &c.body, c.witness.as_deref(), Some(Timestamp::now()));
-        let fresh = |c: &Cached| {
-            let ttl = verify(c).map_or(0, |log| log.parameters().ttl);
-            Timestamp::now().duration_since(c.fetched)
-                < SignedDuration::from_secs(i64::try_from(ttl).unwrap_or(i64::MAX))
+        let verify = |c: &Cached| {
+            #[cfg(test)]
+            tests::VERIFIED_LOGS.with(|n| n.set(n.get() + 1));
+            webvh::verify_log(did, &c.body, c.witness.as_deref(), Some(Timestamp::now()))
         };
-        if let Some(entry) = self.cached(did, fresh, |c| verify(c).map(|_| ()).map_err(Into::into))? {
-            return Ok(verify(&entry)?);
+        // A cached log is verified once per lookup (#274): its freshness
+        // reads the TTL from the log already verified.
+        let fresh = |c: &Cached, log: &DidLog| {
+            Timestamp::now().duration_since(c.fetched)
+                < SignedDuration::from_secs(i64::try_from(log.parameters().ttl).unwrap_or(i64::MAX))
+        };
+        if let Some(log) = self.cached(did, fresh, |c| verify(c).map_err(Into::into))? {
+            return Ok(log);
         }
         let web: WebDid = did.parse()?;
         let url = web.document_url();
@@ -268,19 +272,20 @@ impl Resolver {
             .filter(|c| c.did == did)
     }
 
-    /// A usable cache entry: a fresh one, or (offline) any valid one.
-    /// Online with a stale entry, returns `None` so the DID is fetched again.
-    fn cached(
+    /// What a usable cache entry holds, as `valid` read it (once): a fresh
+    /// entry, or (offline) any valid one. Online with a stale entry, returns
+    /// `None` so the DID is fetched again.
+    fn cached<T>(
         &self,
         did: &str,
-        fresh: impl Fn(&Cached) -> bool,
-        valid: impl Fn(&Cached) -> Result<()>,
-    ) -> Result<Option<Cached>> {
-        let entry = self.read_cache(did).filter(|c| valid(c).is_ok());
+        fresh: impl Fn(&Cached, &T) -> bool,
+        valid: impl Fn(&Cached) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let entry = self.read_cache(did).and_then(|c| valid(&c).ok().map(|value| (c, value)));
         let bypass = self.bypass_cache.borrow_mut().remove(did);
         match entry {
             Some(_) if bypass && !self.offline => Ok(None),
-            Some(entry) if self.offline || fresh(&entry) => Ok(Some(entry)),
+            Some((entry, value)) if self.offline || fresh(&entry, &value) => Ok(Some(value)),
             None if self.offline => bail!(
                 "offline: {did} is not in the cache (resolve it once online, or use `trust did resolve {did} --log FILE`)"
             ),
@@ -428,6 +433,18 @@ impl Resolver {
 /// Whether `new` extends `old`: it holds every version of `old`, with the
 /// same version id (`<number>-<entryHash>`) at the same place. Each entry
 /// hash covers the one before it, so this pins the whole shared history.
+/// True if `origin` is a loopback `http://` origin: a scheme, a host of
+/// `127.0.0.1`, `localhost` or `[::1]` and an optional port, and nothing
+/// else (no user name, which could hide another host, and no path) (#277).
+fn is_loopback_origin(origin: &str) -> bool {
+    let Ok(uri) = origin.parse::<ureq::http::Uri>() else { return false };
+    let Some(authority) = uri.authority() else { return false };
+    uri.scheme_str() == Some("http")
+        && origin.strip_prefix("http://") == Some(authority.as_str())
+        && !authority.as_str().contains('@')
+        && matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]")
+}
+
 fn extends(new: &DidLog, old: &DidLog) -> bool {
     new.versions.len() >= old.versions.len()
         && old
@@ -443,6 +460,12 @@ mod tests {
 
     use super::*;
     use trustgraph_core::Keypair;
+
+    thread_local! {
+        /// How many times this thread verified a `did:webvh` log in
+        /// [`Resolver::resolve_webvh`].
+        pub(super) static VERIFIED_LOGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// A fork of the cached log, the same length but with a different last
     /// version, does not replace it, through `add_webvh_log` (the path a
@@ -500,5 +523,43 @@ mod tests {
         assert!(matches!(*looked_up, Resolved::Log(_)));
         assert!(!Rc::ptr_eq(&looked_up, &first), "a new resolver has its own memo");
         assert!(Rc::ptr_eq(&looked_up, &hit), "the memo keeps the first lookup's value, not a copy");
+    }
+
+    /// A lookup that reads a `did:webvh` log from the cache verifies it once,
+    /// not once to check it, again for its TTL and again to return it (#274).
+    #[test]
+    fn a_cached_webvh_log_is_verified_once_per_lookup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let keypair = Keypair::from_seed(&[9; 32]);
+        let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
+        Resolver::new(&home, true).unwrap().add_webvh_log(&did, log, None).unwrap();
+        for offline in [true, false] {
+            let resolver = Resolver::new(&home, offline).unwrap();
+            VERIFIED_LOGS.with(|n| n.set(0));
+            assert!(matches!(*resolver.resolve(&did).unwrap(), Resolved::Log(_)), "offline: {offline}");
+            assert_eq!(VERIFIED_LOGS.with(std::cell::Cell::get), 1, "offline: {offline}");
+        }
+    }
+
+    /// Only a loopback `http://` origin, with no user name or path, may
+    /// stand in for a DID's host (#277).
+    #[test]
+    fn the_test_origin_must_be_loopback_with_no_user_name() {
+        for good in ["http://127.0.0.1:8080", "http://localhost:1", "http://[::1]:9", "http://localhost"] {
+            assert!(is_loopback_origin(good), "{good}");
+        }
+        for bad in [
+            "http://localhost:@evil.example",
+            "http://127.0.0.1:x@evil.example",
+            "http://localhost@evil.example:80",
+            "http://127.0.0.1.evil.example:80",
+            "https://127.0.0.1:8080",
+            "http://127.0.0.1:8080/path",
+            "http://evil.example",
+            "127.0.0.1:8080",
+        ] {
+            assert!(!is_loopback_origin(bad), "{bad}");
+        }
     }
 }
