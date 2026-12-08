@@ -367,9 +367,14 @@ fn with_implicit_services(state: &Json) -> Result<Json> {
         .entry("service")
         .or_insert_with(|| json!([]));
     let services = services.as_array_mut().ok_or_else(|| invalid("`service` is not an array"))?;
+    // `#name` or `{id}#name`, compared by slice: formatting either string
+    // per entry copied the `id` once per service (#459).
     let defined = |services: &[Json], name: &str| {
         services.iter().any(|s| {
-            s.get("id").and_then(Json::as_str).is_some_and(|i| i == format!("#{name}") || i == format!("{id}#{name}"))
+            s.get("id")
+                .and_then(Json::as_str)
+                .and_then(|i| i.strip_suffix(name)?.strip_suffix('#'))
+                .is_some_and(|prefix| prefix.is_empty() || prefix == id)
         })
     };
     if !defined(services, "files") {
@@ -1385,5 +1390,60 @@ mod tests {
         let short = verify_witnesses(&[], "{}").unwrap_err().to_string();
         assert!(short.starts_with("invalid DID: did-witness.json is not a JSON array: "), "{short}");
         assert!(!short.contains('…'), "{short}");
+    }
+
+    /// The services [`with_implicit_services`] adds to a document with
+    /// these service IDs: by name, in order.
+    fn implicit_services_added(id: &str, service_ids: &[String]) -> Vec<String> {
+        let services: Vec<Json> = service_ids.iter().map(|s| json!({ "id": s })).collect();
+        let doc = with_implicit_services(&json!({ "id": id, "service": services })).unwrap();
+        doc["service"].as_array().unwrap()[service_ids.len()..]
+            .iter()
+            .map(|s| s["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Compared by slice, a service still counts as `#files` or `#whois`
+    /// exactly when it did as `#{name}` or `{id}#{name}`: the same services
+    /// are added for IDs that only nearly match (#459).
+    #[test]
+    fn implicit_services_are_added_as_the_formatted_compare_did() {
+        let id = format!("did:webvh:Qm{}:example.com:dids", "1".repeat(44));
+        let formatted =
+            |service_id: &str, name: &str| service_id == format!("#{name}") || service_id == format!("{id}#{name}");
+        let candidates = [
+            "#files".to_owned(),
+            format!("{id}#files"),
+            "#whois".to_owned(),
+            format!("{id}#whois"),
+            "files".to_owned(),
+            "#file".to_owned(),
+            "##files".to_owned(),
+            "#files#".to_owned(),
+            "#filesx".to_owned(),
+            "x#files".to_owned(),
+            format!("{id}files"),
+            format!("{id}##files"),
+            format!("{id}x#files"),
+            format!("{id}/#whois"),
+            format!("{}#whois", &id[..id.len() - 1]),
+            format!("x{id}#whois"),
+            format!("{id}#whois#"),
+            String::new(),
+            "#".to_owned(),
+            id.clone(),
+        ];
+        for candidate in &candidates {
+            let expected: Vec<String> = ["files", "whois"]
+                .into_iter()
+                .filter(|name| !formatted(candidate, name))
+                .map(|n| format!("#{n}"))
+                .collect();
+            assert_eq!(implicit_services_added(&id, std::slice::from_ref(candidate)), expected, "{candidate}");
+        }
+        assert_eq!(implicit_services_added(&id, &[]), ["#files", "#whois"]);
+        assert_eq!(implicit_services_added(&id, &["#files".to_owned(), format!("{id}#whois")]), Vec::<String>::new());
+        let not_a_string = with_implicit_services(&json!({ "id": id, "service": [{ "id": 1 }] })).unwrap();
+        assert_eq!(not_a_string["service"].as_array().unwrap().len(), 3);
     }
 }
