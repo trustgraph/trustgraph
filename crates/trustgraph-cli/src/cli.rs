@@ -726,7 +726,7 @@ fn is_name(s: &str) -> bool {
 
 /// At most 64 bytes, all ASCII letters, digits, `-` and `_`: the length and
 /// characters both [`is_name`] and [`is_legacy_name`] allow.
-fn has_name_chars(s: &str) -> bool {
+pub(crate) fn has_name_chars(s: &str) -> bool {
     s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 

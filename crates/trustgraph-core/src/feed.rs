@@ -353,7 +353,18 @@ pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<Verifi
             line.len()
         )));
     }
+    // Count the lines before any is parsed (#313): each one is parsed and
+    // its signature checked, so a feed with more lines than its signed
+    // `atomCount` is refused without that work.
+    let count = lines().count();
+    if count != parsed.atom_count {
+        return Err(Error::Verification(format!(
+            "{INDEX_FILE} says {} atoms, {ATOMS_FILE} has {count}",
+            parsed.atom_count
+        )));
+    }
 
+    // One record per line, or an error: the count above stays exact.
     let mut records = Vec::new();
     for (n, line) in lines() {
         let at = |e: Error| match e {
@@ -363,13 +374,6 @@ pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<Verifi
         let json = crate::json::from_str(line).map_err(|e| at(e.into()))?;
         let atom = verify_atom(&json, owner).map_err(at)?;
         records.push(Record { id: atom.id().map_err(at)?, atom, credential: Some(json) });
-    }
-    if records.len() != parsed.atom_count {
-        return Err(Error::Verification(format!(
-            "{INDEX_FILE} says {} atoms, {ATOMS_FILE} has {}",
-            parsed.atom_count,
-            records.len()
-        )));
     }
     let owner = parsed.owner.clone();
     Ok(VerifiedFeed { index: parsed, owner, records })
@@ -650,6 +654,41 @@ mod tests {
         let edge = format!("{}\n", "x".repeat(MAX_ATOM_LINE));
         assert!(!verify(&index_for(&edge, 1), &edge).unwrap_err().to_string().contains("over the limit"));
         assert!(!verify(&index_for("", MAX_ATOM_COUNT), "").unwrap_err().to_string().contains("at most"));
+    }
+
+    /// The lines are counted against `atomCount` before any is parsed or
+    /// its signature checked (#313): none of these lines is JSON, so only
+    /// the count can refuse them. Both entry points, `verify` and
+    /// `verify_with`, refuse with the count error.
+    #[test]
+    fn rejects_a_wrong_count_before_parsing() {
+        let owner = alice();
+        let index_for = |atoms: &str, count: usize| {
+            let index = FeedIndex {
+                owner: owner.did().to_string(),
+                updated: at(),
+                atom_count: count,
+                atoms_digest: digest(atoms),
+            };
+            sign_index(&index, &owner).unwrap()
+        };
+        let resolved = Resolved::did_key(&owner.did());
+        let atoms = "{oops\n\n{oops\n{oops\n";
+        for (count, says) in [(1, "says 1 atoms, atoms.ndjson has 3"), (5, "says 5 atoms, atoms.ndjson has 3")] {
+            let index = index_for(atoms, count);
+            for err in [verify(&index, atoms).unwrap_err(), verify_with(&index, atoms, &resolved).unwrap_err()] {
+                assert!(matches!(err, Error::Verification(_)), "{err}");
+                assert!(err.to_string().contains(says), "{err}");
+            }
+        }
+        // A signed feed with an extra line that is not JSON: the count refuses it.
+        let feed = feed();
+        let extra = format!("{}{{oops\n", feed.atoms);
+        let err = verify(&index_for(&extra, 2), &extra).unwrap_err().to_string();
+        assert!(err.contains("says 2 atoms, atoms.ndjson has 3"), "{err}");
+        // With the right count, the same bad line is the error.
+        let err = verify(&index_for(&extra, 3), &extra).unwrap_err().to_string();
+        assert!(err.contains("atoms.ndjson line 3"), "{err}");
     }
 
     /// Publishing refuses a credential whose line would be over

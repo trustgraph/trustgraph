@@ -129,8 +129,9 @@ whole feed, and nothing from it is stored.
    proof verifies and whose issuer is the owner.
 5. The number of atoms equals `atomCount`.
 
-No line may be over 64 KiB (checked before any line is parsed), and
-`atomCount` may be at most 1,000,000.
+No line may be over 64 KiB, and `atomCount` may be at most 1,000,000.
+Both, and the count of non-blank lines against `atomCount` (5), are
+checked before any line is parsed or its signature checked.
 
 The digest check (3) catches any change to the atoms file after the index
 was signed. The per-atom check (4) means even a re-signed index can't vouch
