@@ -70,7 +70,7 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 | `-v`, `--value <VALUE>` | Trust value from -1 through 0 to 1, or `RATING/BEST` |
 | `-c`, `--content <CONTENT>` | What the trust is about: a topic or comma-separated tags |
 | `-s`, `--source <SOURCE>` | Who is rating, as an absolute URI (default: the DID of `--key`) |
-| `--replaces <CREDENTIAL_ID>` | The credential this atom supersedes (from `trust id --credential`) |
+| `--replaces <CREDENTIAL_ID>` | The credential this atom supersedes (from `trust id --credential`), named as `trust publish` ships it |
 | `-e`, `--extra <KEY=VALUE>` | Extra fields (repeatable) |
 | `--timestamp <TIMESTAMP>` | Timestamp, RFC 3339 (default: now) |
 | `--no-timestamp` | Leave out the timestamp (signed atoms always have one) |
@@ -169,6 +169,15 @@ signed it: when the store kept a copy with other proof-set members, they
 are dropped and the issuer's proof is shipped alone. A withdrawn credential
 whose issuer's proof alone no `replaces` names (its issuer signed it with a
 larger proof set, and that set was replaced) is not shipped at all.
+
+`trust atom --replaces` names a credential as `trust publish` ships it:
+given the ID of a stored copy with other proof-set members, it names the
+issuer's proof alone instead, with a note on stderr, so a follower (who
+holds that form) sees the credential withdrawn too. A `replaces` that names
+a copy the store skipped or did not add (another tool may write one) still
+withdraws the credential the store holds with the copy's signature. The
+store knows such a copy's ID from a line in `atoms.ndjson`, or within the
+command that saw it: a copy that was not added is not written.
 
 ### Reading the store
 

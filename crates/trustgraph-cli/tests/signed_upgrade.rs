@@ -558,3 +558,82 @@ fn publish_ships_no_stripped_form_of_a_replaced_larger_proof_set() {
     bob.run(&["follow", dir.path().to_str().unwrap()], "");
     assert_eq!(typo_in_lens(&bob), [false, false]);
 }
+
+/// #354: Alice's store holds a junk copy `[P, Junk]` of her rating before
+/// the rating itself (not stored: same signature), so `publish` ships the
+/// rating as she signed it and Bob holds that. She then replaces it, by the
+/// copy's ID (what `trust id --credential` gives for the copy she holds) or
+/// by the rating's own, and publishes again. After Bob's next pull the
+/// rating is withdrawn for him as for her: `trust atom --replaces` names
+/// the form `publish` ships.
+#[test]
+fn a_replaces_by_a_held_copys_id_withdraws_the_rating_a_follower_holds() {
+    for by_copy in [true, false] {
+        let (alice, bob) = (User::new(), User::new());
+        let typo = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+        let mut copy: Json = serde_json::from_str(&typo).unwrap();
+        copy["proof"] = json!([copy["proof"], { "type": "Junk" }]);
+        let copy = format!("{copy}\n");
+        let added = [&copy, &typo].map(|c| alice.json_lines(&["add"], c)[0]["added"].clone());
+        assert_eq!(added, [true, false], "the copy is the atom's record");
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        alice.run(&["publish", "--out", out], "");
+        bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+        bob.run(&["follow", out], "");
+        assert!(bob.targets(&["lens", "--topic", "sushi", "--signed-only"]).contains(&TYPO.to_owned()));
+
+        let named = alice.run(&["id", "--credential"], if by_copy { &copy } else { &typo });
+        let replacing = alice
+            .cmd()
+            .args(["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", named.trim(), "--sign"])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let stderr = String::from_utf8(replacing.stderr).unwrap();
+        assert_eq!(stderr.contains("note: --replaces names"), by_copy, "{stderr}");
+        let fixed = String::from_utf8(replacing.stdout).unwrap();
+        let shipped_id = alice.run(&["id", "--credential"], &typo);
+        let fixed_json: Json = serde_json::from_str(&fixed).unwrap();
+        assert_eq!(
+            fixed_json["credentialSubject"]["replaces"].as_str().map(|r| r.ends_with(shipped_id.trim())),
+            Some(true),
+            "names the rating as shipped: {fixed}"
+        );
+        alice.run(&["add"], &fixed);
+        for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+            assert_eq!(alice.targets(args), [FIXED], "by_copy {by_copy}, {args:?}");
+        }
+
+        alice.run(&["publish", "--out", out], "");
+        bob.run(&["pull"], "");
+        assert_eq!(typo_in_lens(&bob), [false, false], "by_copy {by_copy}");
+    }
+}
+
+/// #354: a `replaces` an older tool wrote, naming a junk copy's ID, still
+/// withdraws the rating a follower holds as signed, when the follower's
+/// store skipped that copy (a line from before #341): the store notes the
+/// copy's ID as naming the signature it holds.
+#[test]
+fn a_replaces_of_a_copy_the_store_skipped_withdraws_the_held_rating() {
+    let (alice, bob) = (User::new(), User::new());
+    let typo = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let mut copy: Json = serde_json::from_str(&typo).unwrap();
+    copy["proof"] = json!([copy["proof"], { "type": "Junk" }]);
+    let copy_id = alice.run(&["id", "--credential"], &format!("{copy}\n"));
+    // Alice's store holds neither, so the copy's ID is named as it is.
+    let fixed =
+        alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", copy_id.trim(), "--sign"], "");
+
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    bob.run(&["add"], &format!("{typo}{fixed}"));
+    assert_eq!(typo_in_lens(&bob), [true, true], "Bob never saw the copy");
+    let held = fs::read_to_string(bob.store()).unwrap();
+    let mut line: Json = serde_json::from_str(held.lines().find(|l| l.contains(TYPO)).unwrap()).unwrap();
+    line["credential"] = copy;
+    fs::write(bob.store(), format!("{held}{line}\n")).unwrap();
+    assert_eq!(typo_in_lens(&bob), [false, false]);
+}

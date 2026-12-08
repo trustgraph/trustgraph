@@ -13,7 +13,7 @@ use trustgraph_core::did;
 use trustgraph_core::export::ijv::{CsvOptions, Negative};
 use trustgraph_core::render::{self, GraphFormat, RenderOptions};
 use trustgraph_core::{
-    Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed, record,
+    ContentId, Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed, record,
 };
 
 use crate::cli::{
@@ -128,7 +128,7 @@ fn atom<W: Write>(home: &Home, args: AtomArgs, out: &mut Output<W>) -> Result<Ou
     let mut atom = TrustAtom::new(source, contacts.resolve(&args.target)?);
     atom.content = args.content;
     atom.value = args.value;
-    atom.replaces = args.replaces;
+    atom.replaces = args.replaces.map(|named| replaces_as_shipped(home, &atom.source, named)).transpose()?;
     atom.extra = args.extra.into_iter().collect();
     if !args.no_timestamp {
         atom.timestamp = Some(args.timestamp.unwrap_or_else(now));
@@ -414,7 +414,65 @@ fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> 
             ),
         }
     }
-    not_replaced(store, &Supersession::new(replacing), records, None)
+    not_replaced(store, &supersession(store, replacing)?, records, None)
+}
+
+/// [`Supersession::new`] for these signed (verified) atoms, read against
+/// `store`: a `replaces` naming a copy the store refused or skipped for
+/// holding its signature already ([`Store::held_copy`]) names the
+/// credential the store holds with that signature too (#354), so older
+/// tools' `replaces` of a copy's ID still withdraw it.
+///
+/// # Errors
+///
+/// Fails only if a credential cannot be serialized.
+fn supersession<'a>(store: &Store, signed: impl IntoIterator<Item = &'a TrustAtom>) -> Result<Supersession> {
+    let signed: Vec<&TrustAtom> = signed.into_iter().collect();
+    let mut held = Vec::new();
+    for atom in &signed {
+        if let Some(credential) = atom.replaces.as_ref().and_then(|id| store.held_copy(id)) {
+            let mut naming = (*atom).clone();
+            naming.replaces = Some(credential::credential_id(credential)?);
+            held.push(naming);
+        }
+    }
+    Ok(Supersession::new(signed.into_iter().chain(&held)))
+}
+
+/// The ID `trust atom --replaces` names for `named` (#354): the ID of the
+/// credential as `trust publish` ships it, its issuer's proof alone, when
+/// `source`'s stored credential with the ID `named` (or the one the store
+/// holds instead of a copy with that ID) carries other proof members. A
+/// follower holds that form, so a `replaces` of the copy's ID would
+/// withdraw nothing there. Otherwise `named` as it is.
+fn replaces_as_shipped(home: &Home, source: &str, named: ContentId) -> Result<ContentId> {
+    let store = home.open_store()?;
+    let larger = |credential: &&Json| credential.get("proof").and_then(Json::as_array).is_some_and(|m| m.len() > 1);
+    let mine = Query { source: Some(source.to_owned()), ..Query::default() };
+    let mut found = store.held_copy(&named).filter(larger);
+    if found.is_none() {
+        for record in store.query(&mine) {
+            let Some(own) = &record.credential else { continue };
+            for held in std::iter::once(own).chain(store.other_credentials(&record.id)).filter(larger) {
+                if credential::credential_id(held)? == named {
+                    found = Some(held);
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+    }
+    let Some(shipped) = found.and_then(record::issuer_signed) else { return Ok(named) };
+    let id = credential::credential_id(&shipped)?;
+    if id != named {
+        eprintln!(
+            "note: --replaces names {id}, the credential {named} with its issuer's proof alone, as `trust publish` \
+             ships it"
+        );
+    }
+    Ok(id)
 }
 
 /// The records `supersession` has not replaced, by the core lens's rule
@@ -556,7 +614,7 @@ fn lens<W: Write>(home: &Home, offline: bool, args: LensArgs, out: &mut Output<W
     let current = match &check {
         Some(check) => {
             let signed = records.iter().filter(|r| r.is_signed()).map(|r| &r.atom);
-            not_replaced(&store, &Supersession::new(signed), &records, Some(check))?
+            not_replaced(&store, &supersession(&store, signed)?, &records, Some(check))?
         }
         None => current_unchecked(home, &store, &records)?,
     };
@@ -730,7 +788,7 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     // record's own, else the first other one not replaced (by its ID, or as a
     // copy of a replaced credential's signature, #341). A follower's lens
     // then matches the owner's.
-    let supersession = Supersession::new(records.iter().filter(|r| r.is_signed()).map(|r| &r.atom));
+    let supersession = supersession(&store, records.iter().filter(|r| r.is_signed()).map(|r| &r.atom))?;
     let (mut credentials, mut unsigned) = (Vec::new(), 0);
     for &record in &records {
         let Some(own) = &record.credential else {
