@@ -50,14 +50,14 @@ fn atom(did: &str, valid_from: &str) -> TrustAtom {
 /// that `created`: what the holder of the rotated-out key can make.
 fn signed_with_old_key(log: &DidLog, atom: &TrustAtom) -> Json {
     let old = log.document_at(Some(t(BEFORE_ROTATION))).unwrap();
-    did::sign_atom_as(atom, &key(1), &old, t(BEFORE_ROTATION)).unwrap()
+    did::sign_atom_as(atom, &key(1), old, t(BEFORE_ROTATION)).unwrap()
 }
 
 /// Verifies `credential` the way every caller does: against the document
 /// [`Resolved::document_for`] picks.
 fn verify(credential: &Json, log: &DidLog) -> Result<TrustAtom> {
     let resolved = Resolved::Log(log.clone());
-    did::verify_atom_with(credential, &resolved.document_for(credential)?)
+    did::verify_atom_with(credential, resolved.document_for(credential)?)
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn statements_dated_before_the_rotation_still_verify() {
     }
     // The new key signs statements dated after the rotation as before.
     let new = log.document_at(None).unwrap();
-    let credential = did::sign_atom_as(&atom(&did, NOW), &key(2), &new, t(NOW)).unwrap();
+    let credential = did::sign_atom_as(&atom(&did, NOW), &key(2), new, t(NOW)).unwrap();
     assert_eq!(verify(&credential, &log).unwrap(), atom(&did, NOW));
 }
 
@@ -124,7 +124,7 @@ fn did_key_credentials_are_unaffected() {
     assert_eq!(did::signed_at(&credential), Some(t("2099-01-01T00:00:00Z")));
     assert!(credential::verify_atom(&credential).is_ok());
     let resolved = Resolved::did_key(&did);
-    assert!(did::verify_atom_with(&credential, &resolved.document_for(&credential).unwrap()).is_ok());
+    assert!(did::verify_atom_with(&credential, resolved.document_for(&credential).unwrap()).is_ok());
 }
 
 #[test]
@@ -137,13 +137,13 @@ fn a_rotated_out_key_cannot_forward_date_a_feed_index() {
         atoms_digest: feed::digest(""),
     };
     let old = log.document_at(Some(t(BEFORE_ROTATION))).unwrap();
-    let forged = did::sign_as(&index.to_credential(), &key(1), &old, t(BEFORE_ROTATION)).unwrap();
+    let forged = did::sign_as(&index.to_credential(), &key(1), old, t(BEFORE_ROTATION)).unwrap();
     let err = feed::verify_with(&forged, "", &Resolved::Log(log.clone())).unwrap_err();
     assert!(matches!(err, Error::Verification(_)), "{err}");
 
     // Dated before the rotation, the same key's index verifies.
     let index = FeedIndex { updated: t(BEFORE_ROTATION), ..index };
-    let genuine = did::sign_as(&index.to_credential(), &key(1), &old, t(BEFORE_ROTATION)).unwrap();
+    let genuine = did::sign_as(&index.to_credential(), &key(1), old, t(BEFORE_ROTATION)).unwrap();
     assert!(feed::verify_with(&genuine, "", &Resolved::Log(log)).is_ok());
 }
 
@@ -204,7 +204,7 @@ fn a_proof_set_signed_before_the_did_existed_is_refused() {
     let (did, _, log) = rotated();
     let doc = log.document_at(Some(t(BEFORE_ROTATION))).unwrap();
     let early =
-        did::sign_atom_as(&atom(&did, "2025-01-01T00:00:00Z"), &key(1), &doc, t("2025-01-01T00:00:00Z")).unwrap();
+        did::sign_atom_as(&atom(&did, "2025-01-01T00:00:00Z"), &key(1), doc, t("2025-01-01T00:00:00Z")).unwrap();
     for credential in [early.clone(), in_proof_set(&early)] {
         let err = Resolved::Log(log.clone()).document_for(&credential).unwrap_err().to_string();
         assert!(err.contains("did not exist yet"), "{err}");
