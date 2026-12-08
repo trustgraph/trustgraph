@@ -169,6 +169,22 @@ pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// A link the checks refuse, or a read that fails.
 pub fn read_keeping(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    read_keeping_checked(path, cap, |_| Ok(()))
+}
+
+/// [`read_keeping`] that first passes the metadata of the file it opened,
+/// the one it then reads, to `check`, and returns its error: so a check
+/// such as [`check_owner`] is made on the file read, not on whatever was at
+/// `path` a moment before (#381).
+///
+/// # Errors
+///
+/// As [`read_keeping`], or the error `check` returns.
+pub fn read_keeping_checked(
+    path: &Path,
+    cap: u64,
+    check: impl FnOnce(&fs::Metadata) -> io::Result<()>,
+) -> io::Result<Option<Vec<u8>>> {
     let target = link_target(path)?;
     let meta = match fs::symlink_metadata(&target) {
         Ok(meta) => meta,
@@ -184,9 +200,11 @@ pub fn read_keeping(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let file = options.open(&target)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Ok(None);
     }
+    check(&meta)?;
     let mut bytes = Vec::new();
     file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= cap).then_some(bytes))

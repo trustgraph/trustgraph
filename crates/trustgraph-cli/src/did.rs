@@ -353,12 +353,14 @@ fn read_a_stray_next_key(home: &Home, name: &str) -> Result<Option<Vec<u8>>> {
         Err(e) => return Err(e).with_context(|| format!("reading {}", from.display())),
         Ok(_) => {}
     }
-    // One another user owns is not copied, so not made the caller's (#381).
+    // One another user owns is not copied, so not made the caller's (#381):
+    // checked on the file opened, the one read.
     #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(&from) {
-        crate::io::check_owner(&from, &meta)?;
-    }
-    let read = crate::io::read_keeping(&from, KEY_FILE_CAP).with_context(|| format!("reading {}", from.display()))?;
+    let check = |meta: &fs::Metadata| crate::io::check_owner(&from, meta);
+    #[cfg(not(unix))]
+    let check = |_: &fs::Metadata| -> std::io::Result<()> { Ok(()) };
+    let read = crate::io::read_keeping_checked(&from, KEY_FILE_CAP, check)
+        .with_context(|| format!("reading {}", from.display()))?;
     match read {
         Some(bytes) => Ok(Some(bytes)),
         None => {
