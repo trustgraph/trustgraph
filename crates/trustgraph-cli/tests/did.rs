@@ -968,3 +968,40 @@ fn did_web_create_force_moves_the_old_identity_aside() {
     assert!(!env.file("dids/default.next.key.json").exists());
     assert_eq!(env.json(&["did", "show"], "")[0]["did"], "did:web:example.org");
 }
+
+/// Unpadded base64url (RFC 4648 §5), as in a JWS.
+fn base64url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let byte = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let n = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for i in 0..=chunk.len() {
+            text.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+        }
+    }
+    text
+}
+
+/// #344 (S-11): `trust verify`'s stdout JSON `error` for a vc+jwt, from an
+/// issuer whose DID it resolves, escapes what the JWT put in it: core echoes
+/// an unknown `alg` as it is.
+#[test]
+fn control_characters_in_a_vc_jwt_never_reach_verify_stdout() {
+    assert_eq!(base64url(b"{\"a\":1}"), "eyJhIjoxfQ");
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    env.server.publish("/.well-known/did.json", env.read("did.json"));
+    let atom = env.run(&["atom", "-t", "https://sushi.example", "-v", "1", "--sign"], "");
+    let jwt = env.run(&["convert", "--to", "vc-jwt"], &atom);
+    let (_, rest) = jwt.trim().split_once('.').unwrap();
+    let header = serde_json::json!({ "alg": "\u{9b}2K\u{202e}", "typ": "vc+jwt", "kid": "did:web:example.com#key-1" });
+    let jwt = format!("{}.{rest}", base64url(header.to_string().as_bytes()));
+    let output = env.cmd().arg("verify").write_stdin(jwt).output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let result: Json = serde_json::from_str(stdout.trim()).unwrap();
+    assert!(result["error"].as_str().unwrap().contains(r"\u{9b}2K\u{202e}"), "{result}");
+    assert!(!stdout.contains('\u{9b}') && !stdout.contains('\u{202e}'), "{stdout:?}");
+}
