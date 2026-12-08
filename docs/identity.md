@@ -337,8 +337,9 @@ its secret key. So is an identity record (`dids/NAME.json`) that another
 user owns: they may have chosen the DID it names. Commands that use it stop
 with an error naming it, and `trust key list` skips a key file with a
 warning; have it removed. A key file or identity record that is not a
-regular file (a FIFO, a device, a directory) is refused the same way, with
-an error naming it: `trust` never waits on a FIFO there. A key file
+regular file (a FIFO, a device, a directory) is refused, with an error
+naming it, by `trust key list` too: `trust` never waits on a FIFO there.
+A key file
 is written whole: `trust` writes a temporary file (`.NAME.json.*.tmp`)
 beside it, syncs it, and renames it over the old one,
 so a crash or a full disk during `--force` leaves the old key as it was.
