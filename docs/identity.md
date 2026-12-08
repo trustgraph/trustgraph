@@ -254,7 +254,9 @@ away. A key file is written whole: `trust` writes a temporary file
 (`.NAME.json.*.tmp`) beside it, syncs it, and renames it over the old one,
 so a crash or a full disk during `--force` leaves the old key as it was.
 On Unix `trust` then syncs the directory, so the new key survives a power
-loss once the command succeeds. A crash between creating the temporary file
+loss once the command succeeds. A file system that cannot sync a directory
+(some FUSE, SMB and VirtualBox shared-folder mounts) gets a warning instead
+of an error: the file was written. A crash between creating the temporary file
 and the rename can leave `.NAME.json.*.tmp` behind in `keys/` or `dids/`:
 it is `0600` and holds the new secret, no `trust` command reads it, and it
 is safe to delete. If a key file is a symbolic link, `--force` replaces the

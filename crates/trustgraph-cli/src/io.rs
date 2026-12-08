@@ -96,7 +96,8 @@ pub enum FileMode {
 /// Writes a file whole or not at all. The bytes go to a new temporary file
 /// in the same directory (see [`create_temp`]), which is synced and then
 /// renamed over `path`; on Unix the directory is then synced too, so the
-/// rename survives a power loss. A crash or a full disk leaves the old file
+/// rename survives a power loss (where the file system can sync a
+/// directory: see [`synced`]). A crash or a full disk leaves the old file
 /// as it was, and a reader that already has the old file open keeps reading
 /// the old bytes. The temporary file is removed on any error, but a crash
 /// between its creation and the rename leaves it behind.
@@ -109,7 +110,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()>
         let _ = fs::remove_file(&temp);
     }
     result?;
-    sync_parent(path)
+    synced(path, sync_parent(path))
+}
+
+/// The result of syncing `path`'s directory after the rename: the file is
+/// already replaced (see #287). A file system that cannot sync a directory
+/// (`EINVAL` or `ENOTSUP`, as on some FUSE, SMB or vboxsf mounts) gets one
+/// warning on stderr, and the write succeeds. Any other error says that the
+/// file was written.
+fn synced(path: &Path, sync: io::Result<()>) -> io::Result<()> {
+    match sync {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {
+            eprintln!("warning: wrote {}, but could not sync its directory: {e}", path.display());
+            Ok(())
+        }
+        Err(e) => {
+            Err(io::Error::new(e.kind(), format!("wrote {}, but could not sync its directory: {e}", path.display())))
+        }
+    }
 }
 
 /// Syncs the directory holding `path`, so a rename into it is durable.
@@ -240,6 +259,26 @@ mod tests {
     fn sync_parent_accepts_a_bare_file_name() {
         sync_parent(Path::new("Cargo.toml")).unwrap();
         sync_parent(&std::env::temp_dir().join("x")).unwrap();
+    }
+
+    // A directory sync that the file system does not support is not an
+    // error: the file was already replaced (#287). Other errors are kept,
+    // and say that the file was written.
+    #[test]
+    fn a_directory_sync_is_best_effort_where_unsupported() {
+        let path = Path::new("keys/a.json");
+        assert!(synced(path, Ok(())).is_ok());
+        assert!(synced(path, Err(io::ErrorKind::Unsupported.into())).is_ok());
+        assert!(synced(path, Err(io::ErrorKind::InvalidInput.into())).is_ok());
+        #[cfg(unix)]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(22))).is_ok(), "EINVAL");
+        #[cfg(target_os = "linux")]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(95))).is_ok(), "ENOTSUP");
+        #[cfg(target_os = "macos")]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(45))).is_ok(), "ENOTSUP");
+        let e = synced(path, Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains("wrote keys/a.json, but could not sync its directory"), "{e}");
     }
 
     // `Private` is exactly `0600`; `Default` is what a plain new file gets,
