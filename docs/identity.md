@@ -323,8 +323,11 @@ adding the did:webvh DID to `alsoKnownAs`.
 Key files are written `0600` on Unix, also when `--force` replaces a looser
 key file, and `keys/` and `dids/` are made `0700`: a `trust` that writes a
 key into an existing directory others can read or enter takes their access
-away. A key file is written whole: `trust` writes a temporary file
-(`.NAME.json.*.tmp`) beside it, syncs it, and renames it over the old one,
+away. An existing `keys/` or `dids/` that another user owns is refused on
+Unix, with an error naming it, and left as it is: in a shared `--home`,
+that user could have made it to read the keys written there. A key file
+is written whole: `trust` writes a temporary file (`.NAME.json.*.tmp`)
+beside it, syncs it, and renames it over the old one,
 so a crash or a full disk during `--force` leaves the old key as it was.
 On Unix `trust` then syncs the directory, so the new key survives a power
 loss once the command succeeds. A file system that cannot sync a directory

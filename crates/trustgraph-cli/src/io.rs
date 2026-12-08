@@ -209,6 +209,28 @@ pub fn check_path(path: &Path) -> io::Result<()> {
     check_path_as(path, caller_uid())
 }
 
+/// Refuses `path`, whose metadata (links followed) is `meta`, unless the
+/// caller owns it (#378): a directory another user made beforehand, such
+/// as `keys/` in a shared `--home`, is theirs to read and fill. The same
+/// user as the link checks ([`check_path`]). The error names `path` and
+/// says what to do.
+#[cfg(unix)]
+pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.uid() != caller_uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use {}: another user (uid {}) owns it and could read what trust writes there; \
+                 use a trust home you own (--home, TRUST_HOME), or have that directory removed",
+                path.display(),
+                meta.uid()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// [`create_dir_keeping`] for the user `uid` (see [`link_target_as`]): the
 /// whole path is checked before any directory is made.
 fn create_dir_keeping_as(dir: &Path, uid: u32) -> io::Result<()> {
