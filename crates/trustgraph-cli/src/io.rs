@@ -151,7 +151,12 @@ pub fn open_any_owner_file(path: &Path) -> Result<Option<File>> {
 /// file's reads ignore the flag. Anything else (a FIFO, a device, a
 /// directory) is refused with an error naming it (#395).
 fn open_regular(path: &Path) -> Result<Option<(File, fs::Metadata)>> {
-    let opening = || format!("opening {}", path.display());
+    open_regular_or(path, not_a_home_file)
+}
+
+/// [`open_regular`], refusing a file that is not a regular file with the
+/// error `refusal` gives for `path`.
+fn open_regular_or(path: &Path, refusal: fn(&Path) -> String) -> Result<Option<(File, fs::Metadata)>> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -159,16 +164,30 @@ fn open_regular(path: &Path) -> Result<Option<(File, fs::Metadata)>> {
     let file = match options.open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(opening),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
     };
-    let meta = file.metadata().with_context(opening)?;
-    if !meta.is_file() {
-        let path = path.display();
-        bail!(
-            "opening {path}: it is not a regular file (a FIFO, a device or a directory), so it is not used; have it removed"
-        );
-    }
+    let meta = regular_file_metadata(path, &file, refusal)?;
     Ok(Some((file, meta)))
+}
+
+/// The metadata of `file`, opened at `path`, when it is a regular file;
+/// otherwise (a FIFO, a device, a directory) the error `refusal` gives for
+/// `path`. Every open of a home or keystore file to read it makes this one
+/// check (#395, #385, #404).
+fn regular_file_metadata(path: &Path, file: &File, refusal: fn(&Path) -> String) -> Result<fs::Metadata> {
+    let meta = file.metadata().with_context(|| format!("opening {}", path.display()))?;
+    if !meta.is_file() {
+        bail!(refusal(path));
+    }
+    Ok(meta)
+}
+
+/// The error for a file in the trust home that is not a regular file.
+fn not_a_home_file(path: &Path) -> String {
+    let path = path.display();
+    format!(
+        "opening {path}: it is not a regular file (a FIFO, a device or a directory), so it is not used; have it removed"
+    )
 }
 
 /// Opens the file at `path` in `keys/` or `dids/` (a key file or an
@@ -194,19 +213,7 @@ pub fn open_keystore_file(path: &Path) -> Result<Option<File>> {
     #[cfg(unix)]
     return open_keystore_file_unix(path);
     #[cfg(not(unix))]
-    {
-        let opening = || format!("opening {}", path.display());
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(opening),
-        };
-        let meta = file.metadata().with_context(opening)?;
-        if !meta.is_file() {
-            bail!(not_a_keystore_file(path));
-        }
-        Ok(Some(file))
-    }
+    Ok(open_regular_or(path, not_a_keystore_file)?.map(|(file, _)| file))
 }
 
 /// The error for a file in `keys/` or `dids/` that is not a regular file.
@@ -258,10 +265,7 @@ fn open_keystore_file_unix(path: &Path) -> Result<Option<File>> {
         Err(e) => return Err(refuse_a_link(path, e.into())),
     };
     if let Some(file) = &file {
-        let meta = file.metadata().with_context(|| format!("opening {}", path.display()))?;
-        if !meta.is_file() {
-            bail!(not_a_keystore_file(path));
-        }
+        let meta = regular_file_metadata(path, file, not_a_keystore_file)?;
         check_owner(path, &meta)?;
     }
     check_owner(dir_path, &dir_meta)?;

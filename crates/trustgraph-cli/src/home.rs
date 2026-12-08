@@ -716,6 +716,31 @@ mod tests {
         assert!(home.load_identity("none").unwrap().is_none(), "a missing record is none");
     }
 
+    /// #404: a directory at a key file's or an identity record's path is
+    /// refused on every platform, naming it: on Windows too, where the
+    /// keystore is opened by [`crate::io::open_regular_or`], not `openat`.
+    /// (Windows may refuse to open a directory at all; then the open's own
+    /// error names it.)
+    #[test]
+    fn a_directory_in_the_keystore_is_refused_on_every_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        home.save_key("k", &Keypair::from_seed(&[8; 32]), false).unwrap();
+        home.save_identity_key("k.next", &Keypair::from_seed(&[9; 32])).unwrap();
+        fs::create_dir(home.key_path("d")).unwrap();
+        fs::create_dir(home.identity_path("d")).unwrap();
+        for (call, path, err) in [
+            ("load_key", home.key_path("d"), home.load_key("d").map(drop).unwrap_err()),
+            ("load_identity", home.identity_path("d"), home.load_identity("d").map(drop).unwrap_err()),
+        ] {
+            let err = format!("{err:#}");
+            assert!(err.contains(&path.display().to_string()), "{call}: {err}");
+            if cfg!(unix) || !err.contains("opening ") {
+                assert!(err.contains("it is not a regular file"), "{call}: {err}");
+            }
+        }
+    }
+
     /// #385: a FIFO at a key file's or an identity record's path (in
     /// `keys/` or `dids/`) is refused at once, naming it: never waited on
     /// for a writer. So is a directory. Each read runs on its own thread,
