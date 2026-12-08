@@ -36,9 +36,12 @@
 //! at most [`MAX_OTHER_CREDENTIALS`] other credentials per atom (#342). A
 //! live credential is not kept out by withdrawn ones (#366): when an atom
 //! is full, a new credential takes the place of the first of its others
-//! that a stored `replaces` withdraws ([`Supersession::live`]). The file is
-//! never rewritten: the dropped one's line stays, and every read of the
-//! store drops it again at the same line.
+//! that a stored `replaces` withdraws, by the rule every command's lens
+//! reads them by ([`Store::withdraw`]). The file is never rewritten: the
+//! dropped one's line stays, and every read of the store drops it again at
+//! the same line. What the stored `replaces` withdraw is kept up to date as
+//! lines are read, never worked out again, so a feed of withdrawals and
+//! signings of a full atom keeps reading linear (#342).
 //!
 //! A copy the store refuses or skips still names its signature: its
 //! credential ID is noted ([`Store::held_copy`]), so a `replaces` naming the
@@ -51,6 +54,7 @@
 //! so the note lasts across commands. A skipped line from before #341 is
 //! noted when the store is read.
 
+use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -82,14 +86,29 @@ pub struct Store {
     /// For an ID another record came in for, what is held for it, made on
     /// first need ([`Store::held`]).
     held: HashMap<ContentId, Held>,
-    /// For each source, the IDs of its stored signed records that carry a
-    /// `replaces`: what can withdraw its credentials (#366).
-    replacing: HashMap<String, Vec<ContentId>>,
+    /// What the `replaces` of the stored signed records withdraw, each
+    /// read by [`Store::withdraw`] as it is stored (#366): kept up to date,
+    /// never rebuilt, so reading a store stays linear in its size (#342).
+    withdrawals: Supersession,
+    /// For each source, how many times `withdrawals` came to name something
+    /// new of its: only then can an atom of that source lose a credential.
+    generations: HashMap<String, usize>,
     /// For a full atom none of whose other credentials was withdrawn when
-    /// last looked at, its source's count in `replacing` and the count of
-    /// `copies` then: until either grows, nothing new can withdraw one, so
-    /// a flood of credentials for it is not checked each time (#366).
-    settled: HashMap<ContentId, (usize, usize)>,
+    /// last looked at, its source's generation then: until that grows,
+    /// nothing new can withdraw one, so a flood of credentials for it is
+    /// not checked each time (#366).
+    settled: HashMap<ContentId, usize>,
+    /// For each ID a stored signed `replaces` names, the indexes in
+    /// `records` of the records naming it: read again ([`Store::withdraw`])
+    /// when the ID turns out to be a copy's ([`Store::held_copy`], #354),
+    /// noted, or its signature stored, after they were.
+    named_by: HashMap<ContentId, Vec<usize>>,
+    /// For each atom, the credential IDs of its noted copies.
+    copies_of: HashMap<ContentId, Vec<ContentId>>,
+    /// For a full atom's ID and the signature of a credential kept for it,
+    /// the IDs a `replaces` names that credential by ([`record::naming_ids`]),
+    /// worked out once (#366). An atom holds one credential per signature.
+    naming: RefCell<HashMap<(ContentId, Signature), Vec<ContentId>>>,
     /// For the credential ID of a copy refused or skipped (#354): its atom's
     /// ID and the signature it shares with a credential held for that atom.
     copies: HashMap<ContentId, (ContentId, Signature)>,
@@ -264,8 +283,12 @@ impl Store {
             ids: HashMap::new(),
             others: HashMap::new(),
             held: HashMap::new(),
-            replacing: HashMap::new(),
+            withdrawals: Supersession::default(),
+            generations: HashMap::new(),
             settled: HashMap::new(),
+            named_by: HashMap::new(),
+            copies_of: HashMap::new(),
+            naming: RefCell::new(HashMap::new()),
             copies: HashMap::new(),
             unsaved: Vec::new(),
             full: HashSet::new(),
@@ -338,8 +361,8 @@ impl Store {
         if let Entry::Vacant(entry) = self.ids.entry(id) {
             // A new ID: nothing to tell it from, so no signature is needed.
             entry.insert(self.records.len());
-            self.index_replacing(&record);
             self.records.push(record);
+            self.stored(self.records.len() - 1);
             return Ok(());
         }
         let signature = signature(&record);
@@ -387,27 +410,84 @@ impl Store {
                     self.others.entry(record.id).or_default().push(credential);
                     self.settled.remove(&record.id);
                     // The atom, and so its `replaces`, is the record's own.
+                    self.copies_stored(&record.id);
                     return Adds::Yes;
                 }
                 _ => {
-                    self.index_replacing(&record);
                     self.records[i] = record;
+                    self.stored(i);
                 }
             }
         } else {
             self.ids.insert(record.id, self.records.len());
-            self.index_replacing(&record);
             self.records.push(record);
+            self.stored(self.records.len() - 1);
         }
         Adds::Yes
     }
 
-    /// Notes `record`, about to be stored as its ID's record, in
-    /// `replacing` when it is signed and carries a `replaces`.
-    fn index_replacing(&mut self, record: &Record) {
-        if record.is_signed() && record.atom.replaces.is_some() {
-            self.replacing.entry(record.atom.source.clone()).or_default().push(record.id);
+    /// Notes the record just stored at `i` in `records`, as its ID's
+    /// record: when it is signed and carries a `replaces`, what that
+    /// withdraws ([`Store::withdraw`]); when it is signed, a `replaces` of
+    /// one of its noted copies, stored before it, now withdraws it too.
+    fn stored(&mut self, i: usize) {
+        let record = &self.records[i];
+        if !record.is_signed() {
+            return;
         }
+        let id = record.id;
+        if let Some(named) = record.atom.replaces {
+            self.named_by.entry(named).or_default().push(i);
+            self.withdraw_again(&[i]);
+        }
+        self.copies_stored(&id);
+    }
+
+    /// For the atom `id`, just given a signed credential: reads again the
+    /// stored `replaces` naming one of its noted copies, which can now name
+    /// that credential ([`Store::held_copy`]).
+    fn copies_stored(&mut self, id: &ContentId) {
+        let Some(copies) = self.copies_of.get(id) else { return };
+        let naming: Vec<usize> = copies.iter().filter_map(|copy| self.named_by.get(copy)).flatten().copied().collect();
+        self.withdraw_again(&naming);
+    }
+
+    /// Reads the `replaces` of the stored records at `indexes` into
+    /// `withdrawals` ([`Store::withdraw`]), again for one read before.
+    fn withdraw_again(&mut self, indexes: &[usize]) {
+        let mut withdrawals = std::mem::take(&mut self.withdrawals);
+        for &i in indexes {
+            let atom = &self.records[i].atom;
+            // Fails only on a credential that cannot be serialized: look again.
+            if self.withdraw(&mut withdrawals, atom).unwrap_or(true) {
+                *self.generations.entry(atom.source.clone()).or_default() += 1;
+            }
+        }
+        self.withdrawals = withdrawals;
+    }
+
+    /// Adds to `supersession` what the `replaces` of the signed (verified)
+    /// `atom` withdraws, read against this store: the credential it names,
+    /// and, when it names a copy the store refused or skipped for holding
+    /// its signature already ([`Store::held_copy`]), the credential the
+    /// store holds with that signature too (#354), so older tools'
+    /// `replaces` of a copy's ID still withdraw it. The one rule for what a
+    /// `replaces` withdraws: every command's lens reads stored atoms with
+    /// it, and the store makes room in a full atom with it (#366). Returns
+    /// true if `supersession` names something new.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if a credential cannot be serialized.
+    pub fn withdraw(&self, supersession: &mut Supersession, atom: &TrustAtom) -> Result<bool> {
+        #[cfg(test)]
+        tests::WITHDRAWS.with(|n| n.set(n.get() + 1));
+        let mut new = supersession.add(atom);
+        if let Some(credential) = atom.replaces.as_ref().and_then(|id| self.held_copy(id)) {
+            let id = trustgraph_core::credential::credential_id(credential)?;
+            new |= supersession.add(&TrustAtom { replaces: Some(id), ..atom.clone() });
+        }
+        Ok(new)
     }
 
     /// For each record of a batch, with its signature, whether it adds to
@@ -419,8 +499,11 @@ impl Store {
         let mut added: HashMap<ContentId, Vec<&Record>> = HashMap::new();
         // For each full atom of the batch (#366), what it keeps.
         let mut rooms: HashMap<ContentId, Room> = HashMap::new();
-        // The signed records of the batch so far that carry a `replaces`.
-        let mut replacing: Vec<&TrustAtom> = Vec::new();
+        // What the `replaces` of the batch's records so far that add
+        // withdraw, as `keep` will read them, and how many times that came
+        // to name something new.
+        let mut withdrawals = Supersession::default();
+        let mut generation = 0;
         let mut adds = Vec::with_capacity(records.len());
         for (record, signature) in records.iter().zip(signatures) {
             let mut verdict = match batch.get(&record.id) {
@@ -431,10 +514,10 @@ impl Store {
             if verdict == Adds::Full {
                 let (kept, settled) =
                     rooms.entry(record.id).or_insert_with(|| (self.kept_with(&record.id, added.get(&record.id)), None));
-                let key = (replacing.len(), self.copies.len());
-                if *settled != Some(key) {
+                let key = (self.generations.get(&record.atom.source).copied().unwrap_or(0), generation);
+                if key != (0, 0) && *settled != Some(key) {
                     let held: Vec<&Json> = kept.iter().collect();
-                    match self.withdrawn(&record.atom, &held, &replacing).first() {
+                    match self.withdrawn(record.id, &record.atom, &held, Some(&withdrawals)).first() {
                         Some(&first) => {
                             kept.remove(first + 1);
                             (verdict, evicts) = (Adds::Yes, true);
@@ -460,8 +543,12 @@ impl Store {
                     }
                 }
             }
-            if record.is_signed() && record.atom.replaces.is_some() {
-                replacing.push(&record.atom);
+            if verdict == Adds::Yes
+                && record.is_signed()
+                && record.atom.replaces.is_some()
+                && self.withdraw(&mut withdrawals, &record.atom).unwrap_or(true)
+            {
+                generation += 1;
             }
             if verdict == Adds::No {
                 let noted = self.note_copy(record, signature.as_ref());
@@ -489,18 +576,18 @@ impl Store {
     /// that withdraw it are on earlier lines.
     ///
     /// Not looked at again while `settled` holds the atom (none of its
-    /// others was withdrawn), until its source's `replaces` or the noted
-    /// copies grow, so a flood of credentials for it stays cheap.
+    /// others was withdrawn), until its source's generation grows, so a
+    /// flood of credentials for it stays cheap.
     fn evict_withdrawn(&mut self, id: &ContentId) -> bool {
         let Some(record) = self.ids.get(id).map(|&i| &self.records[i]) else { return false };
         let Some(own) = &record.credential else { return false };
-        let key = (self.replacing.get(&record.atom.source).map_or(0, Vec::len), self.copies.len());
-        if key.0 == 0 || self.settled.get(id) == Some(&key) {
+        let generation = self.generations.get(&record.atom.source).copied().unwrap_or(0);
+        if generation == 0 || self.settled.get(id) == Some(&generation) {
             return false;
         }
         let held: Vec<&Json> = std::iter::once(own).chain(self.other_credentials(id)).collect();
-        let Some(&first) = self.withdrawn(&record.atom, &held, &[]).first() else {
-            self.settled.insert(*id, key);
+        let Some(&first) = self.withdrawn(*id, &record.atom, &held, None).first() else {
+            self.settled.insert(*id, generation);
             return false;
         };
         if let Some(others) = self.others.get_mut(id) {
@@ -513,35 +600,34 @@ impl Store {
         true
     }
 
-    /// Of `held`, the signed credentials kept for `atom` (its record's own
+    /// Of `held`, the signed credentials kept for `atom` (ID `id`, its record's own
     /// first), the indexes among the others (`held[1..]`) of those that are
-    /// withdrawn ([`Supersession::live`]): named by a `replaces` from its
-    /// source, of a stored signed record or of one in `batch` (signed
-    /// records of a batch not yet stored), directly or through a copy the
-    /// store refused or skipped ([`Store::held_copy`], #354), as the lens
-    /// reads them. Computes credential IDs only when its source has a
-    /// `replaces`.
-    fn withdrawn(&self, atom: &TrustAtom, held: &[&Json], batch: &[&TrustAtom]) -> Vec<usize> {
-        let source = &atom.source;
-        let stored = self.replacing.get(source).map_or(&[][..], Vec::as_slice);
-        let stored = stored.iter().filter_map(|id| self.ids.get(id)).map(|&i| &self.records[i].atom);
-        let batch = batch.iter().copied().filter(|atom| atom.source == *source && atom.replaces.is_some());
-        let atoms: Vec<&TrustAtom> = stored.chain(batch).collect();
-        if atoms.is_empty() {
-            return Vec::new();
-        }
-        let mut naming = Vec::new();
-        for atom in &atoms {
-            let copy = atom.replaces.as_ref().and_then(|named| self.held_copy(named));
-            if let Some(Ok(id)) = copy.map(trustgraph_core::credential::credential_id) {
-                naming.push(TrustAtom { replaces: Some(id), ..(*atom).clone() });
+    /// withdrawn ([`Supersession::live`]) by `withdrawals` (the stored
+    /// records' `replaces`, [`Store::withdraw`]) or by `batch` (a batch's
+    /// not yet stored): named by one ([`record::naming_ids`]). One is
+    /// withdrawn by both together exactly when by either, as a `replaces`
+    /// withdraws on its own; and, `held` holding one credential per
+    /// signature, when it is named itself (`live` also withdraws a copy of
+    /// a named one). Each credential's naming IDs are worked out once
+    /// (`naming`), none while nothing of its source is withdrawn.
+    fn withdrawn(&self, id: ContentId, atom: &TrustAtom, held: &[&Json], batch: Option<&Supersession>) -> Vec<usize> {
+        let named = |id: &ContentId| {
+            self.withdrawals.is_replaced(atom, *id) || batch.is_some_and(|batch| batch.is_replaced(atom, *id))
+        };
+        let mut naming = self.naming.borrow_mut();
+        let mut withdrawn = Vec::new();
+        for (i, credential) in held.iter().enumerate().skip(1) {
+            let ids = naming.entry((id, credential_signature(credential))).or_insert_with(|| {
+                #[cfg(test)]
+                tests::NAMINGS.with(|n| n.set(n.get() + 1));
+                // Only a credential that cannot be serialized fails: it is not dropped.
+                record::naming_ids(credential).map_while(std::result::Result::ok).collect()
+            });
+            if ids.iter().any(named) {
+                withdrawn.push(i - 1);
             }
         }
-        let supersession = Supersession::new(atoms.into_iter().chain(&naming));
-        let held: Vec<(&TrustAtom, &Json)> = held.iter().map(|&credential| (atom, credential)).collect();
-        // Only a credential that cannot be serialized fails: none is dropped.
-        let live = supersession.live(&held).unwrap_or_default();
-        live.iter().skip(1).enumerate().filter(|(_, live)| !**live).map(|(i, _)| i).collect()
+        withdrawn
     }
 
     /// Notes `record`'s credential ID as naming `signature`, already held
@@ -560,8 +646,19 @@ impl Store {
             Entry::Occupied(_) => None,
             Entry::Vacant(entry) => {
                 entry.insert((record.id, signature.clone()));
+                self.copy_noted(record.id, id);
                 Some(id)
             }
+        }
+    }
+
+    /// Notes `copy`, a credential ID just noted as a copy of the atom `id`:
+    /// a stored `replaces` naming it can now name what holds its signature
+    /// ([`Store::withdraw`]).
+    fn copy_noted(&mut self, id: ContentId, copy: ContentId) {
+        self.copies_of.entry(id).or_default().push(copy);
+        if let Some(naming) = self.named_by.get(&copy).cloned() {
+            self.withdraw_again(&naming);
         }
     }
 
@@ -578,7 +675,10 @@ impl Store {
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             match trustgraph_core::json::from_str_as::<CopyLine>(line) {
                 Ok(CopyLine { copy, atom, signature }) => {
-                    self.copies.entry(copy).or_insert((atom, Signature::Issuer(signature)));
+                    if let Entry::Vacant(entry) = self.copies.entry(copy) {
+                        entry.insert((atom, Signature::Issuer(signature)));
+                        self.copy_noted(atom, copy);
+                    }
                 }
                 Err(e) if warn => {
                     eprintln!("warning: {}:{}: not a valid copy note: {e}; line skipped", path.display(), n + 1);
@@ -816,8 +916,8 @@ struct Held {
 /// For a full atom of a batch ([`Store::adds`], #366): the signed
 /// credentials kept for it as [`Store::keep`] will hold them once the batch
 /// is stored (its record's own first), and, when none of its others was
-/// last found withdrawn, the count of the batch's `replaces` then and of
-/// the noted copies (until either grows, none can be).
+/// last found withdrawn, its source's generation in the store then and the
+/// batch's (until either grows, none can be).
 type Room = (Vec<Json>, Option<(usize, usize)>);
 
 /// Whether a record adds to what is held for its ID ([`Held::adds`]);
@@ -904,6 +1004,11 @@ mod tests {
     thread_local! {
         /// How many signatures this thread's stores worked out ([`signature`]).
         pub(super) static SIGNATURES: Cell<usize> = const { Cell::new(0) };
+        /// How many `replaces` this thread's stores read ([`Store::withdraw`]).
+        pub(super) static WITHDRAWS: Cell<usize> = const { Cell::new(0) };
+        /// How many credentials' naming IDs this thread's stores worked out
+        /// ([`Store::withdrawn`]).
+        pub(super) static NAMINGS: Cell<usize> = const { Cell::new(0) };
     }
 
     /// Alice's credentials for one atom: `n` signings, each followed by a
@@ -1396,5 +1501,166 @@ mod tests {
         let added = full.add_all(unwithdrawn).unwrap();
         assert_eq!(added.iter().filter(|added| **added).count(), MAX_OTHER_CREDENTIALS + 1);
         assert!(!full.other_credentials(&id).contains(&live_credential));
+    }
+
+    /// Alice's signings of one atom at these seconds, and a signing of a
+    /// withdrawal of `named` about `target` (#366 tests).
+    struct Alice(trustgraph_core::Keypair, TrustAtom);
+
+    impl Alice {
+        fn new() -> Self {
+            let alice = trustgraph_core::Keypair::from_seed(&[9; 32]);
+            let atom = TrustAtom::new(alice.did().as_str(), "urn:b")
+                .with_value("0.5".parse().unwrap())
+                .with_timestamp(jiff::Timestamp::UNIX_EPOCH);
+            Self(alice, atom)
+        }
+
+        fn sign(&self, atom: &TrustAtom, second: i64) -> Record {
+            let created = jiff::Timestamp::from_second(second).unwrap();
+            Record::from_json(trustgraph_core::credential::sign_atom(atom, &self.0, created).unwrap()).unwrap()
+        }
+
+        fn signing(&self, second: i64) -> Record {
+            self.sign(&self.1, second)
+        }
+
+        fn withdrawal(&self, target: &str, named: ContentId) -> Record {
+            let atom = TrustAtom::new(self.0.did().as_str(), target)
+                .with_value("0.5".parse().unwrap())
+                .with_timestamp(jiff::Timestamp::UNIX_EPOCH)
+                .with_replaces(named);
+            self.sign(&atom, 100)
+        }
+    }
+
+    fn ndjson<'a>(records: impl IntoIterator<Item = &'a Record>) -> String {
+        records.into_iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect()
+    }
+
+    /// #366 keeps the #342 bound: a feed alternating a withdrawal (each
+    /// naming something new) and another signing of a full atom makes the
+    /// store look at that atom again each time, but each `replaces` is read
+    /// once ([`Store::withdraw`]), never all of its source's again, and each
+    /// kept credential's naming IDs are worked out once. Counts, not times:
+    /// rebuilding the withdrawals per record would read `N²/2` of them.
+    #[test]
+    fn a_flood_of_withdrawals_reads_each_replaces_once() {
+        const N: usize = 40;
+        let alice = Alice::new();
+        let mut records: Vec<Record> = (0..=16).map(|second| alice.signing(second)).collect();
+        let id = records[0].id;
+        let mut named = id;
+        for i in 0..N {
+            let withdrawal = alice.withdrawal(&format!("urn:w-{i}"), named);
+            named = withdrawal.id;
+            records.push(withdrawal);
+            records.push(alice.signing(1000 + i64::try_from(i).unwrap()));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        fs::write(&path, ndjson(&records)).unwrap();
+        WITHDRAWS.with(|n| n.set(0));
+        NAMINGS.with(|n| n.set(0));
+        let store = Store::open(&path).unwrap();
+        let others: Vec<Json> = records[1..=16].iter().map(|r| r.credential.clone().unwrap()).collect();
+        assert_eq!(store.other_credentials(&id), others, "nothing of the atom is withdrawn");
+        assert_eq!(WITHDRAWS.with(Cell::get), N, "each replaces read once");
+        assert_eq!(NAMINGS.with(Cell::get), MAX_OTHER_CREDENTIALS, "each other credential's naming IDs once");
+
+        // In a batch: each pass of `adds` (before and under the lock) and
+        // `keep` read each `replaces` once.
+        let mut batch = Store::open(dir.path().join("batch.ndjson")).unwrap();
+        WITHDRAWS.with(|n| n.set(0));
+        NAMINGS.with(|n| n.set(0));
+        let added = batch.add_all(records.clone()).unwrap();
+        assert_eq!(added.iter().filter(|added| **added).count(), 17 + N);
+        assert_eq!(batch.other_credentials(&id), store.other_credentials(&id));
+        assert_eq!(WITHDRAWS.with(Cell::get), 3 * N);
+        assert_eq!(NAMINGS.with(Cell::get), MAX_OTHER_CREDENTIALS);
+    }
+
+    /// #366 and #354: the store makes room in a full atom by the rule every
+    /// command's lens reads withdrawals by ([`Store::withdraw`]), copies
+    /// included. Alice signs an atom 17 times; a copy of one of the others
+    /// (another proof member added) is refused, and a `replaces` names the
+    /// copy's ID; then a live signing comes in. Whatever the order (the
+    /// copy before the `replaces`, after it, or noted by an earlier command
+    /// with the `replaces` read before what it withdraws), the store keeps
+    /// exactly the credentials the lens counts live, the live signing too.
+    #[test]
+    fn the_store_drops_what_the_lens_withdraws_through_a_copy() {
+        let alice = Alice::new();
+        let old: Vec<Record> = (0..=16).map(|second| alice.signing(second)).collect();
+        let id = old[0].id;
+        let withdrawn = old[5].credential.clone().unwrap();
+        let mut copy = withdrawn.clone();
+        copy["proof"] = serde_json::json!([withdrawn["proof"], { "type": "Junk" }]);
+        let copy_id = trustgraph_core::credential::credential_id(&copy).unwrap();
+        let copy = Record::from_json(copy).unwrap();
+        let withdrawal = alice.withdrawal("urn:w", copy_id);
+        let live = alice.signing(1000);
+        // What the lens counts live of every signing offered (the copy is
+        // the same signing as the one it copies), read from `reference`, a
+        // store holding them all but the live signing: one with room.
+        let offered: Vec<&Json> = old.iter().chain([&live]).map(|r| r.credential.as_ref().unwrap()).collect();
+        let lens = |store: &Store| -> Vec<String> {
+            let mut supersession = Supersession::default();
+            for record in store.records.iter().filter(|r| r.is_signed()) {
+                store.withdraw(&mut supersession, &record.atom).unwrap();
+            }
+            let atom = &old[0].atom;
+            let held: Vec<(&TrustAtom, &Json)> = offered.iter().map(|&c| (atom, c)).collect();
+            let live = supersession.live(&held).unwrap();
+            let mut kept: Vec<String> =
+                offered.iter().zip(live).filter(|(_, live)| *live).map(|(c, _)| c.to_string()).collect();
+            kept.sort();
+            kept
+        };
+        let held = |store: &Store| -> Vec<String> {
+            let own = store.records[store.ids[&id]].credential.as_ref().unwrap();
+            let mut held: Vec<String> =
+                std::iter::once(own).chain(store.other_credentials(&id)).map(Json::to_string).collect();
+            held.sort();
+            held
+        };
+        let check = |store: &Store, reference: &Store, how: &str| {
+            assert_eq!(held(store), lens(reference), "{how}");
+            assert!(!store.other_credentials(&id).contains(&withdrawn), "{how}: the withdrawn one goes");
+            assert!(store.other_credentials(&id).contains(live.credential.as_ref().unwrap()), "{how}: live kept");
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let orders: [(&str, Vec<&Record>); 2] = [
+            ("copy, then replaces", old.iter().chain([&copy, &withdrawal, &live]).collect()),
+            ("replaces, then copy", old.iter().chain([&withdrawal, &copy, &live]).collect()),
+        ];
+        for (n, (how, records)) in orders.into_iter().enumerate() {
+            let path = dir.path().join(format!("read-{n}.ndjson"));
+            fs::write(&path, ndjson(records.iter().copied())).unwrap();
+            let reference = dir.path().join(format!("reference-{n}.ndjson"));
+            fs::write(&reference, ndjson(records.iter().copied().filter(|r| *r != &live))).unwrap();
+            let reference = Store::open(&reference).unwrap();
+            assert_eq!(lens(&reference).len(), old.len(), "{how}: the lens withdraws the copied one alone");
+            check(&Store::open(&path).unwrap(), &reference, how);
+
+            let path = dir.path().join(format!("added-{n}.ndjson"));
+            let mut store = Store::open(&path).unwrap();
+            store.add_all(old.clone()).unwrap();
+            store.add_all(records[old.len()..].iter().map(|r| (*r).clone()).collect()).unwrap();
+            check(&store, &reference, how);
+            check(&Store::open(&path).unwrap(), &reference, &format!("{how}, read back"));
+        }
+
+        // The copy noted by an earlier command; the `replaces` read before
+        // the credential it withdraws is.
+        let path = dir.path().join("earlier.ndjson");
+        let mut earlier = Store::open(&path).unwrap();
+        earlier.add_all(old.clone()).unwrap();
+        assert!(!earlier.add(copy.clone()).unwrap());
+        fs::write(&path, ndjson([&withdrawal].into_iter().chain(&old))).unwrap();
+        let reference = Store::open(&path).unwrap();
+        assert_eq!(lens(&reference).len(), old.len());
+        fs::write(&path, ndjson([&withdrawal].into_iter().chain(&old).chain([&live]))).unwrap();
+        check(&Store::open(&path).unwrap(), &reference, "noted before, replaces first");
     }
 }
