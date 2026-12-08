@@ -270,6 +270,7 @@ impl Resolver {
     /// the one a fetched log must extend. A cached log that is valid but
     /// for the clock (the local clock runs behind its last `versionTime`) is
     /// not used, but is still that floor (#419, [`verify_webvh_floor`]).
+    /// Offline, the error for such a log names the clock (#429).
     fn cached_webvh(&self, did: &str) -> Result<Cache<DidLog>> {
         let fresh = |c: &Cached, log: &DidLog| {
             let ttl = SignedDuration::from_secs(i64::try_from(log.parameters().ttl).unwrap_or(i64::MAX));
@@ -524,9 +525,11 @@ impl Resolver {
     /// [`Cache::Refetch`] with the valid entry, if any, so the DID is
     /// fetched again without reading the cache a second time.
     ///
-    /// An entry `valid` refuses is not used, but online it is still the
-    /// value to refetch against when `floor` accepts it: for a `did:webvh`
-    /// log that is valid but for the clock (#419).
+    /// An entry `valid` refuses is not used. `floor` accepts one that `valid`
+    /// refuses only for the clock: a `did:webvh` log dated ahead of this
+    /// machine's clock (#419). Online it is still the value to refetch
+    /// against. Offline the error says the clock refused it (#429), not that
+    /// the DID is not in the cache.
     fn cached<T>(
         &self,
         did: &str,
@@ -535,13 +538,19 @@ impl Resolver {
         floor: impl Fn(&Cached) -> Option<T>,
     ) -> Result<Cache<T>> {
         let entry = self.read_cache(did).map(|c| {
-            let value = valid(&c).map_err(|_| floor(&c));
+            let value = valid(&c).map_err(|e| (floor(&c), e));
             (c, value)
         });
         let bypass = self.bypass_cache.borrow_mut().remove(did) && !self.offline;
         match entry {
             Some((entry, Ok(value))) if !bypass && (self.offline || fresh(&entry, &value)) => Ok(Cache::Use(value)),
-            Some((entry, Ok(value) | Err(Some(value)))) if !self.offline => Ok(Cache::Refetch(Some((entry, value)))),
+            Some((entry, Ok(value) | Err((Some(value), _)))) if !self.offline => {
+                Ok(Cache::Refetch(Some((entry, value))))
+            }
+            Some((_, Err((Some(_), e)))) if self.offline => bail!(
+                "offline: the cached log of {did} is dated ahead of this machine's clock ({e:#}); check the clock, \
+                 or resolve it online"
+            ),
             // Offline, a valid entry was used above.
             _ if self.offline => bail!(
                 "offline: {did} is not in the cache (resolve it once online, or use `trust did resolve {did} --log FILE`)"
@@ -568,9 +577,12 @@ impl Resolver {
 
     /// Caching is best effort: a failure only costs a fetch next time.
     ///
-    /// A `did:webvh` log is cached by [`Self::store_webvh`]; one stored here
-    /// as fetched is recorded as the log its domain served, and one never
-    /// fetched as none (as a file without `served` read before #416).
+    /// A `did:webvh` log is cached by [`Self::store_webvh`]: the only
+    /// production caller of this function is [`Self::resolve_web`], so its
+    /// `did:webvh` branch is reached only from tests, which seed the cache
+    /// with it (#430). One stored here as fetched is recorded as the log its
+    /// domain served, and one never fetched as none (as a file without
+    /// `served` read before #416).
     fn store(&self, entry: &Cached) {
         let fetched = entry.fetched != Timestamp::UNIX_EPOCH;
         let served = (fetched && is_webvh(&entry.did))
@@ -2017,5 +2029,35 @@ mod tests {
             "{warnings:?}"
         );
         assert!(!home.cache_dir().exists(), "no cache directory is made");
+    }
+
+    /// #429, #430: offline, a cached `did:webvh` log refused only for the
+    /// clock (its last version dated two hours from now) is reported as
+    /// such, not as "not in the cache", which would send the user to
+    /// resolve it online. That is what `floor` buys offline: passed `|_|
+    /// None`, [`Resolver::cached`] gives the old message.
+    #[test]
+    fn offline_a_cached_log_dated_ahead_of_the_clock_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let keys = [41, 42].map(|seed| Keypair::from_seed(&[seed; 32]));
+        let now = Timestamp::now();
+        let at = |hours: i64| now.checked_add(SignedDuration::from_hours(hours)).unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &keys[0], &[], false, at(-5)).unwrap();
+        let v2 = webvh::rotate_identity(&did, &v1, &keys[0], &keys[1], None, at(2)).unwrap();
+        let id = webvh::verify_log(&did, &v2, None, None).unwrap().latest().version_id.clone();
+        let entry = Cached { did: did.clone(), fetched: at(-1), body: v2, witness: None };
+        Resolver::new(&home, true).unwrap().write_cache(&entry, Some(id));
+
+        let offline = Resolver::new(&home, true).unwrap();
+        let err = format!("{:#}", offline.resolve(&did).unwrap_err());
+        assert!(err.contains(&format!("the cached log of {did} is dated ahead of this machine's clock")), "{err}");
+        assert!(err.contains("is in the future") && err.contains("check the clock"), "{err}");
+        assert!(!err.contains("not in the cache"), "{err}");
+
+        let fresh = |_: &Cached, _: &DidLog| true;
+        let valid = |c: &Cached| verify_webvh(c).map_err(Into::into);
+        let Err(err) = offline.cached(&did, fresh, valid, |_| None) else { panic!("the log is refused") };
+        assert!(format!("{err:#}").contains("not in the cache"), "without `floor`: {err:#}");
     }
 }
