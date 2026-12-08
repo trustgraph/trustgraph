@@ -747,7 +747,7 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
         let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };
         let verified = owner
             .document_for(credential)
-            .and_then(|document| did::verify_atom_with(credential, &document))
+            .and_then(|document| did::verify_atom_with(credential, document))
             .and_then(|atom| Ok(Record { id: atom.id()?, atom, credential: Some(credential.clone()) }))
             .map_err(anyhow::Error::from);
         if let Some(problem) = mismatch(&stored, verified) {
@@ -764,10 +764,9 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     fs::create_dir_all(&feed_dir).with_context(|| format!("creating {}", feed_dir.display()))?;
     if args.well_known {
         // GitHub Pages (Jekyll) skips dot-directories such as .well-known unless the site has a .nojekyll file.
+        // Made only when missing, through the same link checks as every `-o` output (#333).
         let nojekyll = args.out.join(".nojekyll");
-        if !nojekyll.exists() {
-            fs::write(&nojekyll, "").with_context(|| format!("writing {}", nojekyll.display()))?;
-        }
+        crate::io::create_keeping(&nojekyll, b"").with_context(|| format!("writing {}", nojekyll.display()))?;
     }
     // Atoms first, then the index that vouches for them.
     let (atoms_path, index_path) = (feed_dir.join(feed::ATOMS_FILE), feed_dir.join(feed::INDEX_FILE));
@@ -786,11 +785,11 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     Ok(Outcome::Success)
 }
 
-/// Writes a published feed file whole (see [`crate::io::write_atomic`]), so
-/// readers never see half of it.
+/// Writes a published feed file whole, so readers never see half of it,
+/// keeping a symbolic link and the file's mode as every `-o` output does
+/// (see [`crate::io::write_atomic_keeping`], #332).
 fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
-    crate::io::write_atomic(path, bytes, crate::io::FileMode::Default)
-        .with_context(|| format!("writing {}", path.display()))
+    crate::io::write_atomic_keeping(path, bytes).with_context(|| format!("writing {}", path.display()))
 }
 
 fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {

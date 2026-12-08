@@ -328,9 +328,13 @@ impl Resolved {
     ///
     /// Fails for a `did:webvh` that did not exist, or was deactivated, at
     /// that time.
-    pub fn document_at(&self, at: Option<Timestamp>) -> Result<DidDocument> {
+    ///
+    /// The document is borrowed, never copied or parsed again: verifying
+    /// many signatures against one DID (a feed's atoms) costs nothing per
+    /// signature for the document, however large it is (#343).
+    pub fn document_at(&self, at: Option<Timestamp>) -> Result<&DidDocument> {
         match self {
-            Self::Document(doc) => Ok((**doc).clone()),
+            Self::Document(doc) => Ok(doc),
             Self::Log(log) => log.document_at(at),
         }
     }
@@ -342,7 +346,7 @@ impl Resolved {
     /// # Errors
     ///
     /// As [`Resolved::document_at`].
-    pub fn document_for(&self, secured: &Json) -> Result<DidDocument> {
+    pub fn document_for(&self, secured: &Json) -> Result<&DidDocument> {
         self.document_at(proof_created(secured))
     }
 }

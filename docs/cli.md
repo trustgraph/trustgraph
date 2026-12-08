@@ -233,7 +233,14 @@ was cached first and the honest one is refused as not extending it
 
 Each `-o` file is replaced whole: a reader sees the old file or the new one,
 never part of either. When the file is a symbolic link, the file it points to
-is replaced and the link stays; an existing file keeps its permissions.
+is replaced and the link stays; an existing file keeps its permissions. The
+same holds for the files `trust publish -o DIR` writes: `index.json` and
+`atoms.ndjson` (in `DIR/.well-known/trust/` with `--well-known`), and with
+`--well-known` an empty `DIR/.nojekyll`, made only when missing (an existing
+one is left as it is). On Unix, a link
+another user owns in a sticky world-writable directory such as `/tmp` is
+refused, with an error naming it, as Linux's `fs.protected_symlinks` would
+refuse it (unless that user also owns the directory).
 
 See [identity](identity.md) for how these fit together.
 

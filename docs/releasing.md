@@ -195,10 +195,11 @@ run.
   them by job id and by `RUSTFLAGS`, and both differ between the two
   workflows. `scripts/check-action-pins.sh`, in `ci.yml`'s `lint` job, fails
   on a `uses:` in `.github/workflows/` not pinned to a full SHA (local `./`
-  actions excepted; #255), and on a `uses` key written in a shape it does
-  not read, such as a flow mapping, or a key that may spell `uses` another
-  way (#261). It reads lines of text, not YAML, and skips the text of block
-  scalars (`run: |`; #294); its header lists the shapes.
+  actions excepted; #255). It parses each file as YAML with Ruby's stdlib
+  Psych (#325) and reads every `uses` key in every mapping, however YAML
+  spells it; a `docker://` image fails too. A file it cannot read as one
+  UTF-8 YAML document, or a `uses` value that is not a string, fails closed;
+  its header lists the cases.
   Dependabot bumps the pins in `ci.yml`, `npm.yml` and `release-plz.yml`. For
   `release.yml`, put the new `"<sha> # <tag>"` in
   `[dist.github-action-commits]` and run `dist generate`.

@@ -129,6 +129,41 @@ fn publish_writes_a_verifiable_feed_of_your_own_signed_atoms() {
         .stderr(predicate::str::contains("trust key new"));
 }
 
+/// `publish -o DIR` keeps the user's files, as every `-o` output does
+/// (#332): through a symbolic link, the file it points to is replaced and
+/// the link stays; an existing file keeps its mode.
+#[cfg(unix)]
+#[test]
+fn publish_writes_through_symlinks_and_keeps_the_mode() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let alice = User::new();
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    let (out, real) = (site.path().join("feed"), site.path().join("real"));
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir_all(&real).unwrap();
+    for name in ["atoms.ndjson", "index.json"] {
+        fs::write(real.join(name), "old\n").unwrap();
+        fs::set_permissions(real.join(name), fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(Path::new("../real").join(name), out.join(name)).unwrap();
+    }
+
+    alice.publish(&out, &[]);
+    for name in ["atoms.ndjson", "index.json"] {
+        assert!(fs::symlink_metadata(out.join(name)).unwrap().file_type().is_symlink(), "{name} stays a link");
+        assert_eq!(
+            fs::metadata(real.join(name)).unwrap().permissions().mode() & 0o7777,
+            0o640,
+            "{name} keeps its mode"
+        );
+    }
+    let index: Json = serde_json::from_str(&fs::read_to_string(real.join("index.json")).unwrap()).unwrap();
+    feed::verify(&index, &fs::read_to_string(real.join("atoms.ndjson")).unwrap()).unwrap();
+    let mut names: Vec<_> = fs::read_dir(&real).unwrap().map(|e| e.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["atoms.ndjson", "index.json"], "no temporary file is left");
+}
+
 #[test]
 fn follow_pull_and_unfollow_a_local_feed() {
     let (alice, bob) = (User::new(), User::new());

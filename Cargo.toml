@@ -24,6 +24,9 @@ ed25519-dalek = "3.0"
 getrandom = "0.4"
 # Unix error numbers for `trustgraph-cli`'s directory sync (#287).
 libc = "0.2"
+# The caller's effective user id for `trustgraph-cli`'s protected-symlinks
+# check (#333); already in the tree through clap.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 rust_decimal = "1.43"
 serde = { version = "1.0", features = ["derive", "rc"] }
