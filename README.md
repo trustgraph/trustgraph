@@ -178,7 +178,13 @@ there, for a read or for the store's append. Every command that uses the home
 first refuses one that others could rename or replace: a home others can
 write, or one under a directory that another user (not root) owns, or that is
 world-writable and not sticky (`/tmp`, which is sticky, is fine, and so is a
-group-writable directory of yours, such as a umask of `002` makes).
+group-writable directory of yours, such as a umask of `002` makes). Symbolic
+links on the home's path are followed one at a time, and the same rule holds
+for each directory one sits in; a link in a sticky world-writable directory
+must be yours or that directory's owner's, as its owner could make it again
+to name another directory. On macOS, a home on a volume that ignores
+ownership ("Ignore ownership on this volume", common on external drives) is
+refused too: every user reads every file there as their own.
 `trust` makes the store, `contacts.json`, `following.json`, the DID cache, its
 keys and identities, and its directories there without group or world write,
 whatever the umask. A home an older `trust` made with a umask of `002` is
