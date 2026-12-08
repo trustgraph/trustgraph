@@ -515,6 +515,21 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     }
 
+    // The rule's other exception (#333): in a sticky world-writable
+    // directory, a link the directory's owner made is followed, also for
+    // another user.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeping_follows_a_link_its_sticky_dirs_owner_made() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+        assert_eq!(fs::metadata(dir.path()).unwrap().mode() & 0o1002, 0o1002, "the directory is sticky");
+        let link = dir.path().join("link");
+        symlink("target", &link).unwrap();
+        assert_eq!(link_target_as(&link, caller_uid().wrapping_add(1)).unwrap(), dir.path().join("target"));
+    }
+
     // After the rename the directory is synced on Unix (#247). The sync is
     // not observable here; this checks a write into a bare file name (the
     // current directory's `.`) still succeeds.
