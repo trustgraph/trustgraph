@@ -1631,3 +1631,36 @@ fn key_force_refuses_to_replace_a_key_file_that_does_not_load() {
         .stderr(predicate::str::contains("move it aside first"));
     assert_eq!(env.read("keys/default.json"), key, "the key file is left as it was");
 }
+
+/// #411 (review note on did.rs's `logs.is_empty()` return): with no
+/// did:webvh log (no identity, or a did:web one), there is no update key to
+/// keep, so `key new --force` and `key import --force` still replace a key
+/// file that does not load (here its `did` field is not its key's DID).
+#[test]
+fn key_force_replaces_a_key_file_that_does_not_load_with_no_did_webvh_log() {
+    let env = Env::new();
+    env.run(&["key", "new", "other"], "");
+    let secret = env.run(&["key", "export", "other"], "");
+    env.run(&["key", "new"], "");
+    let doc = env.file("did.json");
+    let corrupt = || {
+        let mut file: Json = serde_json::from_str(&env.read("keys/default.json")).unwrap();
+        file["did"] = Json::from("did:key:z6MkNotTheDidOfThisSecretKey");
+        let text = serde_json::to_string(&file).unwrap();
+        std::fs::write(env.file("keys/default.json"), &text).unwrap();
+        text
+    };
+    for web in [false, true] {
+        if web {
+            env.run(&["did", "web", "create", "--domain", "example.org", "-o", doc.to_str().unwrap()], "");
+        }
+        for (args, stdin) in [(&["key", "new", "default", "--force"][..], ""), (&["key", "import", "--force"], &secret)]
+        {
+            let bad = corrupt();
+            env.cmd().args(["key", "show", "default"]).assert().failure();
+            env.run(args, stdin);
+            assert_ne!(env.read("keys/default.json"), bad, "replaced: {args:?} (did:web identity: {web})");
+            env.run(&["key", "show", "default"], "");
+        }
+    }
+}
