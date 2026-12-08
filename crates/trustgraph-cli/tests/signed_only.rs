@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -27,7 +29,7 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        let home = Self { dir: tempfile::tempdir().unwrap() };
+        let home = Self { dir: common::tempdir().unwrap() };
         home.run(&["key", "new"], "");
         for (target, value) in [(TARGET, "0.2"), (OTHER, "0.9")] {
             let signed = home.run(&["atom", "-t", target, "-c", "sushi", "-v", value, "--sign"], "");
@@ -219,7 +221,7 @@ const WEB_RATINGS: usize = 6;
 /// A home whose store holds `WEB_RATINGS` atoms signed as `WEB_DID`, its
 /// did.json served by `server` (and cached by `trust add`).
 fn web_home(server: &Server) -> Home {
-    let home = Home { dir: tempfile::tempdir().unwrap() };
+    let home = Home { dir: common::tempdir().unwrap() };
     let cmd = |args: &[&str], stdin: &str| {
         let mut cmd = home.cmd(args, stdin);
         cmd.env("TRUST_DID_TEST_ORIGIN", &server.origin).env_remove("TRUST_OFFLINE");

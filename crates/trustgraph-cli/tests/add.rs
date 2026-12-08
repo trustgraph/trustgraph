@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use serde_json::Value as Json;
@@ -15,7 +17,7 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        let env = Self { home: tempfile::tempdir().unwrap() };
+        let env = Self { home: common::tempdir().unwrap() };
         env.run(&["key", "new", "default"], "");
         env
     }

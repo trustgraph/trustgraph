@@ -3,6 +3,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener};
 use std::thread;
@@ -31,7 +33,7 @@ fn https_fetches_reach_the_tls_handshake() {
 
     // With no provider, ureq panics (exit 101) as soon as TCP connects; with
     // one, the handshake fails and `trust` reports it as an ordinary error.
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir().unwrap();
     let mut cmd = Command::cargo_bin("trust").unwrap();
     cmd.env("TRUST_HOME", home.path()).env_remove("TRUST_KEY").env_remove("TRUST_OFFLINE");
     for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
