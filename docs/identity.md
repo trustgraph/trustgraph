@@ -99,7 +99,9 @@ If a rotation stops partway (an error, or the process is killed), every key
 stays on disk, and running `trust did webvh rotate` again finishes it: it
 signs with the retired key if `keys/NAME.json` already holds the new one,
 and picks up the pending next key (`dids/NAME.next.pending.key.json`) if the
-log already commits to it. A rotation never replaces a
+log already commits to it. When it stopped after the log was saved, the
+log already holds version N+1, so the retry also rotates once more, to
+version N+2: republish `did.jsonl` after it. A rotation never replaces a
 `dids/NAME.retired-N.key.json` that holds a different key; it stops
 instead.
 

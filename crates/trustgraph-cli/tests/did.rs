@@ -418,6 +418,7 @@ fn did_webvh_rotate_keeps_the_committed_next_key_when_a_write_fails() {
     failed.stderr(predicate::str::contains("keys"));
     assert_eq!(env.read("dids/default.next.key.json"), committed, "the committed next key is kept");
     assert_eq!(env.read("dids/default.json"), identity, "the log is unchanged");
+    assert!(env.file("dids/default.next.pending.key.json").exists(), "the fresh next key is saved first");
 
     // A retry rotates to the committed key, and the next rotation works.
     rotate("2026-02-01T00:00:00Z").success();

@@ -169,7 +169,7 @@ fn rotate<W: Write>(home: &Home, name: &str, at: Timestamp, output: &Path, out: 
             Some(retired) if is_update_key(&retired) => retired,
             _ => bail!(
                 "key `{name}` is not an update key of {did} (nor is dids/{retired_stem}.key.json); restore the \
-                 key that signed version {retired} of its log to keys/{name}.json"
+                 key that version {retired} of its log lists in updateKeys to keys/{name}.json"
             ),
         }
     };
