@@ -209,8 +209,7 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   the signature checked again. A copy fetched in the same run is not
   fetched again.
 - A cached `did:webvh` log is only replaced by a log that extends it: one
-  that keeps every cached version, with the same `versionId`s (but a log
-  given with `--log` gives way to the domain's, see below). A shorter
+  that keeps every cached version, with the same `versionId`s. A shorter
   or rewritten log, from the host or from `trust did resolve --log`, could
   bring back a key that was rotated out, so the cached log is kept and
   used, and a warning on stderr says what was refused. When the refused
@@ -241,16 +240,7 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   verifies it and caches it. Such a log proves the DID's history, not that
   its domain serves it: anyone can write a valid log for a DID that names
   any domain. So online, the first lookup still fetches the log from the
-  domain, and fails if the domain serves no valid log for that DID. The
-  domain's log replaces the given one even when it does not extend it, with
-  a warning naming the dropped log: a log the domain never served never
-  outranks the domain's. But an older copy of the given log (one it
-  extends) never replaces it, as for a log the domain served. The cache
-  remembers the longest log the domain served, and no log replaces the
-  cached one unless it keeps that log's versions, so a longer log given
-  with `--log` never lets the domain's fork from an earlier version back
-  in. A given log is never marked as fetched, and giving the cached log
-  again with `--log` changes nothing.
+  domain, and fails if the domain serves no valid log for that DID.
 
 `trust did resolve DID` prints a DID resolution result
 (`{didDocument, didDocumentMetadata}`). For `did:webvh` it adds the implicit

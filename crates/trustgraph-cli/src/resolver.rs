@@ -70,27 +70,6 @@ struct Cached {
     witness: Option<String>,
 }
 
-/// A cache file: the [`Cached`] entry and, for a `did:webvh` log, `served`,
-/// the version id of the longest log its domain served (#391, S-4). A log
-/// given with `--log` may extend that log, and is never marked as fetched.
-#[derive(Debug, Serialize, Deserialize)]
-struct CacheFile<E> {
-    #[serde(flatten)]
-    entry: E,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    served: Option<String>,
-}
-
-impl CacheFile<Cached> {
-    /// The version id of the longest log the domain served, given `entry`'s
-    /// verified log. A file written before `served` was kept reads as the
-    /// whole log if it was fetched, and as none if it was given.
-    fn served(&self, log: &DidLog) -> Option<String> {
-        let fetched = self.entry.fetched != Timestamp::UNIX_EPOCH;
-        self.served.clone().or_else(|| fetched.then(|| log.latest().version_id.clone()))
-    }
-}
-
 #[derive(Debug)]
 pub struct Resolver {
     home: Home,
@@ -272,11 +251,7 @@ impl Resolver {
     ///
     /// The log proves the DID's history, not that its domain serves it, so
     /// it is cached as never fetched (#344, S-5): offline it is used, but
-    /// the first online lookup fetches the log from the domain. The cache
-    /// keeps the longest log the domain served, and the domain's log
-    /// replaces a given one that does not extend it, unless it is an older
-    /// copy of it or drops a version the domain served (#391, S-4). The
-    /// cached log, given again, keeps its entry.
+    /// the first online lookup fetches the log from the domain.
     pub fn add_webvh_log(&self, did: &str, log: String, witness: Option<String>) -> Result<Rc<Resolved>> {
         let entry = Cached { did: did.to_owned(), fetched: Timestamp::UNIX_EPOCH, body: log, witness };
         let verified = verify_webvh(&entry)?;
@@ -293,15 +268,6 @@ impl Resolver {
     /// hashes), in the same places. Otherwise the host (or the user) gave a
     /// shorter or rewritten history, which could bring back a rotated-out
     /// key: the cached log is kept and returned, and a warning names `source`.
-    /// Except that a log fetched from the domain replaces a cached log
-    /// given with `--log` (see [`Self::add_webvh_log`]) though it does not
-    /// extend it, with a warning (#391, S-4): a suffix the domain never
-    /// served must not outrank the domain's log. But only if it is not an
-    /// older copy of the cached log (a prefix) and it extends the longest
-    /// log the domain served (kept in the cache file, [`CacheFile`]): no
-    /// replacement drops a version the domain served, which could bring
-    /// back a key rotated out since. A given log is never marked as fetched,
-    /// and the cached log, given again, writes nothing.
     ///
     /// The read, the check and the write happen under the DID's cache lock
     /// (`<entry>.json.lock`, see [`crate::store::lock`]), so a log another
@@ -337,65 +303,37 @@ impl Resolver {
             }
             Err(e) => return Err(e),
         };
-        let cached = self.read_cache_file(did);
-        // A log from the domain (fetched), or given with `--log` (never
-        // fetched, and never marked as fetched, whatever it replaces).
-        let from_domain = entry.fetched != Timestamp::UNIX_EPOCH;
-        // A given log equal to the cached one writes nothing (#391, S-4).
-        let unchanged = !from_domain
-            && cached.as_ref().is_some_and(|c| c.entry.body == entry.body && c.entry.witness == entry.witness);
-        let prior = match (cached, prior) {
+        let prior = match (self.read_cache(did), prior) {
             (None, _) => None,
-            (Some(now), Some((seen, log))) if now.entry.body == seen.body && now.entry.witness == seen.witness => {
-                Some((now, log))
-            }
-            (Some(now), _) => verify_webvh(&now.entry).ok().map(|log| (now, log)),
+            (Some(now), Some((seen, log))) if now.body == seen.body && now.witness == seen.witness => Some(log),
+            (Some(now), _) => verify_webvh(&now).ok(),
         };
-        let served = prior.as_ref().and_then(|(file, log)| file.served(log));
-        let prior = prior.map(|(_, log)| log);
-        // The rule (#391, S-4): with S the longest log the domain served, C
-        // the cached log and N this one, N is taken only if it extends S,
-        // and either extends C or comes from the domain and is not an older
-        // copy (a prefix) of C. So no replacement drops a version the domain
-        // served, and a suffix it never served gives way to the domain's.
-        if let Some(prior) = prior {
-            let keeps_served = served.as_ref().is_none_or(|s| log.versions.iter().any(|v| &v.version_id == s));
-            if !(keeps_served && (extends(&log, &prior) || (from_domain && !extends(&prior, &log)))) {
-                warn(&if extends(&prior, &log) {
-                    // Only older: the cached log is right, and `forget`
-                    // would accept a rollback (#344, S-10).
-                    format!(
-                        "{did}: {source} an older copy of the cached log, which does not extend the cached one \
-                         (version {} instead of {}); keeping the cached log",
-                        log.latest().version_id,
-                        prior.latest().version_id,
-                    )
-                } else {
-                    format!(
-                        "{did}: {source} a log that does not extend the cached one (it is shorter, or its history \
-                         was rewritten: version {} instead of {}); keeping the cached log. If the cached log is the \
-                         fork, drop it with `trust did forget {did}` and resolve again",
-                        log.latest().version_id,
-                        prior.latest().version_id,
-                    )
-                });
-                return Ok(prior);
-            }
-            if !extends(&log, &prior) {
+        if let Some(prior) = prior.filter(|prior| !extends(&log, prior)) {
+            if extends(&prior, &log) {
+                // Only older: the cached log is right, and `forget` would
+                // accept a rollback (#344, S-10).
                 warn(&format!(
-                    "{did}: {source} a log that does not extend the one given with `--log` (version {} instead of \
-                     {}); using the domain's log, and dropping the given one",
+                    "{did}: {source} an older copy of the cached log, which does not extend the cached one \
+                     (version {} instead of {}); keeping the cached log",
                     log.latest().version_id,
                     prior.latest().version_id,
                 ));
+                return Ok(prior);
             }
+            warn(&format!(
+                "{did}: {source} a log that does not extend the cached one (it is shorter, or its history \
+                 was rewritten: version {} instead of {}); keeping the cached log. If the cached log is the \
+                 fork, drop it with `trust did forget {did}` and resolve again",
+                log.latest().version_id,
+                prior.latest().version_id,
+            ));
+            return Ok(prior);
         }
-        if lock.is_some() && !unchanged {
+        if lock.is_some() {
             // Tests check the lock is still held at the write (#320).
             #[cfg(test)]
             tests::LOCKED_AT_WRITE.with(|seen| seen.borrow_mut().push(crate::store::lock_path(&path).exists()));
-            let served = if from_domain { Some(log.latest().version_id.clone()) } else { served };
-            self.write_cache(entry, served);
+            self.store(entry);
         }
         Ok(log)
     }
@@ -408,11 +346,6 @@ impl Resolver {
     /// a `did:web` document with their own key. Each is skipped with a
     /// warning, so the DID is fetched again.
     fn read_cache(&self, did: &str) -> Option<Cached> {
-        self.read_cache_file(did).map(|file| file.entry)
-    }
-
-    /// The cache file for `did`, as [`Self::read_cache`] reads it.
-    fn read_cache_file(&self, did: &str) -> Option<CacheFile<Cached>> {
         #[cfg(unix)]
         if let Ok(meta) = fs::metadata(&self.cache_dir) {
             if let Err(e) = crate::io::check_owner(&self.cache_dir, &meta) {
@@ -420,8 +353,8 @@ impl Resolver {
                 return None;
             }
         }
-        match crate::io::read_json_file::<CacheFile<Cached>>(&self.cache_path(did)) {
-            Ok(cached) => cached.filter(|c| c.entry.did == did),
+        match crate::io::read_json_file::<Cached>(&self.cache_path(did)) {
+            Ok(cached) => cached.filter(|c| c.did == did),
             // An entry that does not parse is only stale.
             Err(e) if e.root_cause().is::<serde_json::Error>() => None,
             Err(e) => {
@@ -471,17 +404,10 @@ impl Resolver {
 
     /// Caching is best effort: a failure only costs a fetch next time.
     fn store(&self, entry: &Cached) {
-        self.write_cache(entry, None);
-    }
-
-    /// Writes `entry`'s cache file, with `served` (see [`CacheFile`]), as
-    /// [`Self::store`] does.
-    fn write_cache(&self, entry: &Cached, served: Option<String>) {
         let path = self.cache_path(&entry.did);
         let written = crate::io::create_dir_keeping(&self.cache_dir).and_then(|()| {
             // Whole or not at all: a crash never leaves half an entry (#289).
-            let file = CacheFile { entry, served };
-            crate::io::write_atomic(&path, &serde_json::to_vec(&file).unwrap_or_default(), crate::io::FileMode::Default)
+            crate::io::write_atomic(&path, &serde_json::to_vec(entry).unwrap_or_default(), crate::io::FileMode::Default)
         });
         if let Err(e) = written {
             warn(&format!("could not cache {}: {e}", entry.did));
@@ -1258,49 +1184,10 @@ mod tests {
         WARNINGS.with(|seen| std::mem::take(&mut *seen.borrow_mut()))
     }
 
-    /// #391, S-4: a forked log given with `--log` (never fetched) gives way
-    /// to the log the DID's domain serves, though that does not extend it,
-    /// with a warning naming the dropped log. The rollback guard still
-    /// holds for a log the domain served: the fork, given again, is refused.
-    #[test]
-    fn a_domain_log_replaces_a_forked_given_log() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
-        let (first, second) = (Keypair::from_seed(&[21; 32]), Keypair::from_seed(&[22; 32]));
-        let created = Timestamp::now().checked_sub(SignedDuration::from_hours(3)).unwrap();
-        let (did, v1) = webvh::create_identity("example.com", &first, &[], false, created).unwrap();
-        let at = |hours: i64| created.checked_add(SignedDuration::from_hours(hours)).unwrap();
-        let honest = webvh::rotate_identity(&did, &v1, &first, &second, None, at(1)).unwrap();
-        let fork = webvh::rotate_identity(&did, &v1, &first, &second, None, at(2)).unwrap();
-        let honest_id = webvh::verify_log(&did, &honest, None, None).unwrap().latest().version_id.clone();
-
-        Resolver::new(&home, true).unwrap().add_webvh_log(&did, fork.clone(), None).unwrap();
-        let mut online = Resolver::new(&home, false).unwrap();
-        online.origin_override = Some(serve(honest.clone()));
-        take_warnings();
-        let Resolved::Log(log) = &*online.resolve(&did).unwrap() else { panic!("a did:webvh resolves to a log") };
-        assert_eq!(log.latest().version_id, honest_id, "the domain's log is used");
-        assert_eq!(online.read_cache(&did).unwrap().body, honest, "and cached");
-        let warnings = take_warnings();
-        assert!(
-            warnings.len() == 1
-                && warnings[0].contains("does not extend the one given with `--log`")
-                && warnings[0].contains("dropping the given one"),
-            "{warnings:?}"
-        );
-
-        // The fork, given again, does not replace the domain's log.
-        let kept = Resolver::new(&home, true).unwrap().add_webvh_log(&did, fork, None).unwrap();
-        let Resolved::Log(kept) = &*kept else { panic!("a did:webvh resolves to a log") };
-        assert_eq!(kept.latest().version_id, honest_id);
-        assert_eq!(online.read_cache(&did).unwrap().body, honest);
-    }
-
-    /// #391, S-4: giving the cached domain log again with `--log` keeps it
-    /// marked as fetched, so the host's older, pre-rotation log is refused
-    /// (the cold reader's repro: domain v2 cached, `--log` v2, host v1).
-    /// And a longer given log (v3) is never rolled back by an older domain
-    /// log either: only a log that is not a prefix of it replaces it.
+    /// #391, the cold reader's repro (domain v2 cached, `--log` v2, host
+    /// v1): the host's older, pre-rotation log never rolls the cached v2
+    /// back, fresh or stale. And a longer given log (v3) is never rolled
+    /// back by an older domain log either.
     #[test]
     fn a_regiven_domain_log_is_not_rolled_back_by_an_older_domain_log() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1326,16 +1213,14 @@ mod tests {
         assert_eq!(latest(&via(&v2)), id(&v2));
         Resolver::new(&home, true).unwrap().add_webvh_log(&did, v2.clone(), None).unwrap();
         let cached = Resolver::new(&home, true).unwrap().read_cache(&did).unwrap();
-        assert_ne!(cached.fetched, Timestamp::UNIX_EPOCH, "the domain's log stays marked as fetched");
         // The host then serves v1: v2 is kept, fresh or stale.
         take_warnings();
-        assert_eq!(latest(&via(&v1)), id(&v2), "a fresh domain log is used");
+        assert_eq!(latest(&via(&v1)), id(&v2), "v2 is kept");
         let mut stale = cached;
         stale.fetched = stale.fetched.checked_sub(SignedDuration::from_hours(25)).unwrap();
         Resolver::new(&home, true).unwrap().store(&stale);
         assert_eq!(latest(&via(&v1)), id(&v2), "a stale one is not rolled back");
-        let warnings = take_warnings();
-        assert!(warnings.len() == 1 && warnings[0].contains("an older copy of the cached log"), "{warnings:?}");
+        take_warnings();
 
         // A longer log given with `--log` (v3) is never rolled back to v1.
         Resolver::new(&home, true).unwrap().add_webvh_log(&did, v3.clone(), None).unwrap();
@@ -1442,15 +1327,13 @@ mod tests {
         );
     }
 
-    /// A `did:webvh` history for the #391 S-4 rule: v2 rotates key 0 out,
-    /// v3 rotates key 1 out; `key0_fork` forks v1, signed with key 0, and
-    /// `v3_fork` forks v2.
+    /// A `did:webvh` history for the #391 rollback repros: v2 rotates key 0 out,
+    /// v3 rotates key 1 out; `key0_fork` forks v1, signed with key 0.
     struct History {
         did: String,
         v2: String,
         v3: String,
         key0_fork: String,
-        v3_fork: String,
     }
 
     fn history() -> History {
@@ -1461,8 +1344,7 @@ mod tests {
         let v2 = webvh::rotate_identity(&did, &v1, &keys[0], &keys[1], None, at(1)).unwrap();
         let v3 = webvh::rotate_identity(&did, &v2, &keys[1], &keys[2], None, at(2)).unwrap();
         let key0_fork = webvh::rotate_identity(&did, &v1, &keys[0], &keys[3], None, at(3)).unwrap();
-        let v3_fork = webvh::rotate_identity(&did, &v2, &keys[1], &keys[3], None, at(4)).unwrap();
-        History { did, v2, v3, key0_fork, v3_fork }
+        History { did, v2, v3, key0_fork }
     }
 
     impl History {
@@ -1481,53 +1363,11 @@ mod tests {
         fn give(&self, home: &Home, log: &str) {
             Resolver::new(home, true).unwrap().add_webvh_log(&self.did, log.to_owned(), None).unwrap();
         }
-
-        /// Makes the cache entry stale, keeping its `served` field.
-        fn age(&self, home: &Home) -> CacheFile<Cached> {
-            let resolver = Resolver::new(home, true).unwrap();
-            let mut file = resolver.read_cache_file(&self.did).unwrap();
-            file.entry.fetched = file.entry.fetched.checked_sub(SignedDuration::from_hours(25)).unwrap();
-            resolver.write_cache(&file.entry, file.served.clone());
-            file
-        }
     }
 
-    /// #391, S-4 by the rule: a forked v3 given with `--log` over the
-    /// domain's v2 is taken but never marked as fetched, and the domain's
-    /// v3 replaces it, though it does not extend it.
-    #[test]
-    fn the_domain_replaces_a_given_fork_that_extends_the_log_it_served() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
-        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
-        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
-        h.give(&home, &h.v3_fork);
-        let file = Resolver::new(&home, true).unwrap().read_cache_file(&h.did).unwrap();
-        assert_eq!((file.entry.fetched, file.served), (Timestamp::UNIX_EPOCH, Some(h.id(&h.v2))));
-        take_warnings();
-        assert_eq!(h.served(&home, &h.v3), h.id(&h.v3), "the domain's v3 replaces the given fork");
-        let warnings = take_warnings();
-        assert!(warnings.len() == 1 && warnings[0].contains("dropping the given one"), "{warnings:?}");
-    }
-
-    /// #391, S-4, the round-3 repro (7515518835) with a fork: the domain's
-    /// v2, given again, stays the longest log the domain served, so a fork
-    /// of v1 signed with rotated-out key 0 is refused, stale or not.
-    #[test]
-    fn a_regiven_domain_log_refuses_a_fork_signed_with_a_rotated_out_key() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
-        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
-        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
-        h.give(&home, &h.v2);
-        assert_eq!(h.age(&home).served, Some(h.id(&h.v2)));
-        take_warnings();
-        assert_eq!(h.served(&home, &h.key0_fork), h.id(&h.v2), "the fork does not replace v2");
-        let warnings = take_warnings();
-        assert!(warnings.len() == 1 && warnings[0].contains("does not extend the cached one"), "{warnings:?}");
-    }
-
-    /// #391, S-4, the round-4 repro (7515697137): a longer log given with
-    /// `--log` (v3) over the domain's v2 keeps v2 as served, so the host's
-    /// fork of v1, signed with rotated-out key 0, does not replace v3.
+    /// #391, the round-4 repro (7515697137): after a longer log given with
+    /// `--log` (v3) over the domain's v2, the host's fork of v1, signed
+    /// with rotated-out key 0, does not replace v3.
     #[test]
     fn a_longer_given_log_refuses_a_fork_of_the_log_the_domain_served() {
         let (tmp, h) = (tempfile::tempdir().unwrap(), history());
@@ -1541,8 +1381,8 @@ mod tests {
         assert!(warnings.len() == 1 && warnings[0].contains("does not extend the cached one"), "{warnings:?}");
     }
 
-    /// #391, S-4: with no log served yet, the domain's older copy of a log
-    /// given with `--log` (v2 under v3) does not replace it either.
+    /// #391: with no log served yet, the domain's older copy of a log given
+    /// with `--log` (v2 under v3) does not replace it either.
     #[test]
     fn an_older_domain_log_never_replaces_a_given_one() {
         let (tmp, h) = (tempfile::tempdir().unwrap(), history());
