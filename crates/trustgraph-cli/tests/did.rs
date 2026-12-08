@@ -653,3 +653,23 @@ fn did_webvh_rotate_finishes_a_rotation_that_stopped_after_the_log() {
     assert!(!env.file("dids/default.next.pending.key.json").exists());
     assert_eq!(rotate("2026-04-01T00:00:00Z")[0]["version"], 4);
 }
+
+/// The published file is replaced whole, never rewritten in place (#289):
+/// another name for the old file (a hard link here; a web server's open
+/// copy in practice) keeps the old bytes, and no temporary file is left.
+#[cfg(unix)]
+#[test]
+fn did_publish_replaces_the_output_file_whole() {
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let doc = env.file("site").join("did.json");
+    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    std::fs::write(&doc, "old\n").unwrap();
+    let old = env.file("old.json");
+    std::fs::hard_link(&doc, &old).unwrap();
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    assert!(env.read("site/did.json").contains("did:web:example.com"));
+    assert_eq!(env.read("old.json"), "old\n", "the old file was replaced, not truncated and rewritten");
+    let names: Vec<_> = std::fs::read_dir(doc.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["did.json"]);
+}

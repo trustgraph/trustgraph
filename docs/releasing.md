@@ -197,7 +197,8 @@ run.
   on a `uses:` in `.github/workflows/` not pinned to a full SHA (local `./`
   actions excepted; #255), and on a `uses` key written in a shape it does
   not read, such as a flow mapping, or a key that may spell `uses` another
-  way (#261). It reads lines of text, not YAML; its header lists the shapes.
+  way (#261). It reads lines of text, not YAML, and skips the text of block
+  scalars (`run: |`; #294); its header lists the shapes.
   Dependabot bumps the pins in `ci.yml`, `npm.yml` and `release-plz.yml`. For
   `release.yml`, put the new `"<sha> # <tag>"` in
   `[dist.github-action-commits]` and run `dist generate`.

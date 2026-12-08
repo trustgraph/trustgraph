@@ -87,13 +87,27 @@ impl Home {
         self.keys_dir().join(format!("{name}.json"))
     }
 
-    /// Saves a key. Refuses to overwrite unless `force`.
+    /// Saves a key. Refuses to overwrite unless `force`: without it the key
+    /// is installed only if no file has the name, so of two runs saving the
+    /// same name at once, one fails and the other's key is kept (#275).
     pub fn save_key(&self, name: &str, keypair: &Keypair, force: bool) -> Result<()> {
         let path = self.key_path(name);
-        if path.exists() && !force {
-            bail!("key `{name}` already exists (use --force to replace it)");
+        let exists = || anyhow::anyhow!("key `{name}` already exists (use --force to replace it)");
+        if force {
+            return save_key_file(&path, name, keypair, Install::Replace);
         }
-        save_key_file(&path, name, keypair)
+        if path.exists() {
+            return Err(exists());
+        }
+        match save_key_file(&path, name, keypair, Install::New) {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) =>
+            {
+                Err(exists())
+            }
+            result => result,
+        }
     }
 
     /// Loads a key by name.
@@ -137,7 +151,7 @@ impl Home {
     }
 
     pub fn save_identity_key(&self, stem: &str, keypair: &Keypair) -> Result<()> {
-        save_key_file(&self.identity_key_path(stem), stem, keypair)
+        save_key_file(&self.identity_key_path(stem), stem, keypair, Install::Replace)
     }
 
     pub fn load_identity_key(&self, stem: &str) -> Result<Option<Keypair>> {
@@ -174,7 +188,16 @@ impl Home {
     }
 }
 
-fn save_key_file(path: &Path, name: &str, keypair: &Keypair) -> Result<()> {
+/// Whether [`save_key_file`] may replace a key file already there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Install {
+    /// Replace it (see [`crate::io::write_atomic`]).
+    Replace,
+    /// Fail with [`std::io::ErrorKind::AlreadyExists`] (see [`crate::io::write_new`]).
+    New,
+}
+
+fn save_key_file(path: &Path, name: &str, keypair: &Keypair, install: Install) -> Result<()> {
     if let Some(dir) = path.parent() {
         create_private_dir(dir)?;
     }
@@ -182,8 +205,11 @@ fn save_key_file(path: &Path, name: &str, keypair: &Keypair) -> Result<()> {
         KeyFile { name: name.to_owned(), did: keypair.did(), secret_key_multibase: keypair.to_secret_multibase() };
     let mut json = serde_json::to_string_pretty(&file)?;
     json.push('\n');
-    crate::io::write_atomic(path, json.as_bytes(), crate::io::FileMode::Private)
-        .with_context(|| format!("writing {}", path.display()))
+    let write = match install {
+        Install::Replace => crate::io::write_atomic,
+        Install::New => crate::io::write_new,
+    };
+    write(path, json.as_bytes(), crate::io::FileMode::Private).with_context(|| format!("writing {}", path.display()))
 }
 
 fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
@@ -438,5 +464,38 @@ mod tests {
         fs::create_dir_all(home.key_path("b").join("in-the-way")).unwrap();
         assert!(home.save_key("b", &new, true).is_err());
         assert_eq!(names_in(&home.keys_dir()), ["a.json", "b.json"]);
+    }
+
+    /// Of several runs saving the same new key name at once without
+    /// `--force`, exactly one succeeds and its key is the one kept; the
+    /// rest fail as if the key had been there first (#275).
+    #[test]
+    fn concurrent_new_keys_never_replace_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let runs = 8u8;
+        let start = std::sync::Barrier::new(usize::from(runs));
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (1..=runs)
+                .map(|n| {
+                    let (home, start) = (&home, &start);
+                    scope.spawn(move || {
+                        let keypair = Keypair::from_seed(&[n; 32]);
+                        start.wait();
+                        (keypair.did(), home.save_key("same", &keypair, false))
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let saved: Vec<_> = results.iter().filter(|(_, result)| result.is_ok()).map(|(did, _)| did).collect();
+        assert_eq!(saved.len(), 1, "{results:?}");
+        assert_eq!(&home.load_key("same").unwrap().did(), saved[0]);
+        for (_, result) in results.iter().filter(|(_, result)| result.is_err()) {
+            let err = format!("{:#}", result.as_ref().unwrap_err());
+            assert!(err.contains("already exists (use --force"), "{err}");
+        }
+        let names: Vec<_> = fs::read_dir(home.keys_dir()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["same.json"], "no temporary file is left");
     }
 }
