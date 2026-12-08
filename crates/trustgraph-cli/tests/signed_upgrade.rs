@@ -402,3 +402,32 @@ fn publish_ships_one_credential_per_signature() {
     bob.run(&["follow", dir.path().to_str().unwrap()], "");
     assert_eq!(typo_in_lens(&bob), [false, false]);
 }
+
+/// #341: when the record's own credential is a junk-proof copy of a replaced
+/// credential (the copy was stored first), `publish` ships the atom's other
+/// live credential, not the copy, so a follower's lens matches the owner's.
+#[test]
+fn publish_skips_a_record_that_is_a_copy_of_a_replaced_credential() {
+    let (alice, bob) = (User::new(), User::new());
+    let (first, second, drops_first) = alice_signs_twice_and_replaces_the_first(&alice);
+    let mut copy: Json = serde_json::from_str(&first).unwrap();
+    copy["proof"] = json!([copy["proof"], { "type": "Junk" }]);
+    let copy = format!("{copy}\n");
+    let added = [&copy, &first, &second, &drops_first].map(|c| alice.json_lines(&["add"], c)[0]["added"].clone());
+    assert_eq!(added, [true, false, true, true], "the copy is the atom's record");
+    let mut owner = alice.targets(&["lens", "--topic", "sushi"]);
+    owner.sort();
+    assert_eq!(owner, [FIXED, TYPO], "the second credential keeps the atom for Alice");
+
+    let dir = tempfile::tempdir().unwrap();
+    alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
+    let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    assert!(!atoms.contains("Junk"), "the copy is not shipped: {atoms}");
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    bob.run(&["follow", dir.path().to_str().unwrap()], "");
+    for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+        let mut follower: Vec<String> = bob.targets(args).into_iter().filter(|t| t != &alice.did).collect();
+        follower.sort();
+        assert_eq!(follower, owner, "{args:?}");
+    }
+}
