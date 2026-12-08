@@ -12,14 +12,21 @@
 # a key that could be `uses` without spelling it on its line (#261): an
 # explicit key (`? uses`), an alias key (`*k : x`) or a double-quoted key with
 # an escape (`"\x75ses": x`), also inside `{}` or `[]`, whatever the key
-# says. The #261 rules read every line, block-scalar text included, so a
-# `run: |` or `script: |` line in one of these shapes fails though it is
-# text. The known case: a github-script ternary line that starts with `? `
-# (`? a : b`); end the line before with the `?` instead.
+# says.
+# The text of a block scalar (`run: |`, `script: >-`) is skipped (#294): every
+# line after a `<key>: |` or `<key>: >` header (chomping and indentation
+# indicators allowed, then only a ` # comment`) that is blank or more
+# indented than the key's own column. So a `uses:`, `? ` or `- **X**:` line
+# of shell, script or Markdown text passes. The first other line ends the
+# block and is read. Any other block-scalar header (`- |`, a key of other
+# characters than letters, digits, `_`, `.` and `-`, an anchor or tag before
+# the `|`, any `: |` or `: >` this does not read as one) fails. So does a quoted scalar left open at the end
+# of its line: libyaml-family parsers read a quoted scalar's next lines at
+# any indent, so a `key: |` line inside one would hide the lines after it.
 # A key split from its `:` across lines (`- {name: x, uses` then
 # `  : actions/foo@v1}`, or a quoted key broken by an escaped line break) is
-# not read here: YAML allows an implicit key on one line only, and GitHub's
-# parser rejects the workflow as a syntax error.
+# not read here: libyaml-family parsers, GitHub's among them, reject it as a
+# syntax error.
 # Any 40-hex ref passes: text alone cannot tell a SHA from a branch
 # named with 40 hex digits.
 # Whole-line comments are skipped. A CRLF line end reads as LF.
@@ -28,8 +35,8 @@
 #   (default: .github/workflows/*.yml and *.yaml)
 #
 # Exit 0 when every `uses:` is pinned; 1 when one is not; 2 when a file
-# cannot be read, there are no files, or a `uses` line is in a shape this
-# does not read.
+# cannot be read, there are no files, or a line is in a shape this does not
+# read (a `uses` line, a block-scalar header, an open quote).
 #
 # Tests: scripts/test/test_check_action_pins.sh.
 set -euo pipefail
@@ -54,9 +61,34 @@ hidden_re=("$at_key\\?([[:space:]]|$)"
 # The one shape read: indent, optional `- `, `uses:`, a value, a comment.
 line_re="^ *(- +)?uses: +([A-Za-z0-9./][^[:space:]\"'#]*|\"[^\"]*\"|'[^']*')( +#.*)?$"
 pinned_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$'
+# A block-scalar indicator where a value can start (after any anchors and
+# tags), and the one header shape read: indent, `- `s, a plain key, `|`/`>`.
+scalar_re="(^[[:space:]]*(-[[:space:]]+)*|:[[:space:]]+)([!&][^[:space:]]*[[:space:]]+)*[|>]"
+header_re='^( *(- +)*)[A-Za-z0-9_][A-Za-z0-9_.-]*: +[|>]([1-9][+-]?|[+-][1-9]?)?( +#.*)?$'
+
+# open_quote <line>: true when a quoted scalar starts on the line (a quote at
+# a token's start: line start, or after a space, tab, `[`, `{`, `,` or `:`)
+# and does not end on it. A ` #` outside quotes ends the line.
+open_quote() {
+  local s=$1 i=0 c p=' ' q='' start=$' \t[{,:'
+  while [ "$i" -lt "${#s}" ]; do
+    c=${s:i:1}
+    if [ -z "$q" ]; then
+      [[ $c == '#' && $p == [[:space:]] ]] && return 1
+      [[ $c == [\"\'] && $start == *"$p"* ]] && q=$c
+    elif [ "$q" = '"' ] && [ "$c" = "\\" ]; then
+      i=$((i + 1))
+    elif [ "$c" = "$q" ]; then
+      if [ "$q" = "'" ] && [ "${s:i+1:1}" = "'" ]; then i=$((i + 1)); else q=''; fi
+    fi
+    p=$c i=$((i + 1))
+  done
+  [ -n "$q" ]
+}
 
 unpinned=0 unparsed=0 count=0
 for f in "$@"; do
+  block=-1  # the column of the key whose block scalar is open, or -1
   if [ ! -r "$f" ] || [ -d "$f" ]; then
     echo "error: cannot read $f" >&2
     unparsed=1
@@ -66,6 +98,10 @@ for f in "$@"; do
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     line=${line%$'\r'}
+    if [ "$block" -ge 0 ]; then
+      [[ $line =~ ^\ *$ || $line =~ ^\ {$((block + 1))} ]] && continue
+      block=-1
+    fi
     [[ $line =~ ^[[:space:]]*# ]] && continue
     for re in "${hidden_re[@]}"; do
       if [[ $line =~ $re ]]; then
@@ -74,7 +110,22 @@ for f in "$@"; do
         continue 2
       fi
     done
-    [[ $line =~ $key_re ]] || continue
+    if ! [[ $line =~ $key_re ]]; then
+      # A `uses` line is read below: its shape ends every quote and opens
+      # no block scalar.
+      if [[ $line == *[\"\']* ]] && open_quote "$line"; then
+        echo "error: $f:$n: a quoted value that does not end on its line (write it on one line, or as a block scalar): $line" >&2
+        unparsed=1
+      elif [[ $line =~ $scalar_re ]]; then
+        if [[ $line =~ $header_re ]]; then
+          block=${#BASH_REMATCH[1]}
+        else
+          echo "error: $f:$n: a block-scalar header in a shape this does not read (write \`<key>: |\` or \`<key>: >\`): $line" >&2
+          unparsed=1
+        fi
+      fi
+      continue
+    fi
     if ! [[ $line =~ $line_re ]]; then
       echo "error: $f:$n: a \`uses\` line in a shape this does not read (write \`uses: <action>@<sha> # <tag>\`): $line" >&2
       unparsed=1

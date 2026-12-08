@@ -105,8 +105,8 @@ line "escaped key in a flow mapping" 2 "$H" "      - {\"u\\\\u0073es\": actions/
 line "anchored escaped key" 2 "$H" "      - &a \"\\\\x75ses\": actions/setup-node@v7"
 line "tagged escaped key" 2 "$H" "      - !!str \"\\\\x75ses\": actions/setup-node@v7"
 # Shell and YAML lines with a quoted or line-leading `:` pass (a key split
-# from its `:` across lines is a YAML syntax error GitHub rejects, so it is
-# not read; #266).
+# from its `:` across lines is a syntax error to libyaml-family parsers,
+# GitHub's among them, so it is not read; #266).
 line "workflow command in a run line" 0 "all 1 uses: lines" "      - run: echo \"::error::bad tag\""
 RUN="      - run: |\n          "
 line "cut with a quoted colon" 0 "all 1 uses: lines" "$RUN"'cut -d":" -f1 f'
@@ -122,6 +122,48 @@ line "env value of a quoted colon" 0 "all 1 uses: lines" "      - env:\n        
 line "alias step" 0 "all 1 uses: lines" "      - *step"
 line "glob in a run line" 0 "all 1 uses: lines" "      - run: ls *.txt"
 line "escape in a quoted value" 0 "all 1 uses: lines" "      - run: \"echo a\\\\tb: c\""
+
+# #294: block-scalar text is skipped, so text in these shapes passes.
+line "Markdown bold label in a body" 0 "all 1 uses: lines" "      - with:\n          body: |\n            - **Breaking**: x"
+line "uses line in a run block" 0 "all 1 uses: lines" "${RUN}uses: actions/setup-node@v7"
+line "ternary in a script block" 0 "all 1 uses: lines" "      - with:\n          script: |\n            const x = a\n              ? b\n              : c"
+line "folded, chomped" 0 "all 1 uses: lines" "      - run: >-\n          uses: a/b@v1"
+line "keep, indent indicator" 0 "all 1 uses: lines" "      - run: |+2\n          uses: a/b@v1"
+line "indent then chomp indicator" 0 "all 1 uses: lines" "      - run: |2-\n          uses: a/b@v1"
+line "header with a comment" 0 "all 1 uses: lines" "      - run: | # x\n          uses: a/b@v1"
+line "blank lines inside a block" 0 "all 1 uses: lines" "$RUN"'echo\n\n  \n          uses: a/b@v1'
+# The block ends at the first line at or left of its key's column, and that
+# line and the ones after it are read.
+line "key at the block's key column" 1 "\`a/b@v1\` is not pinned" "      - name: >\n          x\n        uses: a/b@v1"
+line "next step after a block" 1 "\`a/b@v1\` is not pinned" "$RUN"'echo\n      - uses: a/b@v1'
+line "nested key after a block ends" 1 "\`a/b@v1\` is not pinned" "$RUN"'echo\n      - with:\n          uses: a/b@v1'
+line "comment line ends a block" 1 "\`a/b@v1\` is not pinned" "$RUN"'echo\n      # c\n        uses: a/b@v1'
+# A block-scalar header in another shape fails closed (exit 2).
+B="a block-scalar header in a shape"
+line "header with no key" 2 "$B" "      - with:\n          args:\n            - |\n              uses: a/b@v1"
+line "anchor before the header" 2 "$B" "        run: &a |\n          uses: a/b@v1"
+line "tag before the header" 2 "$B" "        run: !!str |\n          uses: a/b@v1"
+line "quoted key before the header" 2 "$B" "        \"run\": |\n          uses: a/b@v1"
+line "tab before the header" 2 "$B" "        run:\t|\n          uses: a/b@v1"
+line "text after the header" 2 "$B" "        run: | x\n          uses: a/b@v1"
+# A quoted value left open at its line's end fails closed: libyaml-family
+# parsers read its next lines at any indent, so a `key: |` line in it would
+# hide the steps after it.
+Q="a quoted value that does not end on its line"
+line "header inside a double-quoted value" 2 "$Q" '      - run: "echo\nx: |\n  done"\n      - uses: actions/setup-node@v7'
+line "header inside a single-quoted value" 2 "$Q" "      - run: 'echo\nx: |\n  done'\n      - uses: actions/setup-node@v7"
+line "open quote in a flow mapping" 2 "$Q" '      - with: {a: b, c: "x'
+line "open quote after a colon" 2 "$Q" '      - with: {"a":"x'
+line "open quote in a flow sequence" 2 "$Q" "      - with: ['x"
+line "open quote after a comma" 2 "$Q" '      - with: [a,"x'
+line "open quote after a brace" 2 "$Q" "      - with: {'x"
+line "escaped quote does not end it" 2 "$Q" '      - name: "a\\" b'
+line "doubled single quote does not end it" 2 "$Q" "      - name: 'a ''x"
+# Closed quotes, quotes inside a word and quotes in a comment pass.
+line "apostrophe in a word" 0 "all 1 uses: lines" "      - name: it's done"
+line "doubled single quote" 0 "all 1 uses: lines" "      - name: 'it''s'"
+line "escaped backslash ends it" 0 "all 1 uses: lines" '      - name: "a\\\\"'
+line "quote in a comment" 0 "all 1 uses: lines" '      - name: x # "y'
 
 # A parse error wins over an unpinned line elsewhere: exit 2.
 printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n      - {uses: c/d@v2}\n' > "$WF"
