@@ -485,3 +485,76 @@ fn the_store_keeps_at_most_16_other_credentials_per_atom() {
     assert_eq!(add(&signings).0, [false; 19]);
     assert_eq!(fs::read_to_string(bob.store()).unwrap().lines().count(), 17);
 }
+
+/// #354, item 1: a copy with a junk proof-set member stored before the
+/// credential it copies (which is then not stored: same signature) is
+/// withdrawn by a later `replaces` of that credential, in the author's own
+/// store and a follower's.
+#[test]
+fn a_junk_copy_stored_first_is_withdrawn_by_a_replaces_of_the_original() {
+    let alice = User::new();
+    let (typo, fixed, copy) = a_junk_copy_of_a_withdrawn_rating(&alice);
+    let added = [&copy, &typo, &fixed].map(|c| alice.json_lines(&["add"], c)[0]["added"].clone());
+    assert_eq!(added, [true, false, true], "the copy is the atom's record");
+    for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+        assert_eq!(alice.targets(args), [FIXED], "{args:?}");
+    }
+    let bob = User::new();
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    for c in [&copy, &typo, &fixed] {
+        bob.run(&["add"], c);
+    }
+    assert_eq!(typo_in_lens(&bob), [false, false]);
+}
+
+/// #354, item 2: when a junk copy is stored before the author's own
+/// credential, and the atom has no other signing, `publish` ships the
+/// credential as the author signed it, not the copy; a follower holds it.
+#[test]
+fn publish_ships_the_credential_as_signed_when_a_junk_copy_came_first() {
+    let (alice, bob) = (User::new(), User::new());
+    let (typo, _, copy) = a_junk_copy_of_a_withdrawn_rating(&alice);
+    let added = [&copy, &typo].map(|c| alice.json_lines(&["add"], c)[0]["added"].clone());
+    assert_eq!(added, [true, false]);
+    assert!(fs::read_to_string(alice.store()).unwrap().contains("Junk"), "the store holds the copy");
+
+    let dir = tempfile::tempdir().unwrap();
+    let published = &alice.json_lines(&["publish", "--out", dir.path().to_str().unwrap()], "")[0];
+    assert_eq!(published["count"], 1, "{published}");
+    let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    assert!(!atoms.contains("Junk"), "the copy is not shipped: {atoms}");
+    let shipped: Vec<Json> = atoms.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(shipped, [serde_json::from_str::<Json>(&typo).unwrap()], "the credential as signed");
+
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    bob.run(&["follow", dir.path().to_str().unwrap()], "");
+    assert!(bob.targets(&["lens", "--topic", "sushi", "--signed-only"]).contains(&TYPO.to_owned()));
+}
+
+/// #354: a credential its author signed with a larger proof set, then
+/// replaced by that set's ID, is withdrawn for the author. Its issuer's
+/// proof alone is not named by that `replaces`, so `publish` ships neither
+/// form, and a follower's lens matches the author's.
+#[test]
+fn publish_ships_no_stripped_form_of_a_replaced_larger_proof_set() {
+    let (alice, bob) = (User::new(), User::new());
+    let pair = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let mut copy: Json = serde_json::from_str(&pair).unwrap();
+    copy["proof"] = json!([copy["proof"], { "type": "Junk" }]);
+    let pair = format!("{copy}\n");
+    let pair_id = alice.run(&["id", "--credential"], &pair);
+    let fixed =
+        alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", pair_id.trim(), "--sign"], "");
+    alice.run(&["add"], &format!("{pair}{fixed}"));
+    assert_eq!(alice.targets(&["lens", "--topic", "sushi"]), [FIXED], "withdrawn for the author");
+
+    let dir = tempfile::tempdir().unwrap();
+    let published = &alice.json_lines(&["publish", "--out", dir.path().to_str().unwrap()], "")[0];
+    assert_eq!(published["count"], 1, "{published}");
+    let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    assert!(!atoms.contains(TYPO), "the withdrawn rating is not shipped: {atoms}");
+
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    bob.run(&["follow", dir.path().to_str().unwrap()], "");
+    assert_eq!(typo_in_lens(&bob), [false, false]);
+}

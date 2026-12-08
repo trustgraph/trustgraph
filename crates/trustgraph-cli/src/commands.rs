@@ -12,7 +12,9 @@ use serde_json::{Value as Json, json};
 use trustgraph_core::did;
 use trustgraph_core::export::ijv::{CsvOptions, Negative};
 use trustgraph_core::render::{self, GraphFormat, RenderOptions};
-use trustgraph_core::{Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed};
+use trustgraph_core::{
+    Keypair, LensEntry, Query, Record, Supersession, TrustAtom, TrustGraph, api, credential, feed, record,
+};
 
 use crate::cli::{
     AtomArgs, Cli, Command, ContactCommand, ConvertArgs, FollowArgs, Format, IdArgs, InputArgs, InputFormat,
@@ -737,10 +739,20 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
         };
         let mut credential = own;
         let held = std::iter::once(own).chain(store.other_credentials(&record.id));
-        supersession.keeps(&record.atom, held, |live| {
+        let kept = supersession.keeps(&record.atom, held, |live| {
             credential = live;
             true
         })?;
+        // Ship it as its issuer signed it: a copy's other proof members are
+        // dropped, never shipped (#354). A withdrawn copy whose issuer's
+        // proof alone no `replaces` here names (its issuer signed it with
+        // a larger proof set, and that set is replaced) is not shipped: a
+        // follower would hold it live where the owner's lens does not.
+        let stripped = record::issuer_signed(credential);
+        let credential = stripped.as_ref().unwrap_or(credential);
+        if stripped.is_some() && !kept && supersession.live(&[(&record.atom, credential)])?.iter().all(|&live| live) {
+            continue;
+        }
         // The store is a plain file: check the credential against this key's
         // own DID document (no network) before shipping it.
         let stored = Record { id: record.id, atom: record.atom.clone(), credential: Some(credential.clone()) };

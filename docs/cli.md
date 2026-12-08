@@ -164,7 +164,11 @@ signature counts, the rest are skipped. A `replaces` withdraws the
 credential it names and a copy of its signature that the store kept
 instead: one that is the named credential once its other proof-set members
 are dropped. So a copy does not bring a withdrawn rating back into the lens
-or a published feed.
+or a published feed. `trust publish` ships a credential as its issuer
+signed it: when the store kept a copy with other proof-set members, they
+are dropped and the issuer's proof is shipped alone. A withdrawn credential
+whose issuer's proof alone no `replaces` names (its issuer signed it with a
+larger proof set, and that set was replaced) is not shipped at all.
 
 ### Reading the store
 
