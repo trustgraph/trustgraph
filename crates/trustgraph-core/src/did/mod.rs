@@ -278,6 +278,18 @@ impl DidDocument {
         if reference.starts_with('#') { format!("{}{reference}", self.id) } else { reference.to_owned() }
     }
 
+    /// The key [`KeyPositions`] files `reference` under: the fragment of a
+    /// reference into this document (`#key-1` and `<id>#key-1` alike), or
+    /// the reference itself. Two references get the same key exactly when
+    /// [`DidDocument::absolute`] makes them equal, and the key is a slice of
+    /// the reference, so indexing never copies the document `id` (#441).
+    fn index_key<'r>(&self, reference: &'r str) -> &'r str {
+        match reference.strip_prefix(self.id.as_str()) {
+            Some(fragment) if fragment.starts_with('#') => fragment,
+            _ => reference,
+        }
+    }
+
     /// The verification method with this ID (absolute or relative).
     #[must_use]
     pub fn verification_method(&self, id: &str) -> Option<&VerificationMethod> {
@@ -333,13 +345,17 @@ pub(crate) struct AssertionKeys<'a> {
 
 /// Where each absolute ID first appears in a document's key lists: the
 /// entry a scan in document order would find.
+///
+/// Each ID is filed under [`DidDocument::index_key`], never under its
+/// absolute form: the index then holds no more bytes than the references
+/// themselves, however long the document `id` is (#441).
 #[derive(Debug, Clone)]
 struct KeyPositions {
-    /// Each absolute ID in `assertionMethod`, and the position of the first
-    /// entry with it.
+    /// Each ID in `assertionMethod`, and the position of the first entry
+    /// with it.
     listed: BTreeMap<String, usize>,
-    /// Each absolute ID in `verificationMethod`, and the position of the
-    /// first method with it.
+    /// Each ID in `verificationMethod`, and the position of the first
+    /// method with it.
     defined: BTreeMap<String, usize>,
 }
 
@@ -348,16 +364,24 @@ impl KeyPositions {
         let mut listed = BTreeMap::new();
         for (n, relationship) in document.assertion_method.iter().enumerate() {
             let id = match relationship {
-                Relationship::Reference(r) => document.absolute(r),
-                Relationship::Embedded(method) => document.absolute(&method.id),
+                Relationship::Reference(r) => r,
+                Relationship::Embedded(method) => &method.id,
             };
-            listed.entry(id).or_insert(n);
+            Self::file(&mut listed, document.index_key(id), n);
         }
         let mut defined = BTreeMap::new();
         for (n, method) in document.verification_method.iter().enumerate() {
-            defined.entry(document.absolute(&method.id)).or_insert(n);
+            Self::file(&mut defined, document.index_key(&method.id), n);
         }
         Self { listed, defined }
+    }
+
+    /// Files `key` at position `n` unless an earlier entry has it, copying
+    /// the key only when it is new.
+    fn file(map: &mut BTreeMap<String, usize>, key: &str, n: usize) {
+        if !map.contains_key(key) {
+            map.insert(key.to_owned(), n);
+        }
     }
 }
 
@@ -385,12 +409,13 @@ impl<'a> AssertionKeys<'a> {
         }
         // The positions were taken from this very document, which cannot
         // have changed since: each one is in range.
-        let listed = self.positions.listed.get(&id).and_then(|&n| doc.assertion_method.get(n));
+        let key = doc.index_key(&id);
+        let listed = self.positions.listed.get(key).and_then(|&n| doc.assertion_method.get(n));
         match listed {
             Some(Relationship::Reference(_)) => self
                 .positions
                 .defined
-                .get(&id)
+                .get(key)
                 .and_then(|&n| doc.verification_method.get(n))
                 .ok_or_else(|| Error::InvalidDid(format!("`{id}` is listed but not defined in the DID document")))?
                 .public_key(),
@@ -720,5 +745,96 @@ mod tests {
             doc.assertion_method_for(&Keypair::from_seed(&[9; 32]).public()).as_deref(),
             Some("did:web:example.com#emb-first")
         );
+    }
+
+    /// The key index holds no copy of the document `id` per reference: its
+    /// keys add up to no more bytes than the references they index, however
+    /// long the `id` (#441). Keyed by absolute ID, a 4 KB `id` with 2,000
+    /// references made 16 MB of keys.
+    #[test]
+    fn the_key_index_does_not_copy_the_document_id_per_reference() {
+        let id = format!("did:web:{}", "a".repeat(4096));
+        let key = Keypair::from_seed(&[1; 32]).public();
+        let mut doc = DidDocument::for_did_key(&Keypair::from_seed(&[1; 32]).did());
+        doc.id.clone_from(&id);
+        doc.verification_method =
+            (0..1000).map(|n| VerificationMethod::multikey(format!("#k{n}"), &id, &key)).collect();
+        doc.verification_method
+            .extend((1000..2000).map(|n| VerificationMethod::multikey(format!("{id}#k{n}"), &id, &key)));
+        doc.assertion_method = doc.verification_method.iter().map(|m| Relationship::Reference(m.id.clone())).collect();
+        // Every reference appears twice: once defined, once listed.
+        let references: usize = doc.verification_method.iter().map(|m| m.id.len()).sum::<usize>() * 2;
+        let positions = KeyPositions::new(&doc);
+        let keys: usize = positions.listed.keys().chain(positions.defined.keys()).map(String::len).sum();
+        assert_eq!(positions.listed.len(), 2000);
+        assert_eq!(positions.defined.len(), 2000);
+        assert!(keys <= references, "{keys} bytes of keys for {references} bytes of references");
+        for n in [0, 999, 1000, 1999] {
+            assert_eq!(doc.assertion_key(&format!("#k{n}")).unwrap(), key, "#k{n}");
+            assert_eq!(doc.assertion_key(&format!("{id}#k{n}")).unwrap(), key, "{id}#k{n}");
+        }
+    }
+
+    /// Keyed without the `id`, the index still tells apart every reference
+    /// the absolute IDs told apart, and matches every pair they matched: it
+    /// answers as the scan did for IDs that share the document `id` as a
+    /// prefix but are not fragments of it (#441).
+    #[test]
+    fn the_key_index_answers_as_the_scan_did_for_prefixes_of_the_id() {
+        let mb = |seed: u8| Keypair::from_seed(&[seed; 32]).public().to_multibase();
+        let doc = DidDocument::from_json(&json!({
+            "id": "did:web:example.com",
+            "verificationMethod": [
+                { "id": "did:web:example.com/path#k", "type": "Multikey", "publicKeyMultibase": mb(1) },
+                { "id": "did:web:example.com?q#k", "type": "Multikey", "publicKeyMultibase": mb(2) },
+                { "id": "did:web:example.comx#k", "type": "Multikey", "publicKeyMultibase": mb(3) },
+                { "id": "did:web:example.com#", "type": "Multikey", "publicKeyMultibase": mb(4) },
+                { "id": "#k", "type": "Multikey", "publicKeyMultibase": mb(5) },
+                { "id": "did:web:example.com##k", "type": "Multikey", "publicKeyMultibase": mb(6) },
+                { "id": "did:web:example.com", "type": "Multikey", "publicKeyMultibase": mb(7) }
+            ],
+            "assertionMethod": [
+                "did:web:example.com/path#k",
+                "did:web:example.com?q#k",
+                "did:web:example.comx#k",
+                "#",
+                "did:web:example.com#k",
+                "##k",
+                "did:web:example.com",
+                { "id": "did:web:example.com/emb#k", "type": "Multikey", "publicKeyMultibase": mb(8) },
+                { "id": "did:web:example.com#emb", "type": "Multikey", "publicKeyMultibase": mb(9) }
+            ]
+        }))
+        .unwrap();
+        let ids = [
+            "did:web:example.com/path#k",
+            "/path#k",
+            "did:web:example.com?q#k",
+            "?q#k",
+            "did:web:example.comx#k",
+            "x#k",
+            "#",
+            "did:web:example.com#",
+            "#k",
+            "did:web:example.com#k",
+            "##k",
+            "did:web:example.com##k",
+            "did:web:example.com",
+            "",
+            "did:web:example.com/emb#k",
+            "#emb",
+            "did:web:example.com#emb",
+            "did:web:example.co#k",
+        ];
+        let kept = IndexedDocument::new(doc.clone());
+        for id in ids {
+            let scanned = format!("{:?}", scanned_assertion_key(&doc, id));
+            assert_eq!(format!("{:?}", doc.assertion_key(id)), scanned, "{id}");
+            assert_eq!(format!("{:?}", kept.assertion_key(id)), scanned, "{id}");
+        }
+        assert_eq!(doc.assertion_key("did:web:example.com/path#k").unwrap().to_multibase(), mb(1));
+        assert_eq!(doc.assertion_key("did:web:example.com#k").unwrap().to_multibase(), mb(5));
+        assert_eq!(doc.assertion_key("#").unwrap().to_multibase(), mb(4));
+        assert_eq!(doc.assertion_key("##k").unwrap().to_multibase(), mb(6));
     }
 }
