@@ -150,6 +150,18 @@ other than the record's counts only when it verifies; one that does not is
 ignored with a warning. `trust publish` ships one credential per atom, one
 that is not replaced when there is one, so a follower's lens matches yours.
 
+A credential counts as its issuer's signature (the `proofValue` of its
+`eddsa-jcs-2022` proof), not as its bytes. Anyone can add other members to a
+credential's proof set: the copy still verifies, under another credential
+ID, but it is the same signature. The store keeps the first credential with
+a signature, and `trust add` reports a later copy as not added. Lines an
+older `trust` already wrote are read the same way: the first with a
+signature counts, the rest are skipped. A `replaces` withdraws the
+credential it names and every copy of its signature: a copy that is the
+named credential once its other proof-set members are dropped, or any copy
+when the store also holds the named credential. So a copy does not bring a
+withdrawn rating back into the lens or a published feed.
+
 ### Reading the store
 
 **`trust query`**

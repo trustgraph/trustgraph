@@ -25,6 +25,12 @@
 //! kept beside it ([`Store::other_credentials`]). A `replaces` withdraws only
 //! the credential it names (protocol §6), so the atom stays current until
 //! every one of its credentials is replaced (#296).
+//!
+//! A credential is its issuer's signature ([`record::signature`]), not its
+//! bytes: a copy with other members added to its proof set has another
+//! credential ID but the same signature, so it is not stored (`added:
+//! false`), and a line holding one (from before #341) is skipped when the
+//! store is read. The first credential with a signature is the one kept.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -35,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::Value as Json;
-use trustgraph_core::{ContentId, Query, Record};
+use trustgraph_core::{ContentId, Query, Record, record};
 
 /// An append-only NDJSON file of [`Record`]s.
 ///
@@ -251,12 +257,16 @@ impl Store {
 
     /// True if `record` is new to the store: its ID is not stored, or only
     /// an unsigned record holds it and `record` is signed, or `record` is a
-    /// signed credential not yet stored for its atom.
+    /// signed credential whose signature is not yet stored for its atom
+    /// (a copy with another proof set adds nothing, #341).
     fn is_new(&self, record: &Record) -> bool {
         let Some(&i) = self.ids.get(&record.id) else { return true };
         let held = &self.records[i];
         adds_to(record, held)
-            && self.other_credentials(&record.id).iter().all(|c| Some(c) != record.credential.as_ref())
+            && record
+                .credential
+                .as_ref()
+                .is_some_and(|own| self.other_credentials(&record.id).iter().all(|c| !same_signature(c, own)))
     }
 
     /// Keeps `record` in memory if it is new ([`Store::is_new`]); a signed
@@ -402,9 +412,23 @@ fn write_batch(file: &mut File, bytes: &[u8], fail_after: Option<usize>) -> std:
 
 /// The one rule between two records with the same ID: a signed record adds
 /// to an unsigned one held for that ID (it outranks it) or to a signed one
-/// with a different credential (#296); nothing else adds.
+/// with a different signature (#296, #341); nothing else adds.
 fn adds_to(record: &Record, held: &Record) -> bool {
-    record.credential.as_ref().is_some_and(|credential| held.credential.as_ref() != Some(credential))
+    record
+        .credential
+        .as_ref()
+        .is_some_and(|credential| held.credential.as_ref().is_none_or(|held| !same_signature(held, credential)))
+}
+
+/// True if two signed credentials of one atom are one signature: they carry
+/// the same issuer `eddsa-jcs-2022` proof ([`record::signature`]), however
+/// their proof sets are written. A stored credential with no such proof
+/// (only a hand edit makes one) is the same only as itself.
+fn same_signature(a: &Json, b: &Json) -> bool {
+    match (record::signature(a), record::signature(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// The lock file for the store at `path`: the same name plus `.lock`.

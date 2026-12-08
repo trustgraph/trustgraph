@@ -296,3 +296,109 @@ fn signed_only_ignores_another_credential_that_does_not_verify() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("warning: ignored another credential of stored atom"), "{stderr}");
 }
+
+/// #341: Alice withdraws her typo rating, then an attacker hands out a copy
+/// of the withdrawn credential with a junk member added to its proof set.
+/// Returns the typo credential, Alice's correction, and the copy.
+fn a_junk_copy_of_a_withdrawn_rating(alice: &User) -> (String, String, String) {
+    let typo = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9", "--sign"], "");
+    let typo_id = alice.run(&["id", "--credential"], &typo);
+    let fixed =
+        alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", typo_id.trim(), "--sign"], "");
+    let mut copy: Json = serde_json::from_str(&typo).unwrap();
+    copy["proof"] = json!([copy["proof"], { "type": "Junk" }]);
+    let copy = format!("{copy}\n");
+    // The copy verifies, holds the same atom, and has another credential ID.
+    let (verified, original) = (&alice.json_lines(&["verify"], &copy)[0], &alice.json_lines(&["verify"], &typo)[0]);
+    assert_eq!((verified["valid"].clone(), verified["id"].clone()), (json!(true), original["id"].clone()));
+    assert_ne!(alice.run(&["id", "--credential"], &copy), typo_id);
+    (typo, fixed, copy)
+}
+
+/// Bob trusts Alice on sushi; true for each lens mode (all, `--signed-only`)
+/// whose output still holds the withdrawn rating. The correction is always there.
+fn typo_in_lens(user: &User) -> [bool; 2] {
+    [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]].map(|args| {
+        let lens = user.targets(args);
+        assert!(lens.contains(&FIXED.to_owned()), "{args:?}: {lens:?}");
+        lens.contains(&TYPO.to_owned())
+    })
+}
+
+/// #341: a copy with a junk proof-set member is the withdrawn credential's
+/// signature, so `add` stores nothing and the lens, with and without
+/// `--signed-only`, still shows only the correction, in any order.
+#[test]
+fn a_junk_proof_set_member_does_not_revive_a_withdrawn_credential() {
+    let alice = User::new();
+    let (typo, fixed, copy) = a_junk_copy_of_a_withdrawn_rating(&alice);
+    let trusting = |user: &User| {
+        user.run(&["add"], &user.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    };
+
+    let bob = User::new();
+    trusting(&bob);
+    bob.run(&["add"], &format!("{typo}{fixed}"));
+    assert_eq!(typo_in_lens(&bob), [false, false]);
+    let lines = fs::read_to_string(bob.store()).unwrap().lines().count();
+    let added = bob.json_lines(&["add"], &copy);
+    assert_eq!(added[0]["added"], false, "the same signature is stored: {added:?}");
+    assert_eq!(fs::read_to_string(bob.store()).unwrap().lines().count(), lines, "nothing written");
+    assert_eq!(typo_in_lens(&bob), [false, false], "the withdrawn rating stays withdrawn");
+
+    // The copy first, in one batch: stored once, and still withdrawn.
+    let carol = User::new();
+    trusting(&carol);
+    let added = carol.json_lines(&["add"], &format!("{copy}{typo}{copy}{fixed}"));
+    assert_eq!(added.iter().map(|a| a["added"].clone()).collect::<Vec<_>>(), [true, false, false, true]);
+    assert_eq!(typo_in_lens(&carol), [false, false]);
+    // In separate runs, and without the credential Alice named at all.
+    let dave = User::new();
+    trusting(&dave);
+    assert_eq!(dave.json_lines(&["add"], &copy)[0]["added"], true);
+    assert_eq!(dave.json_lines(&["add"], &typo)[0]["added"], false);
+    dave.run(&["add"], &fixed);
+    assert_eq!(typo_in_lens(&dave), [false, false]);
+    let erin = User::new();
+    trusting(&erin);
+    erin.run(&["add"], &format!("{copy}{fixed}"));
+    assert_eq!(typo_in_lens(&erin), [false, false]);
+
+    // A store that already holds the copy beside the credential (written
+    // before #341) reads as one signature.
+    let copy_line = fs::read_to_string(dave.store()).unwrap().lines().nth(1).unwrap().to_owned();
+    assert!(copy_line.contains("Junk"), "{copy_line}");
+    let held = fs::read_to_string(bob.store()).unwrap();
+    fs::write(bob.store(), format!("{held}{copy_line}\n")).unwrap();
+    assert_eq!(typo_in_lens(&bob), [false, false]);
+}
+
+/// #341: `publish` ships one credential per signature: Alice's feed holds her
+/// correction and the withdrawn credential as she signed it, never the copy,
+/// and a follower's lens shows only the correction.
+#[test]
+fn publish_ships_one_credential_per_signature() {
+    let (alice, bob) = (User::new(), User::new());
+    let (typo, fixed, copy) = a_junk_copy_of_a_withdrawn_rating(&alice);
+    alice.run(&["add"], &format!("{typo}{fixed}"));
+    assert_eq!(alice.json_lines(&["add"], &copy)[0]["added"], false);
+    // Even when Alice's store already holds the copy (written before #341).
+    let mut stored: Json =
+        serde_json::from_str(fs::read_to_string(alice.store()).unwrap().lines().next().unwrap()).unwrap();
+    stored["credential"] = serde_json::from_str(&copy).unwrap();
+    let held = fs::read_to_string(alice.store()).unwrap();
+    fs::write(alice.store(), format!("{held}{stored}\n")).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let published = &alice.json_lines(&["publish", "--out", dir.path().to_str().unwrap()], "")[0];
+    assert_eq!(published["count"], 2, "{published}");
+    let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
+    assert_eq!(atoms.lines().count(), 2, "{atoms}");
+    assert!(!atoms.contains("Junk"), "the copy is not shipped: {atoms}");
+    let typo: Json = serde_json::from_str(&typo).unwrap();
+    assert!(atoms.lines().any(|l| serde_json::from_str::<Json>(l).unwrap() == typo), "{atoms}");
+
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    bob.run(&["follow", dir.path().to_str().unwrap()], "");
+    assert_eq!(typo_in_lens(&bob), [false, false]);
+}

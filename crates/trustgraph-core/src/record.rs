@@ -4,12 +4,58 @@
 //! a server, `IndexedDB` in a browser). This module only decides what a valid
 //! record is, whether it matches a query, and which records are current.
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::{ContentId, Error, Result, TrustAtom, credential};
+
+/// The issuer's signature on a signed credential: the `proofValue` of its
+/// one `eddsa-jcs-2022` proof, the proof [`credential::verify`] checks
+/// (#341). Credentials that carry the same signature are one signed
+/// statement, however their `proof` is written: one proof or a proof set,
+/// with any other members in any order. The store, [`Supersession`] and
+/// `publish` count a signature once.
+///
+/// The verifier itself picks the proof (proof selection is not repeated
+/// here), and no key is looked up, so this does not check the signature:
+/// call it on credentials already verified. `None` when the credential has
+/// no such proof, or more than one.
+#[must_use]
+pub fn signature(credential: &Json) -> Option<&str> {
+    issuer_proof(credential)?.get("proofValue")?.as_str()
+}
+
+/// The member of `credential`'s `proof` (one proof or a proof set) that the
+/// verifier checks: each member is handed to it alone, and the one it gets
+/// as far as asking for the key of is the issuer's proof. The key lookup
+/// then fails on purpose, so nothing is verified.
+fn issuer_proof(credential: &Json) -> Option<&Json> {
+    let members = match credential.get("proof")? {
+        Json::Array(items) => items.as_slice(),
+        proof => std::slice::from_ref(proof),
+    };
+    // The proof's `@context` is checked against the document's.
+    let mut alone = serde_json::json!({});
+    if let Some(context) = credential.get("@context") {
+        alone["@context"] = context.clone();
+    }
+    let mut found = None;
+    for member in members {
+        alone["proof"] = member.clone();
+        let picked = Cell::new(false);
+        let _ = credential::verify_with_key(&alone, &|_| {
+            picked.set(true);
+            Err(Error::Verification("no key: only finding the issuer's proof".into()))
+        });
+        if picked.get() && found.replace(member).is_some() {
+            return None;
+        }
+    }
+    found
+}
 
 /// An atom, its ID, and the signed credential it came from, if any.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,13 +116,24 @@ impl Record {
 ///
 /// Only signed atoms can replace, and only signed credentials can be
 /// replaced: only they have verified sources and credential IDs.
+///
+/// A replaced credential is withdrawn with every credential that carries
+/// its [`signature`] (#341): a copy with other members added to its proof
+/// set has another credential ID but is the same signed statement. See
+/// [`Supersession::live`].
 #[derive(Debug, Clone, Default)]
-pub struct Supersession(HashSet<(String, ContentId)>);
+pub struct Supersession(HashMap<String, HashSet<ContentId>>);
 
 impl Supersession {
     /// Collects the `replaces` links of these **signed** (verified) atoms.
     pub fn new<'a>(signed: impl IntoIterator<Item = &'a TrustAtom>) -> Self {
-        Self(signed.into_iter().filter_map(|a| a.replaces.map(|id| (a.source.clone(), id))).collect())
+        let mut replaced: HashMap<String, HashSet<ContentId>> = HashMap::new();
+        for atom in signed {
+            if let Some(id) = atom.replaces {
+                replaced.entry(atom.source.clone()).or_default().insert(id);
+            }
+        }
+        Self(replaced)
     }
 
     /// The implicit rule, the same for the lens
@@ -96,21 +153,84 @@ impl Supersession {
     }
 
     /// True if the signed credential `credential_id`, holding `atom`, has
-    /// been replaced by its own source.
+    /// been replaced by its own source: named by that exact ID. (A copy of
+    /// it under another ID is withdrawn too; see [`Supersession::live`].)
     #[must_use]
     pub fn is_replaced(&self, atom: &TrustAtom, credential_id: ContentId) -> bool {
-        !self.0.is_empty() && self.0.contains(&(atom.source.clone(), credential_id))
+        self.0.get(&atom.source).is_some_and(|ids| ids.contains(&credential_id))
+    }
+
+    /// True if a `replaces` of `atom`'s source names `credential`: by its
+    /// credential ID, or by the ID it has written with its issuer's proof
+    /// alone (as one proof, or a proof set of one). So a copy with other
+    /// members added to its proof set is named even when the store does not
+    /// hold the credential the `replaces` names (#341).
+    fn names(&self, atom: &TrustAtom, credential: &Json) -> Result<bool> {
+        let Some(ids) = self.0.get(&atom.source) else { return Ok(false) };
+        if ids.contains(&credential::credential_id(credential)?) {
+            return Ok(true);
+        }
+        let Some(proof) = issuer_proof(credential) else { return Ok(false) };
+        for alone in [proof.clone(), Json::Array(vec![proof.clone()])] {
+            if credential.get("proof") != Some(&alone) {
+                let mut signed = credential.clone();
+                signed["proof"] = alone;
+                if ids.contains(&credential::credential_id(&signed)?) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// For each signed (verified) credential, with the atom it holds, true
+    /// if it is live: no `replaces` of its source names it (see
+    /// [`Supersession::is_replaced`]), and it does not carry the
+    /// [`signature`] of a credential in `credentials` that one names. A
+    /// copy with other members added to its proof set is withdrawn with the
+    /// credential it copies (#341), so pass every credential the caller
+    /// holds for the atoms concerned. When nothing is replaced, no
+    /// credential ID is computed.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if a credential cannot be serialized.
+    pub fn live(&self, credentials: &[(&TrustAtom, &Json)]) -> Result<Vec<bool>> {
+        if self.is_empty() {
+            return Ok(vec![true; credentials.len()]);
+        }
+        let mut live = Vec::with_capacity(credentials.len());
+        let mut withdrawn = HashSet::new();
+        for &(atom, credential) in credentials {
+            let named = self.names(atom, credential)?;
+            if named {
+                if let Some(signature) = signature(credential) {
+                    withdrawn.insert((atom.source.as_str(), signature));
+                }
+            }
+            live.push(!named);
+        }
+        if !withdrawn.is_empty() {
+            for (live, &(atom, credential)) in live.iter_mut().zip(credentials) {
+                if *live && signature(credential).is_some_and(|s| withdrawn.contains(&(atom.source.as_str(), s))) {
+                    *live = false;
+                }
+            }
+        }
+        Ok(live)
     }
 
     /// True if `atom` stays current while held by these signed
     /// `credentials`: a `replaces` withdraws only the credential it names
-    /// (protocol §6), so an atom stays while any of its credentials is live.
+    /// (protocol §6), with every copy that carries its signature
+    /// ([`Supersession::live`]), so an atom stays while any of its
+    /// credentials is live. Pass every credential held for the atom.
     ///
-    /// The credentials are tried in order. One that has not been replaced
-    /// keeps the atom if `counts` accepts it; `counts` runs only on those,
-    /// and only until one is accepted (a caller that must re-check a stored
-    /// credential does so there). When nothing is replaced, no credential
-    /// ID is computed.
+    /// The credentials are tried in order. One that is live keeps the atom
+    /// if `counts` accepts it; `counts` runs only on those, and only until
+    /// one is accepted (a caller that must re-check a stored credential
+    /// does so there). When nothing is replaced, no credential ID is
+    /// computed.
     ///
     /// # Errors
     ///
@@ -121,11 +241,10 @@ impl Supersession {
         credentials: impl IntoIterator<Item = &'c Json>,
         mut counts: impl FnMut(&'c Json) -> bool,
     ) -> Result<bool> {
-        for credential in credentials {
-            if !self.is_empty() && self.is_replaced(atom, credential::credential_id(credential)?) {
-                continue;
-            }
-            if counts(credential) {
+        let credentials: Vec<&'c Json> = credentials.into_iter().collect();
+        let held: Vec<(&TrustAtom, &Json)> = credentials.iter().map(|&c| (atom, c)).collect();
+        for (credential, live) in credentials.into_iter().zip(self.live(&held)?) {
+            if live && counts(credential) {
                 return Ok(true);
             }
         }
@@ -152,14 +271,10 @@ impl Supersession {
         if self.is_empty() {
             return Ok(records.to_vec());
         }
-        let mut current = Vec::with_capacity(records.len());
-        for &record in records {
-            match record.credential_id()? {
-                Some(id) if self.is_replaced(&record.atom, id) => {}
-                _ => current.push(record),
-            }
-        }
-        Ok(current)
+        let signed: Vec<(&TrustAtom, &Json)> =
+            records.iter().filter_map(|r| r.credential.as_ref().map(|c| (&r.atom, c))).collect();
+        let mut live = self.live(&signed)?.into_iter();
+        Ok(records.iter().copied().filter(|r| !r.is_signed() || live.next().unwrap_or(true)).collect())
     }
 }
 
@@ -342,5 +457,95 @@ mod tests {
             })
             .unwrap();
         assert_eq!(seen, [second]);
+    }
+
+    /// #341: the signature names the issuer's proof however the proof set
+    /// is written; a credential with no single such proof has none.
+    #[test]
+    fn a_signature_is_the_issuer_proof_value_in_any_proof_set() {
+        let alice = Keypair::from_seed(&[1; 32]);
+        let signed =
+            credential::sign_atom(&atom(alice.did().as_str(), "urn:t", "x"), &alice, Timestamp::UNIX_EPOCH).unwrap();
+        let value = signed["proof"]["proofValue"].as_str().unwrap();
+        assert_eq!(signature(&signed), Some(value));
+        let with = |proof: Json| {
+            let mut copy = signed.clone();
+            copy["proof"] = proof;
+            copy
+        };
+        let proof = signed["proof"].clone();
+        let junk = serde_json::json!({ "type": "Junk" });
+        let other_suite = serde_json::json!({ "type": "DataIntegrityProof", "cryptosuite": "eddsa-rdfc-2022" });
+        for set in [
+            serde_json::json!([proof]),
+            serde_json::json!([proof, junk]),
+            serde_json::json!([junk, proof, other_suite]),
+        ] {
+            assert_eq!(signature(&with(set.clone())), Some(value), "{set}");
+        }
+        // Two eddsa-jcs-2022 proofs, none, or no proof: no signature, as the
+        // verifier refuses them.
+        let mut resigned = proof.clone();
+        resigned["created"] = "2026-01-01T00:00:00Z".into();
+        for set in [serde_json::json!([proof, resigned]), serde_json::json!([junk]), serde_json::json!("x")] {
+            assert_eq!(signature(&with(set.clone())), None, "{set}");
+        }
+        let mut unsigned = signed.clone();
+        unsigned.as_object_mut().unwrap().remove("proof");
+        assert_eq!(signature(&unsigned), None);
+        // Another signing of the same atom is another signature.
+        let again = credential::sign_atom(&atom(alice.did().as_str(), "urn:t", "x"), &alice, Timestamp::MAX).unwrap();
+        assert_ne!(signature(&again), Some(value));
+    }
+
+    /// #341: a `replaces` withdraws every credential with the signature of
+    /// the one it names. A copy is named by its issuer's proof alone even
+    /// when the named credential is not held; when that credential was
+    /// written with a larger proof set, holding it withdraws its copies.
+    #[test]
+    fn a_replaces_withdraws_every_copy_of_the_signature_it_names() {
+        let alice = Keypair::from_seed(&[1; 32]);
+        let sushi = atom(alice.did().as_str(), "https://sushi.example", "sushi");
+        let signed = credential::sign_atom(&sushi, &alice, Timestamp::UNIX_EPOCH).unwrap();
+        let other = credential::sign_atom(&sushi, &alice, Timestamp::from_second(1).unwrap()).unwrap();
+        let with = |proof: Json| {
+            let mut copy = signed.clone();
+            copy["proof"] = proof;
+            copy
+        };
+        let (proof, junk) = (signed["proof"].clone(), serde_json::json!({ "type": "Junk" }));
+        let replacing = |named: &Json| sushi.clone().with_replaces(credential::credential_id(named).unwrap());
+
+        // The one-proof credential is named; its copies go with it, held or not.
+        let supersession = Supersession::new([&replacing(&signed)]);
+        let (set, one) = (with(serde_json::json!([proof, junk])), with(serde_json::json!([proof])));
+        for held in [vec![&signed, &set, &one, &other], vec![&set, &other], vec![&one, &other]] {
+            let held: Vec<_> = held.into_iter().map(|c| (&sushi, c)).collect();
+            let mut live = vec![false; held.len()];
+            *live.last_mut().unwrap() = true;
+            assert_eq!(supersession.live(&held).unwrap(), live, "only the other signing stays");
+        }
+        assert!(supersession.keeps(&sushi, [&set, &other], |_| true).unwrap());
+        assert!(!supersession.keeps(&sushi, [&set, &one], |_| true).unwrap());
+
+        // A credential written as a proof set of two is named; a copy with
+        // the other member dropped goes with it when the named one is held.
+        let pair = with(serde_json::json!([proof, junk]));
+        let supersession = Supersession::new([&replacing(&pair)]);
+        let (dropped, swapped) = (with(proof.clone()), with(serde_json::json!([junk, proof])));
+        let held = [(&sushi, &dropped), (&sushi, &pair), (&sushi, &swapped), (&sushi, &other)];
+        assert_eq!(supersession.live(&held).unwrap(), [false, false, false, true]);
+        // Another source's replaces names nothing of Alice's.
+        let mallory = Keypair::from_seed(&[2; 32]);
+        let hostile =
+            atom(mallory.did().as_str(), "urn:x", "x").with_replaces(credential::credential_id(&signed).unwrap());
+        assert_eq!(Supersession::new([&hostile]).live(&[(&sushi, &signed), (&sushi, &set)]).unwrap(), [true, true]);
+
+        // `filter` (exports) applies the same rule to records.
+        let record = |credential: &Json| Record::from_json(credential.clone()).unwrap();
+        let (signed, set, other) = (record(&signed), record(&set), record(&other));
+        let supersession = Supersession::new([&replacing(signed.credential.as_ref().unwrap())]);
+        assert_eq!(supersession.filter(&[&set, &other]).unwrap(), [&other]);
+        assert_eq!(supersession.filter(&[&signed, &set, &other]).unwrap(), [&other]);
     }
 }
