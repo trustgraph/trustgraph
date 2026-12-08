@@ -220,7 +220,9 @@ pub fn mermaid(root: &str, entries: &[LensEntry], options: &RenderOptions) -> St
     let picture = Picture::new(root, entries);
     let ids: BTreeMap<&str, String> = picture.nodes.iter().enumerate().map(|(n, &id)| (id, format!("n{n}"))).collect();
     let mut out = String::new();
-    let _ = writeln!(out, "---\ntitle: {}\n---", quote(&title(root, options)));
+    // The title is a YAML double-quoted scalar in the front matter, where a
+    // backslash starts an escape: double it, so `\u{202e}` stays text.
+    let _ = writeln!(out, "---\ntitle: {}\n---", quote(&title(root, options)).replace('\\', "\\\\"));
     out.push_str("flowchart LR\n");
     for &id in &picture.nodes {
         let label = quote(&picture.node_label(id, root, options));
@@ -345,7 +347,10 @@ mod tests {
         assert!(!out.chars().any(|c| needs_escape(c) && c != '\n'), "{out:?}");
         assert!(out.contains(r#"["evil\u{202e}gpj.exe\u{1b}[2J<br/>score 1"]"#), "target ID: {out}");
         assert!(out.contains(r#"(["Al\u{202e}ice\u{1b}"])"#), "label: {out}");
-        assert!(out.contains(r"topic: t\u{2066}x"), "title: {out}");
+        let title = out.lines().find(|l| l.starts_with("title: ")).unwrap();
+        assert!(title.contains(r"topic: t\\u{2066}x"), "title is YAML-escaped: {title}");
+        let lone = title.replace(r"\\", "");
+        assert!(!lone.contains(r"\u") && !lone.contains(r"\x"), "no lone backslash escape in the YAML title: {title}");
     }
 
     #[test]
