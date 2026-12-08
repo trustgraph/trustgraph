@@ -279,6 +279,14 @@ line "tag holding ? then a quote" 2 "$T" "      - name: x\n        with:\n      
 line "tag holding : then a quote" 2 "$T" "      - name: x\n        with:\n          !a:x 'y: \"z'$AQ"
 line "anchor ending in : before a quote" 0 "all 1 uses: lines" "      - name: x\n        with:\n          &a: 'y'"
 line "anchor before a plain value" 0 "all 1 uses: lines" "      - name: &a x 'y"
+# An alias the same: libyaml ends its name at a `?` or `:`.
+line "alias holding ? then a quote" 2 "$T" "      - name: &a x\n        with:\n          *a?x 'y: \"z'$AQ"
+line "alias holding : then a quote" 2 "$T" "      - name: &a x\n        with:\n          *a:x 'y: \"z'$AQ"
+line "quote in an alias" 2 "$T" "      - name: &a x\n        with:\n          *a'x \"y'$AQ"
+line "alias value then a comment holding a quote" 0 "all 1 uses: lines" "      - name: &a x\n        with: *a # it's"
+# After an alias and a blank, a quote opens a scalar, as after an anchor.
+line "quote after an alias and a blank" 2 "$Q" "      - name: &a x\n        with: *a \"y$AQ"
+line "quote after an alias in a sequence entry" 2 "$Q" "      - name: &a x\n      - *a \"y$AQ"
 # Anchors, tags and explicit keys are not read in a flow collection: any
 # `&`, `!` or `?` outside quotes there fails. libyaml (0.2.1, and 0.2.5 for
 # a verbatim `!<...>` tag) keeps `,`, `[`, `]`, `{` and `}` in a tag, and
@@ -290,6 +298,21 @@ line "explicit key then a quote in a flow sequence" 2 "$TF" "      - name: x\n  
 line "explicit key after a comma in a flow mapping" 2 "$TF" "      - name: x\n        with: {a: x,?'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
 line "explicit escaped key with no blank" 2 "$TF" '      - {?"\\x75ses": actions/setup-node@v7}'
 line "? inside a plain scalar in a flow sequence" 2 "$TF" "      - with: [a?b]"
+# An alias at a node start in a flow collection fails too: libyaml reads
+# the `:` after it as a value indicator, blank or not, so the quote after
+# that opens a scalar that hides the steps after it.
+TA="or an alias at a node's start"
+FA='      - name: &a x\n        with: '
+line "alias then : then a quote in a flow sequence" 2 "$TA" "${FA}[*a:'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "alias then : then a quote in a flow mapping" 2 "$TA" "${FA}{*a:'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
+line "alias, blank, : then a quote in a flow sequence" 2 "$TA" "${FA}[*a :'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "alias key with no blank in a flow mapping" 2 "$TA" "      - name: &k uses\n      - {*k:actions/setup-node@v7}"
+line "alias after a comma in a flow sequence" 2 "$TA" "${FA}[x,*a :'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
+line "alias value in a flow mapping" 2 "$TA" "${FA}{k: *a}"
+line "* inside plain scalars in a flow sequence" 0 "all 1 uses: lines" "      - with: [release/*, a*b]"
+line "quoted * in a flow sequence" 0 "all 1 uses: lines" "      - with:\n          branches: ['*']"
+line "quoted glob in a flow sequence" 0 "all 1 uses: lines" "      - with:\n          paths: [\"**/*.md\"]"
+line "quoted a*b" 0 "all 1 uses: lines" "      - name: \"a*b\"\n        with: {k: \"a*b\"}"
 HS='\nx: |\n  "]\n      - uses: actions/setup-node@v7'
 HM='\nx: |\n  "}\n      - uses: actions/setup-node@v7'
 line "tag holding ] in a flow sequence" 2 "$TF" "      - with: [x, !!str] \"y$HS"
