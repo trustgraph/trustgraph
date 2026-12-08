@@ -11,6 +11,10 @@
 //! [`LensOptions::explain`](crate::LensOptions::explain) set. Entries without
 //! `via` are drawn as a single edge from the root, labelled with the score.
 //!
+//! Control characters and Unicode bidirectional formatting characters in
+//! IDs, labels and the title are drawn escaped, as visible text such as
+//! `\u{202e}`, so a target ID cannot reorder or hide the text around it.
+//!
 //! This is pure string formatting: no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -136,6 +140,17 @@ fn title(root: &str, options: &RenderOptions) -> String {
     title
 }
 
+/// True for the characters the renderers draw escaped: the control
+/// characters, and the Unicode bidirectional formatting characters (the
+/// marks U+061C, U+200E and U+200F, the embeddings and overrides U+202A to
+/// U+202E, and the isolates U+2066 to U+2069). A copy of the CLI's
+/// `needs_escape` (`trustgraph-cli`, `io.rs`), which escapes the same
+/// characters in tables and messages; keep the two in step.
+fn needs_escape(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Draws `root`'s lens as Graphviz DOT.
 #[must_use]
 pub fn dot(root: &str, entries: &[LensEntry], options: &RenderOptions) -> String {
@@ -147,6 +162,11 @@ pub fn dot(root: &str, entries: &[LensEntry], options: &RenderOptions) -> String
                 '"' => out.push_str("\\\""),
                 '\\' => out.push_str("\\\\"),
                 '\n' => out.push_str("\\n"),
+                // `\u{202e}` as visible text: the backslash is escaped too.
+                c if needs_escape(c) => {
+                    out.push('\\');
+                    out.extend(c.escape_default());
+                }
                 c => out.push(c),
             }
         }
@@ -179,8 +199,22 @@ pub fn dot(root: &str, entries: &[LensEntry], options: &RenderOptions) -> String
 #[must_use]
 pub fn mermaid(root: &str, entries: &[LensEntry], options: &RenderOptions) -> String {
     fn quote(s: &str) -> String {
-        let escaped = s.replace('&', "#amp;").replace('"', "#quot;").replace('<', "#lt;").replace('>', "#gt;");
-        format!("\"{}\"", escaped.replace('\n', "<br/>"))
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '&' => out.push_str("#amp;"),
+                '"' => out.push_str("#quot;"),
+                '<' => out.push_str("#lt;"),
+                '>' => out.push_str("#gt;"),
+                '\n' => out.push_str("<br/>"),
+                // `\u{202e}` as visible text (Mermaid keeps a backslash).
+                c if needs_escape(c) => out.extend(c.escape_default()),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
     }
 
     let picture = Picture::new(root, entries);
@@ -279,6 +313,39 @@ mod tests {
         assert_eq!(short_id(did), "did:key:z6MkhaXg…ta2doK");
         assert_eq!(short_id("https://sushi.example"), "https://sushi.example");
         assert_eq!(short_id("did:key:z6Mk"), "did:key:z6Mk");
+    }
+
+    /// Atoms whose target ID holds U+202E and an ESC, labelled with both too.
+    fn hostile() -> (Vec<LensEntry>, RenderOptions) {
+        let target = "evil\u{202e}gpj.exe\u{1b}[2J";
+        let atoms = [TrustAtom::new("alice", target).with_value("1".parse().unwrap())];
+        let graph: TrustGraph = atoms.iter().collect();
+        let entries = graph.lens("alice", &LensOptions { explain: true, ..LensOptions::default() });
+        let options = RenderOptions {
+            topic: Some("t\u{2066}x".into()),
+            labels: BTreeMap::from([("alice".to_owned(), "Al\u{202e}ice\u{1b}".to_owned())]),
+        };
+        (entries, options)
+    }
+
+    #[test]
+    fn dot_escapes_bidi_and_control_characters() {
+        let (entries, options) = hostile();
+        let out = dot("alice", &entries, &options);
+        assert!(!out.chars().any(|c| needs_escape(c) && c != '\n'), "{out:?}");
+        assert!(out.contains(r#""evil\\u{202e}gpj.exe\\u{1b}[2J""#), "target ID: {out}");
+        assert!(out.contains(r#"label="Al\\u{202e}ice\\u{1b}""#), "label: {out}");
+        assert!(out.contains(r"topic: t\\u{2066}x"), "title: {out}");
+    }
+
+    #[test]
+    fn mermaid_escapes_bidi_and_control_characters() {
+        let (entries, options) = hostile();
+        let out = mermaid("alice", &entries, &options);
+        assert!(!out.chars().any(|c| needs_escape(c) && c != '\n'), "{out:?}");
+        assert!(out.contains(r#"["evil\u{202e}gpj.exe\u{1b}[2J<br/>score 1"]"#), "target ID: {out}");
+        assert!(out.contains(r#"(["Al\u{202e}ice\u{1b}"])"#), "label: {out}");
+        assert!(out.contains(r"topic: t\u{2066}x"), "title: {out}");
     }
 
     #[test]
