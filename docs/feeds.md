@@ -238,6 +238,8 @@ directory (`trust info` shows where):
   ahead of your clock is rejected by `trust follow` and `trust pull`, before
   anything is stored. Otherwise one forward-dated index would become the
   date every later index must beat, and lock out the owner's honest updates.
+  A future date already stored in `following.json` (by a `trust` from
+  before this check) is ignored on the next pull, with a note on stderr.
 
 State is only updated after a feed verifies completely. Atoms already pulled
 stay in the store after `trust unfollow` (the store is append-only).

@@ -395,7 +395,7 @@ fn checked<'a>(
 /// credential verifies and holds the stored atom (see [`StoredCheck`]);
 /// otherwise it is ignored with a warning on stderr. Never fetches: a
 /// `did:web` or `did:webvh` issuer verifies only from the DID cache.
-fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
+fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
     let check = StoredCheck::new(home, true)?;
     let mut replacing = Vec::new();
     for record in records.iter().filter(|r| r.is_signed() && r.atom.replaces.is_some()) {
@@ -404,7 +404,28 @@ fn current_unchecked<'a>(home: &Home, records: &[&'a Record]) -> Result<Vec<&'a 
             Some(problem) => eprintln!("warning: ignored the replaces of stored atom {}: {problem}", record.id),
         }
     }
-    Ok(Supersession::new(replacing).filter(records)?)
+    not_replaced(store, &Supersession::new(replacing), records)
+}
+
+/// The records `supersession` has not replaced. A record is replaced when
+/// its own credential is, or another signed credential the store holds for
+/// its atom ([`Store::other_credentials`], #296).
+fn not_replaced<'a>(store: &Store, supersession: &Supersession, records: &[&'a Record]) -> Result<Vec<&'a Record>> {
+    let mut current = supersession.filter(records)?;
+    if !supersession.is_empty() {
+        let mut kept = Vec::with_capacity(current.len());
+        for record in current {
+            let mut replaced = false;
+            for other in store.other_credentials(&record.id) {
+                replaced |= supersession.is_replaced(&record.atom, credential::credential_id(other)?);
+            }
+            if !replaced {
+                kept.push(record);
+            }
+        }
+        current = kept;
+    }
+    Ok(current)
 }
 
 fn query<W: Write>(home: &Home, offline: bool, args: QueryArgs, out: &mut Output<W>) -> Result<Outcome> {
@@ -492,7 +513,12 @@ fn lens<W: Write>(home: &Home, offline: bool, args: LensArgs, out: &mut Output<W
     let q = Query { signed_only: args.signed_only, ..Query::default() };
     let records = checked(home, offline, store.query(&q), &q)?;
     // Under --signed-only every record was just checked.
-    let current = if args.signed_only { Supersession::current(&records)? } else { current_unchecked(home, &records)? };
+    let current = if args.signed_only {
+        let signed = records.iter().filter(|r| r.is_signed()).map(|r| &r.atom);
+        not_replaced(&store, &Supersession::new(signed), &records)?
+    } else {
+        current_unchecked(home, &store, &records)?
+    };
     let graph: TrustGraph = current.into_iter().map(|r| &r.atom).collect();
     let mut entries = graph.lens(&agent, &options);
     if let Some(limit) = args.limit {
@@ -877,13 +903,24 @@ fn pull_one(resolver: &Resolver, location: &Location, entry: &mut Followed, stor
     // out every honest index until that date, so refuse it before any state
     // is stored. The same skew as a did:webvh `versionTime`.
     let clock = now();
-    if verified.index.updated > clock.saturating_add(did::webvh::CLOCK_SKEW).unwrap_or(clock) {
+    let horizon = clock.saturating_add(did::webvh::CLOCK_SKEW).unwrap_or(clock);
+    if verified.index.updated > horizon {
         bail!(
             "feed is dated {}, in the future (it is now {clock}); refusing it so it can't block later updates",
             verified.index.updated
         );
     }
-    if let Some(last) = entry.updated.filter(|last| verified.index.updated < *last) {
+    // A future date stored before that check existed (#291) would still lock
+    // out every honest index until then: treat it as unset.
+    let stored = entry.updated.filter(|last| {
+        let future = *last > horizon;
+        if future {
+            let feed = feeds::redact_userinfo_in_message(&entry.feed);
+            eprintln!("note: {feed}: ignoring the stored date of the last pull ({last}): it is in the future");
+        }
+        !future
+    });
+    if let Some(last) = stored.filter(|last| verified.index.updated < *last) {
         bail!("feed was updated {}, before the copy already pulled ({last})", verified.index.updated);
     }
     let count = verified.records.len();

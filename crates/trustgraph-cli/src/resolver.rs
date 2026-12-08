@@ -249,7 +249,8 @@ impl Resolver {
         if let Some(prior) = prior.filter(|prior| !extends(&log, prior)) {
             eprintln!(
                 "warning: {did}: {source} a log that does not extend the cached one (it is shorter, or its history \
-                 was rewritten: version {} instead of {}); keeping the cached log",
+                 was rewritten: version {} instead of {}); keeping the cached log. If the cached log is the \
+                 fork, drop it with `trust did forget {did}` and resolve again",
                 log.latest().version_id,
                 prior.latest().version_id,
             );
@@ -284,6 +285,18 @@ impl Resolver {
                 "offline: {did} is not in the cache (resolve it once online, or use `trust did resolve {did} --log FILE`)"
             ),
             _ => Ok(None),
+        }
+    }
+
+    /// Drops `did`'s cache entry, so the next lookup fetches it again and
+    /// takes whatever log the host serves (#292). Returns whether there was
+    /// one. The way out when a forked `did:webvh` log was cached first.
+    pub fn forget(&self, did: &str) -> Result<bool> {
+        let path = self.cache_path(did);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
         }
     }
 

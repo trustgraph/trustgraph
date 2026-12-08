@@ -166,3 +166,39 @@ fn a_batch_adds_one_signed_copy_and_no_unsigned_copy_after_it() {
     assert_eq!(fs::read_to_string(dave.store()).unwrap().lines().count(), 1);
     assert_eq!(dave.targets(&["query", "--signed-only"]), [FIXED]);
 }
+
+/// #296: Alice signs one atom twice (two credentials, one atom ID), then
+/// withdraws the second credential. Bob, who stored both, must see the
+/// withdrawal, though his store's record for the atom holds the first.
+#[test]
+fn a_replaces_naming_the_second_signed_copy_withdraws_the_atom() {
+    let (alice, bob) = (User::new(), User::new());
+    let atom = alice.run(&["atom", "-t", TYPO, "-c", "sushi", "-v", "0.9"], "");
+    let first = alice.run(&["sign", "--created", "2026-01-01T00:00:00Z"], &atom);
+    let second = alice.run(&["sign", "--created", "2026-01-02T00:00:00Z"], &atom);
+    assert_ne!(first, second);
+    let second_id = alice.run(&["id", "--credential"], &second);
+    let fixed =
+        alice.run(&["atom", "-t", FIXED, "-c", "sushi", "-v", "0.9", "--replaces", second_id.trim(), "--sign"], "");
+
+    bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    assert_eq!(bob.json_lines(&["add"], &first)[0]["added"], true);
+    assert_eq!(bob.json_lines(&["add"], &second)[0]["added"], true, "a second signed credential is stored");
+    assert_eq!(bob.json_lines(&["add"], &second)[0]["added"], false, "once");
+    // Still one record per atom.
+    assert_eq!(bob.targets(&["query", "--source", &alice.did]), [TYPO]);
+    bob.run(&["add"], &fixed);
+
+    for args in [&["lens", "--topic", "sushi"][..], &["lens", "--topic", "sushi", "--signed-only"]] {
+        let lens = bob.targets(args);
+        assert!(lens.contains(&FIXED.to_owned()), "{lens:?}");
+        assert!(!lens.contains(&TYPO.to_owned()), "the withdrawn rating is still current: {lens:?}");
+    }
+
+    // The same, with both copies in one batch.
+    let carol = User::new();
+    carol.run(&["add"], &carol.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
+    let added = carol.json_lines(&["add"], &format!("{first}{second}{second}{fixed}"));
+    assert_eq!(added.iter().map(|a| a["added"].clone()).collect::<Vec<_>>(), [true, true, false, true]);
+    assert!(!carol.targets(&["lens", "--topic", "sushi"]).contains(&TYPO.to_owned()));
+}

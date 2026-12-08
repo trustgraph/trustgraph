@@ -160,6 +160,11 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   or rewritten log, from the host or from `trust did resolve --log`, could
   bring back a key that was rotated out, so the cached log is kept and
   used, and a warning on stderr says what was refused.
+- If the log cached first was itself a fork (so the honest log is refused
+  with that warning), `trust did forget DID` drops the cache entry
+  (`<trust home>/cache/did/<CID of the DID>.json`); the next lookup fetches
+  the log again, or `trust did resolve DID --log did.jsonl` loads the one
+  you trust.
 - Each DID is looked up at most once per run, and the outcome is
   remembered until the command exits, even when it can't be cached (an
   unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
