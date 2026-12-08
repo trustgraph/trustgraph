@@ -33,16 +33,27 @@ pub fn check_value(input: &str) -> Result<Value, String> {
     parse_value(input.trim()).map_err(|e| format!("{e} (enter -1 to 1, or a rating such as 4/5)"))
 }
 
-/// Asks who or what to rate.
-pub fn target(contacts: &Contacts) -> Result<String> {
-    let names: Vec<String> = contacts.iter().map(|(name, _)| format!("@{name}")).collect();
-    let prompt = if names.is_empty() {
+/// The question [`target`] asks, listing the contacts as `@name`. A name
+/// that breaks the length or character rule (one copied in by hand, such as
+/// a DID or text with bidirectional controls) is left out, as in
+/// [`Contacts::labels`], and every name is escaped (see #328).
+fn target_prompt(contacts: &Contacts) -> String {
+    let names: Vec<String> = contacts
+        .iter()
+        .filter(|(name, _)| crate::contacts::is_name_shaped(name))
+        .map(|(name, _)| format!("@{}", crate::io::escape_controls(name)))
+        .collect();
+    if names.is_empty() {
         "Who or what are you rating? (DID, URL, …)".to_owned()
     } else {
         format!("Who or what are you rating? (DID, URL, or {})", names.join(", "))
-    };
+    }
+}
+
+/// Asks who or what to rate.
+pub fn target(contacts: &Contacts) -> Result<String> {
     let answer: String = Input::with_theme(&ColorfulTheme::default())
-        .with_prompt(prompt)
+        .with_prompt(target_prompt(contacts))
         .validate_with(|s: &String| check_target(s, contacts))
         .interact_text()?;
     Ok(answer.trim().to_owned())
@@ -85,5 +96,26 @@ mod tests {
         assert!(check_target("@nobody", &contacts).unwrap_err().contains("no contact"));
         assert_eq!(check_value(" 4/5 ").unwrap().to_string(), "0.8");
         assert!(check_value("2").unwrap_err().contains("4/5"));
+    }
+
+    // #328: the contact list in the `rate` prompt shows no raw control or
+    // bidirectional characters, and leaves out names that break the rule
+    // (a hand-edited `contacts.json`), as tables do.
+    #[test]
+    fn the_target_prompt_lists_only_rule_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        let book = serde_json::json!({
+            "bob": "did:key:z6MkBob",
+            "-old": "did:key:z6MkOld",
+            "\u{202e}evil": "did:key:z6MkEvil",
+            "did:key:z6MkFake": "did:key:z6MkEve",
+        });
+        std::fs::write(&path, book.to_string()).unwrap();
+        let prompt = target_prompt(&Contacts::load(path).unwrap());
+        assert!(prompt.contains("@bob") && prompt.contains("@-old"), "{prompt}");
+        assert!(!prompt.contains('\u{202e}') && !prompt.contains("evil"), "{prompt}");
+        assert!(!prompt.contains("z6MkFake"), "{prompt}");
+        assert_eq!(target_prompt(&Contacts::default()), "Who or what are you rating? (DID, URL, …)");
     }
 }

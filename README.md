@@ -191,8 +191,10 @@ Contact names (like key names) are 1 to 64 letters, digits, `-` and `_`,
 and may not start with `-`, so DIDs, URLs and anything else with a `:`
 or `/` are never replaced, and no name reads as a flag. Contacts are kept in
 `contacts.json` in the `trust` home; atoms always hold the full identifier.
-A name in that file that breaks this rule (copied in by hand) gets a
-warning, is named only by `@NAME`, and never stands for its DID in a table.
+A name in that file that breaks the length or character rule (copied in by
+hand) gets a warning, is named only by `@NAME`, and never stands for its DID
+in a table. A name an older `trust` saved with a leading `-` gets no warning;
+remove it by deleting it from `contacts.json`.
 Contacts name people, not feeds: `trust follow` and `trust pull` take a
 feed's URL, domain or path, never `@NAME`. `trust following --format table`
 shows each feed's owner by contact name. Tables print control and

@@ -292,8 +292,8 @@ pub enum DidWebvhCommand {
 pub enum ContactCommand {
     /// Add a contact
     Add {
-        /// Short name, e.g. `bob` (letters, digits, `-` and `_`; not starting
-        /// with `-`)
+        /// Short name, e.g. `bob` (1 to 64 letters, digits, `-` and `_`; not
+        /// starting with `-`)
         #[arg(value_parser = parse_key_name)]
         name: String,
         /// Their identifier: a DID (did:key, did:web or did:webvh), or any
@@ -678,7 +678,8 @@ fn parse_key_value(s: &str) -> Result<(String, String), String> {
     }
 }
 
-const NAME_RULE: &str = "names may contain only letters, digits, `-` and `_`, and may not start with `-`";
+const NAME_RULE: &str =
+    "names may contain only letters, digits, `-` and `_` (1 to 64 of them), and may not start with `-`";
 
 /// A key or contact name: 1 to 64 letters, digits, `-` and `_`, not
 /// starting with `-` (which would read as a flag: `--key -x`).
@@ -787,6 +788,15 @@ mod tests {
             assert_eq!(parse_existing_key_name(bad).unwrap_err(), NAME_RULE, "{bad}");
             assert_eq!(parse_existing_contact_name(bad).unwrap_err(), NAME_RULE, "{bad}");
         }
+    }
+
+    // #326: the rule a refused name is told states the 64 cap, so a 65-letter
+    // name is not told only about characters it already meets.
+    #[test]
+    fn the_name_rule_states_the_length_cap() {
+        let long = "a".repeat(65);
+        assert_eq!(parse_existing_contact_name(&long).unwrap_err(), NAME_RULE);
+        assert!(NAME_RULE.contains("1 to 64"), "{NAME_RULE}");
     }
 
     #[test]

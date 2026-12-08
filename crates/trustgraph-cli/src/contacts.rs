@@ -10,9 +10,9 @@
 //!
 //! - `@NAME` always means the contact `NAME`, and is an error if there is
 //!   no such contact.
-//! - A bare `NAME` means the contact `NAME` if one exists. Contact names may
-//!   only contain letters, digits, `-` and `_`, so DIDs, URLs and anything
-//!   else with a `:` or `/` are never replaced.
+//! - A bare `NAME` means the contact `NAME` if one exists. Contact names are
+//!   1 to 64 letters, digits, `-` and `_`, so DIDs, URLs and anything else
+//!   with a `:` or `/` are never replaced.
 //! - Anything else is used as is. Atoms only take absolute URIs, so a bare
 //!   name that is not a contact is an error (suggesting `trust contact add`).
 //!
@@ -34,8 +34,8 @@ pub struct Contacts {
 
 impl Contacts {
     /// Loads contacts from `path`. A missing file means no contacts.
-    /// A name that breaks the name rule (one copied in by hand, such as a
-    /// DID) gets a warning: only `@NAME` names it (#277).
+    /// A name that breaks the length or character rule (one copied in by
+    /// hand, such as a DID) gets a warning: only `@NAME` names it (#277).
     pub fn load(path: PathBuf) -> Result<Self> {
         let names: BTreeMap<String, String> = crate::io::read_json_file(&path)?.unwrap_or_default();
         for name in names.keys().filter(|name| !is_name_shaped(name)) {
@@ -111,8 +111,8 @@ impl Contacts {
 
     /// Display names for identifiers (`did → @name`). If several contacts
     /// share an identifier, the first name alphabetically wins. A name that
-    /// breaks the name rule (one copied in by hand, such as a DID) labels
-    /// nothing, so `@did:…` in a table never names another DID (#319).
+    /// breaks the length or character rule (one copied in by hand, such as
+    /// a DID) labels nothing, so `@did:…` in a table never names another DID (#319).
     pub fn labels(&self) -> BTreeMap<String, String> {
         let mut labels = BTreeMap::new();
         for (name, id) in self.names.iter().rev().filter(|(name, _)| is_name_shaped(name)) {
@@ -124,9 +124,11 @@ impl Contacts {
 
 /// True if `input` could be a contact name: 1 to 64 letters, digits, `-`
 /// and `_` (the length and characters of the name rule, from
-/// [`crate::cli::has_name_chars`]; a legacy name may start with `-`). One
-/// rule, so a name `contact rm` refuses also gets the load warning (#317).
-fn is_name_shaped(input: &str) -> bool {
+/// [`crate::cli::has_name_chars`]). A legacy name that starts with `-` is
+/// name-shaped: it gets no load warning, and `contact rm` refuses it with a
+/// hint to delete it from `contacts.json` instead. Any other name
+/// `contact rm` refuses also gets the load warning (#317).
+pub(crate) fn is_name_shaped(input: &str) -> bool {
     !input.is_empty() && crate::cli::has_name_chars(input)
 }
 
