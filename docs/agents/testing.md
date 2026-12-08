@@ -15,8 +15,8 @@ a local check mirrors a CI step.
 | shell | `shellcheck install.sh scripts/*.sh scripts/test/*.sh` | `install.sh`, `scripts/` | `lint` |
 | CI check names | `scripts/check-ci-checks.sh` (`coverage` is informational, so not in the list) | `.github/workflows/ci.yml` job names, `AOS_CI_CHECKS_DEFAULT` | `lint` |
 | CI check names script | `scripts/test/test_check_ci_checks.sh` (fixture tests: exit codes, trailing comments, renamed jobs, job, `name:`, `strategy:` and matrix shapes it does not read, GitHub's ` (v1, v2)` matrix suffix, column-0 lines in `jobs:`, CRLF) | `scripts/check-ci-checks.sh` | `lint` |
-| action pins | `scripts/check-action-pins.sh` (every `uses:` names a 40-hex commit SHA; local `./` actions excepted) | `.github/workflows/*.yml` | `lint` |
-| action pins script | `scripts/test/test_check_action_pins.sh` (fixture tests: exit codes, pinned and unpinned spellings, `uses` shapes it does not read) | `scripts/check-action-pins.sh` | `lint` |
+| action pins | `scripts/check-action-pins.sh` (every `uses:` names a 40-hex commit SHA; local `./` actions excepted) | `.github/workflows/*.yml` and `*.yaml` | `lint` |
+| action pins script | `scripts/test/test_check_action_pins.sh` (fixture tests: exit codes, pinned and unpinned spellings, `uses` shapes it does not read, keys that may be `uses` spelled another way) | `scripts/check-action-pins.sh` | `lint` |
 | Rust tests | `cargo test --workspace --locked` | `crates/*/tests`, `crates/*/src` unit tests, doctests | `test-<os>`, `msrv` |
 | one crate | `cargo test -p trustgraph-core --locked` (or `-p trustgraph-cli`) | that crate | — |
 | one test file | `cargo test -p trustgraph-core --test vectors` | that file | — |

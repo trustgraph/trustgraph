@@ -92,6 +92,24 @@ line "comment with no space" 2 "a shape this does not read" "      - uses: actio
 line "carriage return inside" 2 "a shape this does not read" "      - uses: actions/setup-node@$SHA\r # v7"
 line "a key in a trailing comment" 2 "a shape this does not read" "      - run: echo # uses: x@v1"
 
+# #261: a key that may be `uses` without spelling it on its line fails closed.
+H="spelled another way"
+line "explicit key" 2 "$H" "      - ? uses\n        : actions/setup-node@v7"
+line "explicit key in a flow mapping" 2 "$H" "      - {? uses : actions/setup-node@v7}"
+line "alias key" 2 "$H" "      - *k : actions/setup-node@v7"
+line "alias key, no space" 2 "$H" "        *k: actions/setup-node@v7"
+line "alias key in a flow mapping" 2 "$H" "      - {name: x, *k : actions/setup-node@v7}"
+line "alias key in a flow sequence" 2 "$H" "      - [*k : actions/setup-node@v7]"
+line "escaped key" 2 "$H" "        \"\\\\x75ses\": actions/setup-node@v7"
+line "escaped key in a flow mapping" 2 "$H" "      - {\"u\\\\u0073es\": actions/setup-node@v7}"
+line "anchored escaped key" 2 "$H" "      - &a \"\\\\x75ses\": actions/setup-node@v7"
+line "tagged escaped key" 2 "$H" "      - !!str \"\\\\x75ses\": actions/setup-node@v7"
+# An alias as a whole value, a glob and a quoted escape that is not a key
+# still read.
+line "alias step" 0 "all 1 uses: lines" "      - *step"
+line "glob in a run line" 0 "all 1 uses: lines" "      - run: ls *.txt"
+line "escape in a quoted value" 0 "all 1 uses: lines" "      - run: \"echo a\\\\tb: c\""
+
 # A parse error wins over an unpinned line elsewhere: exit 2.
 printf 'jobs:\n  a:\n    steps:\n      - uses: a/b@v1\n      - {uses: c/d@v2}\n' > "$WF"
 run "parse error and unpinned line" 2 "a shape this does not read"

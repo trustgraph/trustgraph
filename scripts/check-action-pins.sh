@@ -8,10 +8,12 @@
 # plain or quoted ('...' or "..."), and only a ` # comment` after it. Any
 # other line with a `uses` key (`- {uses: x}`, `"uses": x`, `uses :`, a value
 # on the next line, a plain value that does not start with a letter, digit,
-# `.` or `/`: an anchor, alias, block scalar or expression) fails. A key
-# that never spells `uses` on its line (an explicit `? uses` key, an escaped
-# `"\x75ses"`, an alias key) is not seen. Any 40-hex ref passes: text alone
-# cannot tell a SHA from a branch named with 40 hex digits.
+# `.` or `/`: an anchor, alias, block scalar or expression) fails. So does
+# a key that could be `uses` without spelling it on its line (#261): an
+# explicit key (`? uses`), an alias key (`*k : x`) or a double-quoted key with
+# an escape (`"\x75ses": x`), also inside `{}` or `[]`, whatever the key
+# says. Any 40-hex ref passes: text alone cannot tell a SHA from a branch
+# named with 40 hex digits.
 # Whole-line comments are skipped. A CRLF line end reads as LF.
 #
 #   usage: scripts/check-action-pins.sh [<workflow>...]
@@ -34,6 +36,13 @@ fi
 
 # A line with a `uses` key, however spelled.
 key_re="uses[\"']?[[:space:]]*:"
+# A key that may be `uses` spelled another way (#261), at a key's place
+# (line start after any `- `, or after `{`, `,` or `[`): explicit `?`, an
+# alias, or double-quoted with an escape (after any anchor or tag).
+at_key="(^[[:space:]]*(-[[:space:]]+)*|[{,[][[:space:]]*)"
+hidden_re=("$at_key\\?([[:space:]]|$)"
+  "$at_key\\*[^[:space:]]+[[:space:]]*:([[:space:]]|$)"
+  "$at_key([&!][^[:space:]]*[[:space:]]+)*\"[^\"]*\\\\[^\"]*\"[[:space:]]*:")
 # The one shape read: indent, optional `- `, `uses:`, a value, a comment.
 line_re="^ *(- +)?uses: +([A-Za-z0-9./][^[:space:]\"'#]*|\"[^\"]*\"|'[^']*')( +#.*)?$"
 pinned_re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$'
@@ -50,6 +59,13 @@ for f in "$@"; do
     n=$((n + 1))
     line=${line%$'\r'}
     [[ $line =~ ^[[:space:]]*# ]] && continue
+    for re in "${hidden_re[@]}"; do
+      if [[ $line =~ $re ]]; then
+        echo "error: $f:$n: a key that may be \`uses\` spelled another way (an explicit \`?\` key, an alias key or an escaped quoted key; write the key plainly): $line" >&2
+        unparsed=1
+        continue 2
+      fi
+    done
     [[ $line =~ $key_re ]] || continue
     if ! [[ $line =~ $line_re ]]; then
       echo "error: $f:$n: a \`uses\` line in a shape this does not read (write \`uses: <action>@<sha> # <tag>\`): $line" >&2
