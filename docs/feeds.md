@@ -53,7 +53,7 @@ what others say, sign rollups (`trust lens --rollup | trust sign`).
 
 Blank lines are ignored. Duplicate atoms are dropped when publishing.
 A line may be at most 64 KiB, and a feed at most 1,000,000 atoms; `trust`
-reads at most 64 MiB of `atoms.ndjson`.
+fetches at most 64 MiB of `atoms.ndjson` from a web feed.
 
 ## `index.json`
 

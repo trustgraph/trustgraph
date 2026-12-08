@@ -244,7 +244,7 @@ pub fn build_as(credentials: &[Json], keypair: &Keypair, owner: &Resolved, updat
         if seen.insert(atom.id()?) {
             let line = serde_json::to_string(json)?;
             if line.len() > MAX_ATOM_LINE {
-                return Err(item(bad(&format!("it is longer than {MAX_ATOM_LINE} bytes"))));
+                return Err(bad(&format!("atom {}: it is longer than {MAX_ATOM_LINE} bytes", n + 1)));
             }
             atoms.push_str(&line);
             atoms.push('\n');
@@ -644,6 +644,12 @@ mod tests {
         let many = index_for("", MAX_ATOM_COUNT + 1);
         let err = verify(&many, "").unwrap_err().to_string();
         assert!(err.contains("at most 1000000 atoms"), "{err}");
+        // Every line is measured before any is parsed; the limits are inclusive.
+        let both = format!("{{oops\n{huge}");
+        assert!(verify(&index_for(&both, 2), &both).unwrap_err().to_string().contains("line 2 is"));
+        let edge = format!("{}\n", "x".repeat(MAX_ATOM_LINE));
+        assert!(!verify(&index_for(&edge, 1), &edge).unwrap_err().to_string().contains("over the limit"));
+        assert!(!verify(&index_for("", MAX_ATOM_COUNT), "").unwrap_err().to_string().contains("at most"));
     }
 
     #[test]

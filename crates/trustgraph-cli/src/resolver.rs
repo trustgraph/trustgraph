@@ -430,9 +430,6 @@ impl Resolver {
     }
 }
 
-/// Whether `new` extends `old`: it holds every version of `old`, with the
-/// same version id (`<number>-<entryHash>`) at the same place. Each entry
-/// hash covers the one before it, so this pins the whole shared history.
 /// True if `origin` is a loopback `http://` origin: a scheme, a host of
 /// `127.0.0.1`, `localhost` or `[::1]` and an optional port, and nothing
 /// else (no user name, which could hide another host, and no path) (#277).
@@ -445,6 +442,9 @@ fn is_loopback_origin(origin: &str) -> bool {
         && matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]")
 }
 
+/// Whether `new` extends `old`: it holds every version of `old`, with the
+/// same version id (`<number>-<entryHash>`) at the same place. Each entry
+/// hash covers the one before it, so this pins the whole shared history.
 fn extends(new: &DidLog, old: &DidLog) -> bool {
     new.versions.len() >= old.versions.len()
         && old
