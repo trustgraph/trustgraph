@@ -6,6 +6,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -91,7 +93,7 @@ fn lines(output: &Output) -> Vec<Json> {
 
 /// A home whose key `org` signs as `WEB_DID`; returns it and its did.json.
 fn issuer_home(server: &Server) -> (TempDir, String) {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir().unwrap();
     let doc = home.path().join("did.json");
     let ok = |args: &[&str]| assert!(trust(home.path(), server, args, "").status.success(), "{args:?}");
     ok(&["key", "new", "org"]);
@@ -116,7 +118,7 @@ fn signed_by_web_did(issuer: &Path, server: &Server) -> String {
 
 /// A home that holds no key for `WEB_DID`: its issuer is someone else.
 fn reader_home() -> TempDir {
-    tempfile::tempdir().unwrap()
+    common::tempdir().unwrap()
 }
 
 #[test]

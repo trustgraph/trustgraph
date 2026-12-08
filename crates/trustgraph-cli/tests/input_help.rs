@@ -3,6 +3,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use assert_cmd::Command;
 use serde_json::Value as Json;
 use tempfile::TempDir;
@@ -16,7 +18,7 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        Self { home: tempfile::tempdir().unwrap() }
+        Self { home: common::tempdir().unwrap() }
     }
 
     fn cmd(&self) -> Command {
@@ -206,7 +208,7 @@ fn bom_prefixed_local_feed_index_follows_and_pulls() {
     let alice = Env::new();
     alice.run(&["key", "new"], "");
     alice.run(&["add"], &alice.signed("https://sushi.example"));
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     alice.run(&["publish", "--out", site.path().to_str().unwrap()], "");
 
     // Only the index gets a BOM: the atoms file must stay byte-exact.

@@ -5,6 +5,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -22,7 +24,7 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        let home = Self { dir: tempfile::tempdir().unwrap() };
+        let home = Self { dir: common::tempdir().unwrap() };
         home.run(&["key", "new"], "");
         home
     }

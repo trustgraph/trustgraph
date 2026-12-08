@@ -6,6 +6,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -24,7 +26,7 @@ struct User {
 
 impl User {
     fn new() -> Self {
-        let mut user = Self { home: tempfile::tempdir().unwrap(), did: String::new() };
+        let mut user = Self { home: common::tempdir().unwrap(), did: String::new() };
         user.json_lines(&["key", "new"], "")[0]["did"].as_str().unwrap().clone_into(&mut user.did);
         user
     }
@@ -81,7 +83,7 @@ fn alice_corrects_a_typo(alice: &User) -> (String, String) {
 fn follow_upgrades_an_unsigned_copy_already_stored() {
     let (alice, bob) = (User::new(), User::new());
     let (_, unsigned) = alice_corrects_a_typo(&alice);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
 
     // Bob trusts Alice on sushi, and holds an unsigned copy of her correction.
@@ -244,7 +246,7 @@ fn a_follower_sees_an_atom_the_owner_still_sees_through_another_credential() {
     owner.sort();
     assert_eq!(owner, [FIXED, TYPO], "the second credential keeps the atom for Alice");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
     bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
     bob.run(&["follow", dir.path().to_str().unwrap()], "");
@@ -389,7 +391,7 @@ fn publish_ships_one_credential_per_signature() {
     let held = fs::read_to_string(alice.store()).unwrap();
     fs::write(alice.store(), format!("{held}{stored}\n")).unwrap();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let published = &alice.json_lines(&["publish", "--out", dir.path().to_str().unwrap()], "")[0];
     assert_eq!(published["count"], 2, "{published}");
     let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
@@ -419,7 +421,7 @@ fn publish_skips_a_record_that_is_a_copy_of_a_replaced_credential() {
     owner.sort();
     assert_eq!(owner, [FIXED, TYPO], "the second credential keeps the atom for Alice");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
     let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
     assert!(!atoms.contains("Junk"), "the copy is not shipped: {atoms}");
@@ -450,7 +452,7 @@ fn publish_ships_a_later_live_credential_when_the_first_two_are_replaced() {
         assert_eq!(alice.json_lines(&["add"], credential)[0]["added"], true);
     }
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     alice.run(&["publish", "--out", dir.path().to_str().unwrap()], "");
     let shipped: Vec<Json> = fs::read_to_string(dir.path().join("atoms.ndjson"))
         .unwrap()
@@ -518,7 +520,7 @@ fn publish_ships_the_credential_as_signed_when_a_junk_copy_came_first() {
     assert_eq!(added, [true, false]);
     assert!(fs::read_to_string(alice.store()).unwrap().contains("Junk"), "the store holds the copy");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let published = &alice.json_lines(&["publish", "--out", dir.path().to_str().unwrap()], "")[0];
     assert_eq!(published["count"], 1, "{published}");
     let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
@@ -548,7 +550,7 @@ fn publish_ships_no_stripped_form_of_a_replaced_larger_proof_set() {
     alice.run(&["add"], &format!("{pair}{fixed}"));
     assert_eq!(alice.targets(&["lens", "--topic", "sushi"]), [FIXED], "withdrawn for the author");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let published = &alice.json_lines(&["publish", "--out", dir.path().to_str().unwrap()], "")[0];
     assert_eq!(published["count"], 1, "{published}");
     let atoms = fs::read_to_string(dir.path().join("atoms.ndjson")).unwrap();
@@ -577,7 +579,7 @@ fn a_replaces_by_a_held_copys_id_withdraws_the_rating_a_follower_holds() {
         let added = [&copy, &typo].map(|c| alice.json_lines(&["add"], c)[0]["added"].clone());
         assert_eq!(added, [true, false], "the copy is the atom's record");
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir().unwrap();
         let out = dir.path().to_str().unwrap();
         alice.run(&["publish", "--out", out], "");
         bob.run(&["add"], &bob.run(&["atom", "-t", &alice.did, "-c", "sushi", "-v", "1", "--sign"], ""));
@@ -680,7 +682,7 @@ fn a_replaces_naming_a_refused_copys_id_in_a_later_command_withdraws_the_rating(
         assert_eq!(alice.json_lines(&["add"], order[1])[0]["added"], false);
         assert_eq!(copy_notes(&alice).len(), usize::from(p_first), "p_first {p_first}: {:?}", copy_notes(&alice));
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir().unwrap();
         let out = dir.path().to_str().unwrap();
         alice.run(&["publish", "--out", out], "");
         trusts_alice(&bob, &alice);
@@ -718,7 +720,7 @@ fn a_follower_that_refused_a_copy_withdraws_the_rating_a_later_pull_replaces_by_
         alice.run(&["add"], &typo);
         assert_eq!(alice.json_lines(&["add"], &copy)[0]["added"], false);
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir().unwrap();
         let out = dir.path().to_str().unwrap();
         alice.run(&["publish", "--out", out], "");
         trusts_alice(&bob, &alice);
@@ -761,7 +763,7 @@ fn a_replaces_of_a_skipped_copy_line_names_the_rating_as_shipped() {
     fs::write(alice.store(), format!("{held}{line}\n")).unwrap();
     assert!(copy_notes(&alice).is_empty(), "a line in the store needs no note");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let out = dir.path().to_str().unwrap();
     alice.run(&["publish", "--out", out], "");
     trusts_alice(&bob, &alice);

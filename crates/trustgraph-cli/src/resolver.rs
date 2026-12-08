@@ -942,12 +942,55 @@ mod tests {
         pub(super) static WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
+    /// A new temporary directory only its owner can write, whatever the
+    /// umask (#452). [`tempfile::tempdir`] makes one `0777` less the umask,
+    /// so a umask of `002` makes it group-writable, and [`Home`] and the
+    /// cache checks refuse a directory others can write (#417).
+    fn tempdir() -> std::io::Result<tempfile::TempDir> {
+        #[cfg(unix)]
+        {
+            tempfile::Builder::new().permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir()
+        }
+        #[cfg(not(unix))]
+        {
+            tempfile::tempdir()
+        }
+    }
+
+    /// [`fs::create_dir`], making the directory `0755`, as a umask of `022`
+    /// would, whatever the umask (#452).
+    #[cfg(unix)]
+    fn create_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o755).create(path)
+    }
+
+    /// [`fs::create_dir_all`], making each directory `0755` on Unix, as a
+    /// umask of `022` would, whatever the umask (#452).
+    fn create_dir_all(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
+        builder.create(path)
+    }
+
+    /// [`fs::write`], making a new file `0644` on Unix, as a umask of `022`
+    /// would, whatever the umask (#452).
+    fn write(path: impl AsRef<std::path::Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        options.open(path)?.write_all(contents.as_ref())
+    }
+
     /// A fork of the cached log, the same length but with a different last
     /// version, does not replace it, through `add_webvh_log` (the path a
     /// refetch shares, [`Resolver::store_webvh`]) or in [`extends`] (#270).
     #[test]
     fn a_forked_webvh_log_of_the_same_length_never_replaces_the_cached_one() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let (first, second) = (Keypair::from_seed(&[1; 32]), Keypair::from_seed(&[2; 32]));
         let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
@@ -983,7 +1026,7 @@ mod tests {
     /// the lock the test passes in any ordering.)
     #[test]
     fn racing_webvh_caches_keep_the_log_cached_meanwhile() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let (first, second) = (Keypair::from_seed(&[11; 32]), Keypair::from_seed(&[12; 32]));
         let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
@@ -1020,7 +1063,7 @@ mod tests {
     /// written one does not extend.
     #[test]
     fn the_webvh_cache_lock_is_held_at_the_write() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let (first, second) = (Keypair::from_seed(&[13; 32]), Keypair::from_seed(&[14; 32]));
         let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
@@ -1050,7 +1093,7 @@ mod tests {
     /// read is reused only when the cache still holds the same bytes (#274).
     #[test]
     fn a_resolve_checks_its_fetch_against_the_log_cached_meanwhile() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let (first, second) = (Keypair::from_seed(&[15; 32]), Keypair::from_seed(&[16; 32]));
         let created: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
@@ -1076,7 +1119,7 @@ mod tests {
     /// the verified log per hit (#187).
     #[test]
     fn repeat_lookups_share_the_memoized_log() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keypair = Keypair::from_seed(&[7; 32]);
         let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
@@ -1104,7 +1147,7 @@ mod tests {
     /// not once to check it, again for its TTL and again to return it (#274).
     #[test]
     fn a_cached_webvh_log_is_verified_once_per_lookup() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keypair = Keypair::from_seed(&[9; 32]);
         let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
@@ -1147,7 +1190,7 @@ mod tests {
     /// after a failed signature, which a remote party can trigger (#274).
     #[test]
     fn a_refetched_webvh_log_verifies_the_cached_log_once_per_lookup() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keypair = Keypair::from_seed(&[10; 32]);
         let (did, log) = webvh::create_identity("example.com", &keypair, &[], false, Timestamp::now()).unwrap();
@@ -1217,14 +1260,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cache_entries_are_replaced_whole() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let resolver = Resolver::new(&home, true).unwrap();
         let entry =
             Cached { did: "did:web:example.com".into(), fetched: Timestamp::now(), body: "{}".into(), witness: None };
         let path = resolver.cache_path(&entry.did);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "old").unwrap();
+        create_dir_all(path.parent().unwrap()).unwrap();
+        write(&path, "old").unwrap();
         let old = tmp.path().join("old");
         fs::hard_link(&path, &old).unwrap();
         resolver.store(&entry);
@@ -1274,7 +1317,7 @@ mod tests {
     /// fails with the same error before and after its issuer is indexed.
     #[test]
     fn a_verify_stream_indexes_each_issuer_document_once() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let (alice, bob) = ("did:web:alice.example", "did:web:bob.example");
         let (alice_doc, bob_doc) = (issuer_document(alice, 3), issuer_document(bob, 3));
@@ -1338,7 +1381,7 @@ mod tests {
     #[test]
     fn a_verify_stream_does_not_index_a_long_key_list_per_signature() {
         const ENTRIES: usize = 20_000;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let (small, large) = ("did:web:small.example", "did:web:large.example");
         resolver_with(&home, &issuer_document(small, 0));
@@ -1358,7 +1401,7 @@ mod tests {
     /// valid log. A log's own `ttl`, up to 2^31 s, is capped at a day.
     #[test]
     fn a_given_log_is_checked_against_its_domain_and_its_ttl_is_capped() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keypair = Keypair::from_seed(&[17; 32]);
         let created = Timestamp::now().checked_sub(SignedDuration::from_hours(2)).unwrap();
@@ -1453,7 +1496,7 @@ mod tests {
     /// holds for a log the domain served: the fork, given again, is refused.
     #[test]
     fn a_domain_log_replaces_a_forked_given_log() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let (first, second) = (Keypair::from_seed(&[21; 32]), Keypair::from_seed(&[22; 32]));
         let created = Timestamp::now().checked_sub(SignedDuration::from_hours(3)).unwrap();
@@ -1492,7 +1535,7 @@ mod tests {
     /// log either: only a log that is not a prefix of it replaces it.
     #[test]
     fn a_regiven_domain_log_is_not_rolled_back_by_an_older_domain_log() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keys = [21, 22, 23].map(|seed| Keypair::from_seed(&[seed; 32]));
         let created = Timestamp::now().checked_sub(SignedDuration::from_hours(3)).unwrap();
@@ -1538,7 +1581,7 @@ mod tests {
     /// `did:web` and `did:webvh`: the DID is fetched again.
     #[test]
     fn a_cache_entry_dated_in_the_future_is_fetched_again() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let future = Timestamp::now().checked_add(SignedDuration::from_hours(24 * 365)).unwrap();
         let keypair = Keypair::from_seed(&[23; 32]);
@@ -1557,12 +1600,12 @@ mod tests {
     /// `did:webvh` path may carry U+202E, which would reorder the line.
     #[test]
     fn warnings_escape_the_controls_in_a_did() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let resolver = Resolver::new(&home, true).unwrap();
         // A file where the cache directory goes: caching fails, with a warning.
-        fs::create_dir_all(home.cache_dir()).unwrap();
-        fs::write(&resolver.cache_dir, "").unwrap();
+        create_dir_all(home.cache_dir()).unwrap();
+        write(&resolver.cache_dir, "").unwrap();
         let did = "did:web:example.com:a\u{202e}b";
         take_warnings();
         resolver.store(&Cached { did: did.to_owned(), fetched: Timestamp::now(), body: "{}".into(), witness: None });
@@ -1582,7 +1625,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cache_entry_another_user_owns_is_skipped() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let did = "did:web:example.com";
         let resolver = resolver_with(&home, &issuer_document(did, 0));
@@ -1615,11 +1658,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cache_entry_that_is_not_a_regular_file_is_skipped() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let did = "did:web:example.com";
         let resolver = Resolver::new(&home, true).unwrap();
-        fs::create_dir_all(resolver.cache_path(did)).unwrap();
+        create_dir_all(resolver.cache_path(did)).unwrap();
         take_warnings();
         assert!(resolver.read_cache(did).is_none());
         let warnings = take_warnings();
@@ -1686,7 +1729,7 @@ mod tests {
     /// v3 replaces it, though it does not extend it.
     #[test]
     fn the_domain_replaces_a_given_fork_that_extends_the_log_it_served() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
         h.give(&home, &h.v3_fork);
@@ -1703,7 +1746,7 @@ mod tests {
     /// of v1 signed with rotated-out key 0 is refused, stale or not.
     #[test]
     fn a_regiven_domain_log_refuses_a_fork_signed_with_a_rotated_out_key() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
         h.give(&home, &h.v2);
@@ -1719,7 +1762,7 @@ mod tests {
     /// fork of v1, signed with rotated-out key 0, does not replace v3.
     #[test]
     fn a_longer_given_log_refuses_a_fork_of_the_log_the_domain_served() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
         h.give(&home, &h.v3);
@@ -1734,7 +1777,7 @@ mod tests {
     /// given with `--log` (v2 under v3) does not replace it either.
     #[test]
     fn an_older_domain_log_never_replaces_a_given_one() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         h.give(&home, &h.v3);
         take_warnings();
@@ -1757,7 +1800,7 @@ mod tests {
     /// The refused fork is never recorded.
     #[test]
     fn a_domain_log_kept_out_as_an_older_copy_is_recorded_as_served() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         h.give(&home, &h.v3);
         assert_eq!(h.served_field(&home), None, "a given log is never served");
@@ -1777,7 +1820,7 @@ mod tests {
     /// does not replace v3.
     #[test]
     fn a_domain_write_records_its_log_as_served() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
         assert_eq!(h.served_field(&home), Some(h.id(&h.v2)));
@@ -1799,7 +1842,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cache_dir_that_is_a_link_is_not_trusted() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
         let older = tmp.path().join("older-cache");
@@ -1825,9 +1868,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cache_or_home_dir_another_user_owns_is_not_trusted() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().join("home"))).unwrap();
-        fs::create_dir(home.dir()).unwrap();
+        create_dir(home.dir()).unwrap();
         let resolver = Resolver::new(&home, true).unwrap();
         let refused = |dir: &std::path::Path| {
             let _other = crate::io::AsUser::other();
@@ -1837,9 +1880,9 @@ mod tests {
             assert!(resolver.read_cache("did:web:example.com").is_none());
         };
         refused(home.dir());
-        fs::create_dir(home.cache_dir()).unwrap();
+        create_dir(home.cache_dir()).unwrap();
         refused(&home.cache_dir());
-        fs::create_dir(&resolver.cache_dir).unwrap();
+        create_dir(&resolver.cache_dir).unwrap();
         refused(&resolver.cache_dir);
         resolver.check_cache_dirs().unwrap();
     }
@@ -1850,10 +1893,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cache_dir_another_user_owns_warns_once_and_takes_no_entry() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let resolver = Resolver::new(&home, true).unwrap();
-        fs::create_dir_all(&resolver.cache_dir).unwrap();
+        create_dir_all(&resolver.cache_dir).unwrap();
         let path = resolver.cache_path(&h.did);
         let _other = crate::io::AsUser::other();
         let once = |warnings: Vec<String>| {
@@ -1879,12 +1922,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_did_web_lookup_takes_no_entry_in_a_cache_dir_another_user_owns() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let did = "did:web:example.com";
         let mut resolver = Resolver::new(&home, false).unwrap();
         resolver.origin_override = Some(serve(issuer_document(did, 0).to_string()));
-        fs::create_dir_all(&resolver.cache_dir).unwrap();
+        create_dir_all(&resolver.cache_dir).unwrap();
         let _other = crate::io::AsUser::other();
         take_warnings();
         resolver.resolve(did).unwrap();
@@ -1900,9 +1943,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_home_another_user_owns_gets_no_cache_dir() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().join("home"))).unwrap();
-        fs::create_dir(home.dir()).unwrap();
+        create_dir(home.dir()).unwrap();
         let _other = crate::io::AsUser::other();
         let once = |warnings: Vec<String>| {
             assert!(
@@ -1926,11 +1969,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn nothing_is_made_through_a_linked_cache_dir() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().join("home"))).unwrap();
-        fs::create_dir(home.dir()).unwrap();
+        create_dir(home.dir()).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
-        fs::create_dir(&elsewhere).unwrap();
+        create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, home.cache_dir()).unwrap();
         take_warnings();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2), "the domain's log is used");
@@ -1949,7 +1992,7 @@ mod tests {
     /// `--log`. The cache and `served` are unchanged.
     #[test]
     fn a_cached_log_dated_ahead_of_the_clock_still_refuses_a_fork() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keys = [31, 32, 33].map(|seed| Keypair::from_seed(&[seed; 32]));
         let now = Timestamp::now();
@@ -1994,13 +2037,13 @@ mod tests {
     /// is written with `served`.
     #[test]
     fn a_webvh_entry_with_no_served_field_is_a_cache_miss() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let resolver = Resolver::new(&home, true).unwrap();
-        fs::create_dir_all(&resolver.cache_dir).unwrap();
+        create_dir_all(&resolver.cache_dir).unwrap();
         let entry =
             Cached { did: h.did.clone(), fetched: Timestamp::UNIX_EPOCH, body: h.v3_fork.clone(), witness: None };
-        fs::write(resolver.cache_path(&h.did), serde_json::to_vec(&entry).unwrap()).unwrap();
+        write(resolver.cache_path(&h.did), serde_json::to_vec(&entry).unwrap()).unwrap();
         assert!(resolver.read_cache_file(&h.did).is_none(), "the entry is not read");
         let err = format!("{:#}", resolver.resolve(&h.did).unwrap_err());
         assert!(err.contains("not in the cache"), "{err}");
@@ -2016,7 +2059,7 @@ mod tests {
     /// offline. A `did:web` entry keeps no `served` field.
     #[test]
     fn a_given_webvh_log_is_written_with_a_null_served_field_and_used_offline() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         h.give(&home, &h.v3);
         let resolver = Resolver::new(&home, true).unwrap();
@@ -2038,7 +2081,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_refused_cache_entry_warns_once_per_lookup() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         h.give(&home, &h.v2);
         let path = Resolver::new(&home, true).unwrap().cache_path(&h.did);
@@ -2061,9 +2104,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_did_web_lookup_makes_no_cache_dir_in_a_home_another_user_owns() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().join("home"))).unwrap();
-        fs::create_dir(home.dir()).unwrap();
+        create_dir(home.dir()).unwrap();
         let did = "did:web:example.com";
         let mut resolver = Resolver::new(&home, false).unwrap();
         resolver.origin_override = Some(serve(issuer_document(did, 0).to_string()));
@@ -2087,7 +2130,7 @@ mod tests {
     /// None`, [`Resolver::cached`] gives the old message.
     #[test]
     fn offline_a_cached_log_dated_ahead_of_the_clock_says_so() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let keys = [41, 42].map(|seed| Keypair::from_seed(&[seed; 32]));
         let now = Timestamp::now();
@@ -2120,7 +2163,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_refused_webvh_cache_entry_fails_the_lookup_and_keeps_its_floor() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
         h.age(&home);
@@ -2154,7 +2197,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hard_linked_did_web_entry_is_fetched_again() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir().unwrap();
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         let did = "did:web:example.com";
         let resolver = resolver_with(&home, &issuer_document(did, 0));
@@ -2180,11 +2223,11 @@ mod tests {
     #[test]
     fn an_unparsable_webvh_entry_is_a_cache_miss_not_a_refusal() {
         for garbage in [&b"not json"[..], &[0xff, 0xfe, b'{', b'}'][..]] {
-            let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+            let (tmp, h) = (tempdir().unwrap(), history());
             let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
             let resolver = Resolver::new(&home, true).unwrap();
-            fs::create_dir_all(&resolver.cache_dir).unwrap();
-            fs::write(resolver.cache_path(&h.did), garbage).unwrap();
+            create_dir_all(&resolver.cache_dir).unwrap();
+            write(resolver.cache_path(&h.did), garbage).unwrap();
             take_warnings();
             assert!(resolver.cache_file(&h.did).unwrap().is_none(), "{garbage:?} is a miss");
             let err = format!("{:#}", resolver.resolve(&h.did).unwrap_err());
@@ -2201,7 +2244,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_refused_webvh_entry_leaves_no_bypass() {
-        let (tmp, h) = (tempfile::tempdir().unwrap(), history());
+        let (tmp, h) = (tempdir().unwrap(), history());
         let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
         assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
         let path = Resolver::new(&home, true).unwrap().cache_path(&h.did);

@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use serde_json::{Value as Json, json};
@@ -13,7 +15,7 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        Self { home: tempfile::tempdir().unwrap() }
+        Self { home: common::tempdir().unwrap() }
     }
 
     fn cmd(&self) -> Command {
@@ -209,7 +211,7 @@ fn store_written_with_legacy_ids_still_works() {
     let atom: Json = serde_json::from_str(&env.run(&["convert", "--to", "atom"], &signed)).unwrap();
     let credential: Json = serde_json::from_str(&signed).unwrap();
     let line = json!({ "id": legacy_id, "atom": atom, "credential": credential });
-    std::fs::write(env.home.path().join("atoms.ndjson"), format!("{line}\n")).unwrap();
+    common::write(env.home.path().join("atoms.ndjson"), format!("{line}\n")).unwrap();
 
     let full = &env.json_lines(&["query", "--full"], "")[0];
     assert_eq!(full["id"], id.as_str(), "legacy IDs are read, and shown in the new form");
@@ -441,7 +443,7 @@ fn convert_to_other_formats() {
 fn reads_ndjson_files_and_concatenated_json() {
     let env = Env::new();
     let path = env.home.path().join("atoms.json");
-    std::fs::write(
+    common::write(
         &path,
         "{\"source\":\"urn:a\",\"target\":\"urn:b\"}\n\n{\"source\":\"urn:a\",\"target\":\"urn:c\"} {\"source\":\"urn:a\",\"target\":\"urn:d\"}",
     )
@@ -854,7 +856,7 @@ fn query_on_a_corrupt_store_fails() {
     env.run(&["add"], r#"{"source":"urn:carol","target":"urn:dave"}"#);
     let mut contents = std::fs::read_to_string(&store).unwrap();
     contents.push_str("garbage\n{\"a\":1}\n");
-    std::fs::write(&store, contents).unwrap();
+    common::write(&store, contents).unwrap();
     let out = env.cmd().arg("query").assert().success().get_output().clone();
     let records: Vec<Json> =
         String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -866,7 +868,7 @@ fn query_on_a_corrupt_store_fails() {
 
     // A store that cannot be read at all fails, and prints nothing.
     std::fs::remove_file(&store).unwrap();
-    std::fs::create_dir(&store).unwrap();
+    common::create_dir(&store).unwrap();
     env.fails(&["query"], "", &["opening", "atoms.ndjson"]);
 }
 
@@ -889,7 +891,7 @@ fn store_lines_with_a_duplicate_key_are_skipped() {
     env.run(&["add"], r#"{"source":"urn:a","target":"urn:b"}"#);
     let line = std::fs::read_to_string(&store).unwrap();
     let line = line.trim_end().strip_suffix('}').unwrap();
-    std::fs::write(&store, format!("{line},\"credential\":{{\"k\":1,\"k\":2}}}}\n")).unwrap();
+    common::write(&store, format!("{line},\"credential\":{{\"k\":1,\"k\":2}}}}\n")).unwrap();
     let out = env.cmd().arg("query").assert().success().get_output().clone();
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "");
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -904,10 +906,10 @@ fn store_lines_with_a_duplicate_key_are_skipped() {
 #[test]
 fn contact_add_refuses_a_linked_contacts_file() {
     let env = Env::new();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = common::tempdir().unwrap();
     let key = elsewhere.path().join("a.json");
     let secret = r#"{"secretKeyMultibase": "z3u2secret"}"#;
-    std::fs::write(&key, secret).unwrap();
+    common::write(&key, secret).unwrap();
     let contacts = env.home.path().join("contacts.json");
     std::os::unix::fs::symlink(&key, &contacts).unwrap();
     let refused = format!("refusing to use {}: it is a symbolic link", contacts.display());

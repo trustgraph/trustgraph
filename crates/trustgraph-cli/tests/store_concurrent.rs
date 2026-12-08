@@ -3,6 +3,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::fs;
 use std::process::{Child, Command, Stdio};
 
@@ -25,7 +27,7 @@ fn trust(home: &TempDir, args: &[&str]) -> std::process::Output {
 
 /// A home with a default key, so `trust atom` has a source.
 fn home() -> TempDir {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir().unwrap();
     trust(&home, &["key", "new", "default"]);
     home
 }

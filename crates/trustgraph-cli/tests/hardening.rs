@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
@@ -14,7 +16,7 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        Self { home: tempfile::tempdir().unwrap() }
+        Self { home: common::tempdir().unwrap() }
     }
 
     fn cmd(&self) -> Command {
@@ -66,7 +68,7 @@ fn pull_does_not_print_the_password_of_an_old_followed_feed() {
     let env = Env::new();
     // An entry with a password, as an older `trust` could have saved it.
     let following = r#"{"feeds":[{"feed":"https://user:pw@127.0.0.1:9/.well-known/trust/index.json"}]}"#;
-    std::fs::write(env.home.path().join("following.json"), following).unwrap();
+    common::write(env.home.path().join("following.json"), following).unwrap();
     let out = env.cmd().arg("pull").write_stdin("").assert().code(1).get_output().stderr.clone();
     let err = String::from_utf8(out).unwrap();
     assert!(err.contains("error: https://***@127.0.0.1:9/"), "{err}");
@@ -239,7 +241,7 @@ fn a_legacy_name_of_only_dashes_is_told_how_to_rename_it() {
 fn write_following(env: &Env, feeds: &[&str]) {
     let feeds: Vec<_> = feeds.iter().map(|feed| serde_json::json!({ "feed": feed })).collect();
     let following = serde_json::json!({ "feeds": feeds }).to_string();
-    std::fs::write(env.home.path().join("following.json"), following).unwrap();
+    common::write(env.home.path().join("following.json"), following).unwrap();
 }
 
 fn stdout(output: &std::process::Output) -> String {
@@ -322,9 +324,9 @@ fn unfollow_by_a_path_that_only_looks_like_it_has_a_password() {
     // Windows allows no `:` in a file name: there, the drive's `:` comes
     // before the `@` (`C:\…\x@z`).
     let env = Env::new();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let feed = dir.path().join(if cfg!(windows) { "x@z" } else { "x:y@z" });
-    std::fs::create_dir(&feed).unwrap();
+    common::create_dir(&feed).unwrap();
     let feed = feed.to_str().unwrap();
     env.cmd().args(["follow", "--no-pull", feed]).assert().success();
     let out = stdout(env.cmd().args(["unfollow", feed]).assert().success().get_output());
@@ -513,7 +515,7 @@ fn an_empty_port_or_a_drive_then_a_slash_ended_password_is_hidden_on_stderr() {
 #[test]
 fn control_characters_from_a_feed_never_reach_the_terminal() {
     let env = Env::new();
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     let issuer = "did:web:\u{1b}]0;owned\u{7}\u{1b}[2Kexample.com";
     let digest = trustgraph_core::feed::digest("").to_string();
     let index = serde_json::json!({
@@ -524,12 +526,12 @@ fn control_characters_from_a_feed_never_reach_the_terminal() {
         "credentialSubject": { "id": issuer, "atomCount": 0, "atomsDigest": digest },
         "proof": {},
     });
-    std::fs::write(site.path().join("index.json"), index.to_string()).unwrap();
-    std::fs::write(site.path().join("atoms.ndjson"), "").unwrap();
+    common::write(site.path().join("index.json"), index.to_string()).unwrap();
+    common::write(site.path().join("atoms.ndjson"), "").unwrap();
     let feed = site.path().to_str().unwrap();
     // Pinned to another owner, as `next` printed the new one raw.
     let following = serde_json::json!({ "feeds": [{ "feed": feed, "owner": "did:key:z6MkPinned" }] });
-    std::fs::write(env.home.path().join("following.json"), following.to_string()).unwrap();
+    common::write(env.home.path().join("following.json"), following.to_string()).unwrap();
     for args in [&["pull", feed][..], &["pull"]] {
         let err = env.stderr(args);
         assert!(err.contains("owned"), "{args:?}: {err}");
@@ -543,7 +545,7 @@ fn control_characters_from_a_feed_never_reach_the_terminal() {
 #[test]
 fn control_characters_in_a_feed_index_never_reach_the_terminal() {
     let env = Env::new();
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     let issuer = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
     let digest = trustgraph_core::feed::digest("").to_string();
     let index = serde_json::json!({
@@ -555,11 +557,11 @@ fn control_characters_in_a_feed_index_never_reach_the_terminal() {
         "proof": {},
         "\u{1b}]0;owned\u{7}": true,
     });
-    std::fs::write(site.path().join("index.json"), index.to_string()).unwrap();
-    std::fs::write(site.path().join("atoms.ndjson"), "").unwrap();
+    common::write(site.path().join("index.json"), index.to_string()).unwrap();
+    common::write(site.path().join("atoms.ndjson"), "").unwrap();
     let feed = site.path().to_str().unwrap();
     let following = serde_json::json!({ "feeds": [{ "feed": feed }] });
-    std::fs::write(env.home.path().join("following.json"), following.to_string()).unwrap();
+    common::write(env.home.path().join("following.json"), following.to_string()).unwrap();
     for args in [&["pull", feed][..], &["pull"]] {
         let err = env.stderr(args);
         assert!(err.contains(r"\u{1b}]0;owned\u{7}"), "{args:?}: {err}");
@@ -595,7 +597,7 @@ fn control_characters_in_a_stored_credential_never_reach_the_terminal() {
             record.to_string()
         })
         .collect();
-    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+    common::write(&store, lines.join("\n") + "\n").unwrap();
     for (args, warning) in [
         (&["query", "--signed-only"][..], "warning: skipped stored atom"),
         (&["lens"], "warning: ignored the replaces of stored atom"),
@@ -642,7 +644,7 @@ fn a_contact_name_over_64_bytes_warns_on_load() {
     let env = Env::new();
     let long = "a".repeat(65);
     let contacts = serde_json::json!({ long.clone(): "did:key:z6MkLong" });
-    std::fs::write(env.home.path().join("contacts.json"), contacts.to_string()).unwrap();
+    common::write(env.home.path().join("contacts.json"), contacts.to_string()).unwrap();
     let out = env.cmd().args(["contact", "list"]).write_stdin("").assert().success().get_output().clone();
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains(&format!("`{long}` is not a valid contact name")), "{err}");
@@ -656,7 +658,7 @@ fn a_contact_name_over_64_bytes_warns_on_load() {
 #[test]
 fn control_characters_from_a_feed_never_reach_stdout() {
     let env = Env::new();
-    let site = tempfile::tempdir().unwrap();
+    let site = common::tempdir().unwrap();
     let issuer = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
     let digest = trustgraph_core::feed::digest("").to_string();
     let index = serde_json::json!({
@@ -668,11 +670,11 @@ fn control_characters_from_a_feed_never_reach_stdout() {
         "proof": {},
         "\u{9b}2K\u{202e}": true,
     });
-    std::fs::write(site.path().join("index.json"), index.to_string()).unwrap();
-    std::fs::write(site.path().join("atoms.ndjson"), "").unwrap();
+    common::write(site.path().join("index.json"), index.to_string()).unwrap();
+    common::write(site.path().join("atoms.ndjson"), "").unwrap();
     let feed = site.path().to_str().unwrap();
     let following = serde_json::json!({ "feeds": [{ "feed": feed }] });
-    std::fs::write(env.home.path().join("following.json"), following.to_string()).unwrap();
+    common::write(env.home.path().join("following.json"), following.to_string()).unwrap();
     let out = env.cmd().arg("pull").write_stdin("").assert().failure().get_output().clone();
     let stdout = String::from_utf8(out.stdout).unwrap();
     let error = serde_json::from_str::<serde_json::Value>(stdout.trim()).unwrap()["error"].as_str().unwrap().to_owned();

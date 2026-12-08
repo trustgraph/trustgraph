@@ -6,6 +6,8 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
@@ -26,9 +28,9 @@ impl Env {
     }
 
     fn under(sub: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = common::tempdir().unwrap();
         let home = root.path().join(sub).join("home");
-        fs::create_dir_all(&home).unwrap();
+        common::create_dir_all(&home).unwrap();
         Self { root, home }
     }
 
@@ -154,7 +156,7 @@ fn a_symbolic_link_at_a_stray_next_key_is_refused() {
     let env = Env::new();
     env.run(&["key", "new"], "");
     env.run(&["key", "new", "other"], "");
-    fs::create_dir_all(env.file("dids")).unwrap();
+    common::create_dir_all(env.file("dids")).unwrap();
     symlink(env.file("keys/other.json"), env.file("dids/default.next.key.json")).unwrap();
     let log = env.file("did.jsonl");
     let create = ["did", "webvh", "create", "--domain", "example.com", "--force", "-o", log.to_str().unwrap()];
