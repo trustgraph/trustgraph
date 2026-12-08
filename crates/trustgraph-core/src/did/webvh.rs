@@ -54,6 +54,38 @@ pub const MAX_WITNESSES: usize = 256;
 /// its work: each proof is checked over the whole entry, so an entry costs
 /// its size times its proof count to verify.
 pub const MAX_ENTRY_PROOFS: usize = 16;
+/// The most keys one `updateKeys` parameter may list. A log that lists more
+/// is rejected before any key is parsed, and the error names the limit.
+/// The did:webvh v1.0 spec states no bound (§"did:webvh DID Method
+/// Parameters"); its only resource rules are a body size cap and a timeout
+/// for resolvers (§"Resolver Transport Hardening"). Key sets in practice are
+/// a handful of controllers' keys. The cap sits above the 4,000 keys the
+/// pre-rotation cost test sets (`tests/webvh_parameters.rs`), so that test
+/// still measures a long list. The caller's fetch limit (the `trust` CLI
+/// reads at most 8 MiB per log) is the outer bound; this one holds whatever
+/// the caller.
+pub const MAX_UPDATE_KEYS: usize = 4_096;
+/// The most hashes one `nextKeyHashes` parameter may list. A log that lists
+/// more is rejected before any hash is read, and the error names the limit.
+/// The did:webvh v1.0 spec states no bound (§"did:webvh DID Method
+/// Parameters"), and lets a controller add hashes it never uses; its only
+/// resource rules are a body size cap and a timeout for resolvers
+/// (§"Resolver Transport Hardening"). The cap sits above the 80,000 hashes
+/// the pre-rotation cost test commits to (`tests/webvh_parameters.rs`), so
+/// that test still measures a long list. The caller's fetch limit (the
+/// `trust` CLI reads at most 8 MiB per log) is the outer bound; this one
+/// holds whatever the caller.
+pub const MAX_NEXT_KEY_HASHES: usize = 131_072;
+/// The most URLs one `watchers` parameter may list. A log that lists more is
+/// rejected before any URL is read, and the error names the limit. The
+/// did:webvh v1.0 spec states no bound (§"did:webvh DID Method Parameters");
+/// its only resource rules are a body size cap and a timeout for resolvers
+/// (§"Resolver Transport Hardening"). `trust` keeps the list but contacts no
+/// watcher. The cap sits above the 100,000 watchers the inheritance cost
+/// test sets (`tests/webvh_parameters.rs`), so that test still measures a
+/// long list. The caller's fetch limit (the `trust` CLI reads at most 8 MiB
+/// per log) is the outer bound; this one holds whatever the caller.
+pub const MAX_WATCHERS: usize = 131_072;
 const DEFAULT_TTL: u64 = 3600;
 const ENTRY_KEYS: [&str; 5] = ["versionId", "versionTime", "parameters", "state", "proof"];
 const LINKED_VP_CONTEXT: &str = "https://identity.foundation/linked-vp/contexts/v1";
@@ -423,13 +455,6 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
         ttl: DEFAULT_TTL,
     });
     let (mut explicit_update_keys, mut explicit_next_key_hashes, mut witness_set) = (false, false, None);
-    let strings = |name: &str, value: &Json| -> Result<Vec<String>> {
-        let items = value.as_array().ok_or_else(|| invalid(format!("parameter `{name}` must be an array")))?;
-        items
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| invalid(format!("`{name}` must hold strings"))))
-            .collect()
-    };
     let boolean = |name: &str, value: &Json| {
         value.as_bool().ok_or_else(|| invalid(format!("parameter `{name}` must be a boolean")))
     };
@@ -453,7 +478,7 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
                 params.scid = value.as_str().ok_or_else(|| invalid("`scid` must be a string"))?.into();
             }
             "updateKeys" => {
-                let keys = if value.is_null() { Vec::new() } else { strings(name, value)? };
+                let keys = string_list(name, value, MAX_UPDATE_KEYS, "keys")?;
                 for key in &keys {
                     ed25519_multikey(key)?;
                 }
@@ -461,7 +486,7 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
                 explicit_update_keys = true;
             }
             "nextKeyHashes" => {
-                params.next_key_hashes = if value.is_null() { Vec::new() } else { strings(name, value)? }.into();
+                params.next_key_hashes = string_list(name, value, MAX_NEXT_KEY_HASHES, "hashes")?.into();
                 explicit_next_key_hashes = true;
             }
             "witness" => {
@@ -469,7 +494,7 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
                 params.witness.clone_from(&witness);
                 witness_set = witness;
             }
-            "watchers" => params.watchers = if value.is_null() { Vec::new() } else { strings(name, value)? }.into(),
+            "watchers" => params.watchers = string_list(name, value, MAX_WATCHERS, "watchers")?.into(),
             "portable" => {
                 let portable = !value.is_null() && boolean(name, value)?;
                 if portable && !first {
@@ -503,6 +528,23 @@ fn parse_parameters(raw: &Map<String, Json>, previous: Option<&Parameters>) -> R
         }
     }
     Ok(Parsed { params, explicit_update_keys, explicit_next_key_hashes, witness_set })
+}
+
+/// The list parameter `name`: `null` (the default, `[]`) or an array of at
+/// most `max` strings. The length is checked before any item is read, as
+/// [`parse_witness`] checks the witness list (#480).
+fn string_list(name: &str, value: &Json, max: usize, noun: &str) -> Result<Vec<String>> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = value.as_array().ok_or_else(|| invalid(format!("parameter `{name}` must be an array")))?;
+    if items.len() > max {
+        return Err(invalid(format!("invalid `{name}`: {} {noun}, more than the limit of {max}", items.len())));
+    }
+    items
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| invalid(format!("`{name}` must hold strings"))))
+        .collect()
 }
 
 fn parse_witness(value: &Json) -> Result<Option<Witnesses>> {
@@ -1283,6 +1325,47 @@ mod tests {
         repeated.push(ids[1].clone());
         let err = parse_witness(&json!({ "threshold": 1, "witnesses": list(&repeated) })).unwrap_err().to_string();
         assert!(err.contains("must be distinct"), "{err}");
+    }
+
+    /// First-entry parameters with `name` set to `list` (#480).
+    fn parse_list(name: &str, list: &[String]) -> Result<Parsed> {
+        let mut raw = Map::new();
+        raw.insert("method".into(), json!(METHOD_V1_0));
+        raw.insert("scid".into(), json!("QmScid"));
+        raw.insert("updateKeys".into(), json!([key(1).public().to_multibase()]));
+        raw.insert(name.into(), json!(list));
+        parse_parameters(&raw, None)
+    }
+
+    /// A list at its cap parses, and one entry more is refused with an error
+    /// that names the cap. Every item is valid, so without the cap the
+    /// longer list would parse too.
+    fn assert_list_capped(name: &str, cap: usize, item: impl Fn(usize) -> String, len: impl Fn(&Parsed) -> usize) {
+        let at_cap = parse_list(name, &(0..cap).map(&item).collect::<Vec<_>>()).unwrap();
+        assert_eq!(len(&at_cap), cap, "{name}");
+        let over: Vec<String> = (0..=cap).map(&item).collect();
+        let err = parse_list(name, &over).map(|_| ()).unwrap_err().to_string();
+        let expected = format!("invalid `{name}`: {} ", cap + 1);
+        assert!(err.contains(&expected), "{name}: {err}");
+        assert!(err.contains(&format!("more than the limit of {cap}")), "{name}: {err}");
+    }
+
+    #[test]
+    fn update_keys_are_capped() {
+        let multikey = key(2).public().to_multibase();
+        assert_list_capped("updateKeys", MAX_UPDATE_KEYS, |_| multikey.clone(), |p| p.params.update_keys.len());
+    }
+
+    #[test]
+    fn next_key_hashes_are_capped() {
+        let item = |n: usize| hash(&n.to_be_bytes());
+        assert_list_capped("nextKeyHashes", MAX_NEXT_KEY_HASHES, item, |p| p.params.next_key_hashes.len());
+    }
+
+    #[test]
+    fn watchers_are_capped() {
+        let item = |n: usize| format!("https://watcher-{n}.example.com/");
+        assert_list_capped("watchers", MAX_WATCHERS, item, |p| p.params.watchers.len());
     }
 
     #[test]
