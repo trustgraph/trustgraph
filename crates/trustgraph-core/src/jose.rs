@@ -47,7 +47,7 @@
 use jiff::Timestamp;
 use serde_json::{Map, Value as Json, json};
 
-use crate::did::{DidDocument, split_did_url};
+use crate::did::{DidDocument, IndexedDocument, split_did_url};
 use crate::{ContentId, Error, Keypair, PublicKey, Result, TrustAtom, canonical, credential};
 
 /// The media type of a credential secured with JOSE.
@@ -165,15 +165,28 @@ pub fn verify(jwt: &str) -> Result<Verified> {
 /// As for [`verify`], and [`Error::Verification`] if the document is not the
 /// issuer's or the `kid` is not one of its assertion keys.
 pub fn verify_with(jwt: &str, document: &DidDocument) -> Result<Verified> {
+    verify_as(jwt, &document.id, &|kid| document.assertion_key(kid))
+}
+
+/// As [`verify_with`], against a document indexed once for many JWTs
+/// ([`IndexedDocument`]): the same checks, results and errors, but the
+/// `kid` costs one lookup however many keys the document lists (#361).
+///
+/// # Errors
+///
+/// As [`verify_with`].
+pub fn verify_indexed(jwt: &str, document: &IndexedDocument) -> Result<Verified> {
+    verify_as(jwt, &document.document().id, &|kid| document.assertion_key(kid))
+}
+
+/// [`verify_with_key`], for a JWT whose issuer must be `did`.
+fn verify_as(jwt: &str, did: &str, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result<Verified> {
     if let Some(issuer) = claimed_issuer(jwt) {
-        if issuer != document.id {
-            return Err(Error::Verification(format!(
-                "the DID document is for `{}`, but the issuer is `{issuer}`",
-                document.id
-            )));
+        if issuer != did {
+            return Err(Error::Verification(format!("the DID document is for `{did}`, but the issuer is `{issuer}`")));
         }
     }
-    verify_with_key(jwt, &|kid| document.assertion_key(kid))
+    verify_with_key(jwt, key)
 }
 
 /// Verifies a `vc+jwt`, taking the public key for its `kid` from `key`: the
