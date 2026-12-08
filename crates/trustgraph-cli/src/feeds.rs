@@ -435,15 +435,11 @@ pub struct Following {
 }
 
 impl Following {
-    /// Loads the list. A missing file is an empty list.
+    /// Loads the list. A missing file is an empty list. A FIFO or another
+    /// file that is not a regular one is refused, and on Unix so is a file
+    /// another user owns ([`crate::io::open_home_file`]).
     pub fn load(path: &Path) -> Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(json) => {
-                trustgraph_core::json::from_str_as(&json).with_context(|| format!("parsing {}", path.display()))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        Ok(crate::io::read_json_file(path)?.unwrap_or_default())
     }
 
     /// Saves the list, replacing the file atomically.

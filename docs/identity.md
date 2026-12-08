@@ -199,12 +199,17 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
 - They cache what they fetch in `<trust home>/cache/did/`. A `did:web` is
   kept for an hour; a `did:webvh` for its `ttl` (default an hour), but
   never longer than a day. The cache is re-verified every time it is read.
+  An entry dated in the future (cached while the clock ran ahead) is stale.
+  On Unix, an entry another user owns, or any entry in a `cache/did/` that
+  another user owns, is skipped with a warning and the DID is fetched
+  again: in a shared `--home`, they could have planted a `did:web` document
+  with their own key.
 - If a signature does not verify against a cached copy (the signer may have
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
   fetched again.
-- A cached `did:webvh` log is only replaced by a log that extends it: one
-  that keeps every cached version, with the same `versionId`s. A shorter
+- A cached `did:webvh` log is only replaced by a log that extends it (but
+  see the `--log` log below, which gives way to the domain's): one that keeps every cached version, with the same `versionId`s. A shorter
   or rewritten log, from the host or from `trust did resolve --log`, could
   bring back a key that was rotated out, so the cached log is kept and
   used, and a warning on stderr says what was refused. When the refused
@@ -235,7 +240,10 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   verifies it and caches it. Such a log proves the DID's history, not that
   its domain serves it: anyone can write a valid log for a DID that names
   any domain. So online, the first lookup still fetches the log from the
-  domain, and fails if the domain serves no valid log for that DID.
+  domain, and fails if the domain serves no valid log for that DID. The
+  domain's log replaces the given one even when it does not extend it, with
+  a warning naming the dropped log: a log the domain never served never
+  outranks the domain's.
 
 `trust did resolve DID` prints a DID resolution result
 (`{didDocument, didDocumentMetadata}`). For `did:webvh` it adds the implicit

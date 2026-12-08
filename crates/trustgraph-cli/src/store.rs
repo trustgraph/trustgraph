@@ -234,7 +234,11 @@ fn is_contention(e: &std::io::Error) -> bool {
 /// whether a process id is still running on every platform, and a reused id
 /// would make a live lock look stale.
 fn locked_message(path: &Path, timeout: Duration) -> String {
-    let holder = fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<u32>().ok());
+    // Not waited on if it is a FIFO (#395).
+    let holder = read_home_bytes(path)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok().and_then(|text| text.trim().parse::<u32>().ok()));
     let (who, which) = match holder {
         Some(pid) => (format!(", held by process {pid}"), format!("process {pid}")),
         None => (String::new(), "that process".to_owned()),
@@ -245,6 +249,17 @@ fn locked_message(path: &Path, timeout: Duration) -> String {
         path.display(),
         timeout.as_secs_f32()
     )
+}
+
+/// The bytes of the file at `path` in the trust home (the store, its copies
+/// file), or `None` when there is none. A FIFO or another file that is not a
+/// regular one is refused, and on Unix so is a file another user owns
+/// ([`crate::io::open_home_file`], #391, #395).
+fn read_home_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+    let Some(mut file) = crate::io::open_home_file(path)? else { return Ok(None) };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).with_context(|| format!("reading {}", path.display()))?;
+    Ok(Some(bytes))
 }
 
 /// Takes the lock on the file at `path` (the lock file `<path>.lock`),
@@ -293,11 +308,7 @@ impl Store {
             fail_write_after: None,
         };
         store.load_copies(true)?;
-        let bytes = match fs::read(&store.path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(e).with_context(|| format!("opening {}", store.path.display())),
-        };
+        let Some(bytes) = read_home_bytes(&store.path)? else { return Ok(store) };
         store.unterminated = bytes.last().is_some_and(|&b| b != b'\n');
         store.loaded = complete_len(&bytes);
         let line_count = bytes.split(|&b| b == b'\n').count();
@@ -306,7 +317,9 @@ impl Store {
             if let Err(problem) = store.load_line(line, true) {
                 let problem =
                     if last_unterminated { format!("{problem} (incomplete final line, no newline)") } else { problem };
+                // serde quotes an unknown key as it is (#391, S-9).
                 let warning = format!("{}:{}: {problem}; line skipped", store.path.display(), n + 1);
+                let warning = crate::io::escape_controls(&warning).into_owned();
                 eprintln!("warning: {warning}");
                 store.warnings.push(warning);
             }
@@ -320,11 +333,7 @@ impl Store {
     ///
     /// Bad lines are skipped without a warning: the next `open` reports them.
     fn refresh(&mut self) -> Result<()> {
-        let mut file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", self.path.display())),
-        };
+        let Some(mut file) = crate::io::open_home_file(&self.path)? else { return Ok(()) };
         let mut tail = Vec::new();
         file.seek(SeekFrom::Start(self.loaded))
             .and_then(|_| file.read_to_end(&mut tail))
@@ -505,11 +514,7 @@ impl Store {
     /// `warn` is set.
     fn load_copies(&mut self, warn: bool) -> Result<()> {
         let path = copies_path(&self.path);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
+        let Some(bytes) = read_home_bytes(&path)? else { return Ok(()) };
         let mut dropped = 0;
         for (n, line) in bytes.split(|&b| b == b'\n').enumerate() {
             let problem = match copy_line(line) {
@@ -524,6 +529,7 @@ impl Store {
             };
             if warn {
                 let warning = format!("{}:{}: {problem}; line skipped", path.display(), n + 1);
+                let warning = crate::io::escape_controls(&warning).into_owned();
                 eprintln!("warning: {warning}");
                 self.warnings.push(warning);
             }
@@ -551,11 +557,7 @@ impl Store {
             return Ok(());
         }
         let path = copies_path(&self.path);
-        let old = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
+        let old = read_home_bytes(&path)?.unwrap_or_default();
         let mut counts: HashMap<(ContentId, String), usize> = HashMap::new();
         let mut written: HashSet<ContentId> = HashSet::new();
         let mut dropped = 0;
@@ -1520,5 +1522,67 @@ mod tests {
         assert!(store.add(signed.clone()).unwrap());
         assert!(!store.add(copy.clone()).unwrap());
         assert_eq!(store.held_copy(&copy_id), signed.credential.as_ref(), "the upgraded record");
+    }
+
+    /// #391, S-9: a skipped line's warning, in the store or its copies file,
+    /// escapes the control characters serde quotes from an unknown key, as
+    /// the file's other warnings do: none reaches the terminal raw.
+    #[test]
+    fn skipped_line_warnings_escape_control_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let key = "\"\\u001b]0;PWNED\\u0007\": 1";
+        fs::write(&path, format!("{{\"atom\": {{{key}}}}}\n")).unwrap();
+        fs::write(copies_path(&path), format!("{{{key}}}\n")).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.warnings().len(), 2, "{:?}", store.warnings());
+        for warning in store.warnings() {
+            assert!(!warning.contains('\u{1b}') && !warning.contains('\u{7}'), "{warning:?}");
+            assert!(warning.contains("\\u{1b}]0;PWNED\\u{7}"), "{warning:?}");
+        }
+    }
+
+    /// #391, S-5 and #395: on Unix, `atoms.ndjson`, its copies file,
+    /// `contacts.json` and `following.json` that another user owns (planted
+    /// in a shared `--home`) are refused, naming the file and saying what to
+    /// do. A FIFO at any of them is refused at once, never waited on for a
+    /// writer: each read runs on its own thread, so one that blocks fails
+    /// the test instead of hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn home_files_another_user_owns_or_fifos_are_refused() {
+        type Load = fn(&crate::home::Home) -> Result<()>;
+        let loads: [(&str, Load); 4] = [
+            ("Store::open", |home| home.open_store().map(drop)),
+            ("Store::open (copies)", |home| home.open_store().map(drop)),
+            ("Contacts::load", |home| home.contacts().map(drop)),
+            ("Following::load", |home| crate::feeds::Following::load(&home.following_path()).map(drop)),
+        ];
+        let files = |home: &crate::home::Home| {
+            let store = home.store_path();
+            [store.clone(), copies_path(&store), home.contacts_path(), home.following_path()]
+        };
+        for (n, (call, load)) in loads.iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = crate::home::Home::new(Some(dir.path().to_path_buf())).unwrap();
+            let file = &files(&home)[n];
+            fs::write(file, ["", "", "{}", r#"{"feeds": []}"#][n]).unwrap();
+            load(&home).unwrap();
+            let other = crate::io::AsUser::other();
+            let err = format!("{:#}", load(&home).unwrap_err());
+            drop(other);
+            assert!(err.contains(&format!("refusing to use {}: another user", file.display())), "{call}: {err}");
+            assert!(err.contains("use a trust home you own"), "{call}: {err}");
+
+            fs::remove_file(file).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(file).status().unwrap().success(), "mkfifo");
+            let (sent, received) = std::sync::mpsc::channel();
+            let (reader, load) = (home.clone(), *load);
+            std::thread::spawn(move || sent.send(load(&reader).map_err(|e| format!("{e:#}"))));
+            let result = received.recv_timeout(Duration::from_secs(10));
+            let err = result.unwrap_or_else(|_| panic!("{call}: waited on the FIFO")).unwrap_err();
+            let refused = format!("opening {}: it is not a regular file", file.display());
+            assert!(err.contains(&refused), "{call}: {err}");
+        }
     }
 }

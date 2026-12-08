@@ -35,6 +35,9 @@ impl Contacts {
     /// Loads contacts from `path`. A missing file means no contacts.
     /// A name that breaks the length or character rule (one copied in by
     /// hand, such as a DID) gets a warning: only `@NAME` names it (#277).
+    /// A FIFO or another file that is not a regular one is refused, and on
+    /// Unix so is a file another user owns ([`crate::io::open_home_file`]):
+    /// in a shared `--home`, they could aim `@NAME` at their own DID.
     pub fn load(path: PathBuf) -> Result<Self> {
         let names: BTreeMap<String, String> = crate::io::read_json_file(&path)?.unwrap_or_default();
         for name in names.keys().filter(|name| !is_name_shaped(name)) {
