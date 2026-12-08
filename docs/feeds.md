@@ -215,7 +215,11 @@ directory (`trust info` shows where):
   no `ETag`, an index with the same `atomsDigest` as last time is still
   recognised, and `atoms.ndjson` is not downloaded again. Digests are
   compared as IDs, so a `Qm…` digest remembered by an older `trust` matches
-  the same digest written `bafkrei…`.
+  the same digest written `bafkrei…`. Only a verified index updates what is
+  remembered: an index with last time's digest is not verified, so its
+  `ETag` is not kept, and the last verified one is sent again. An `ETag`
+  that is not an entity tag (`"…"` or `W/"…"`), such as `*`, is never
+  stored or sent.
 - **Owner pinning.** The owner's DID is recorded on the first pull. A later
   index signed by anyone else is rejected (unfollow and follow again to
   accept a new owner). A different owner is rejected before it is resolved.
