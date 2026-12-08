@@ -122,7 +122,8 @@ pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 ///   a key file.
 /// - Only a regular file is opened (#395): anything else (a FIFO, a device,
 ///   a directory) is refused with an error naming it. On Unix it is opened
-///   without blocking, so a FIFO there is never waited on for a writer.
+///   without blocking, so a FIFO there is never waited on for a writer
+///   ([`open_regular_with`]).
 /// - On Unix, a file another user owns is refused, with an error naming it
 ///   and saying what to do ([`check_owner`], #391): in a shared `--home`
 ///   they may have chosen what is in it.
@@ -148,7 +149,7 @@ pub fn open_home_file(path: &Path) -> Result<Option<File>> {
 /// A link, a file that is not a regular one or another user's, each
 /// refused with an error naming it, or one that cannot be opened.
 pub fn open_home_file_with(path: &Path, options: &mut fs::OpenOptions) -> Result<Option<File>> {
-    let Some((file, meta)) = open_regular(path, options, false)? else { return Ok(None) };
+    let Some((file, meta)) = open_regular_with(path, options, false, not_a_home_file)? else { return Ok(None) };
     #[cfg(unix)]
     check_owner(path, &meta)?;
     #[cfg(not(unix))]
@@ -165,20 +166,36 @@ pub fn open_home_file_with(path: &Path, options: &mut fs::OpenOptions) -> Result
 ///
 /// A file that is not a regular file, or one that cannot be opened.
 pub fn open_any_owner_file(path: &Path) -> Result<Option<File>> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    Ok(open_regular(path, &mut options, true)?.map(|(file, _)| file))
+    Ok(open_regular(path)?.map(|(file, _)| file))
 }
 
-/// Opens the regular file at `path` with `options`, with its metadata (the
+/// Opens the regular file at `path` to read it, with its metadata (the
 /// opened file's), or `None` when there is none. On Unix it is opened
 /// without blocking: a FIFO's `open` would wait for a writer, and a regular
-/// file's reads and writes ignore the flag. Anything else (a FIFO, a
-/// device, a directory) is refused with an error naming it (#395). Unless
+/// file's reads ignore the flag. Anything else (a FIFO, a device, a
+/// directory) is refused with an error naming it (#395).
+fn open_regular(path: &Path) -> Result<Option<(File, fs::Metadata)>> {
+    open_regular_or(path, not_a_home_file)
+}
+
+/// [`open_regular`], refusing a file that is not a regular file with the
+/// error `refusal` gives for `path`.
+fn open_regular_or(path: &Path, refusal: fn(&Path) -> String) -> Result<Option<(File, fs::Metadata)>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    open_regular_with(path, &mut options, true, refusal)
+}
+
+/// [`open_regular_or`] with the caller's `options` (on Unix, without
+/// blocking: a regular file's reads and writes ignore the flag). Unless
 /// `follow`, on Unix a symbolic link at `path` is not followed but refused
-/// with an error naming it ([`refuse_a_link`], #409).
-fn open_regular(path: &Path, options: &mut fs::OpenOptions, follow: bool) -> Result<Option<(File, fs::Metadata)>> {
-    let opening = || format!("opening {}", path.display());
+/// with an error naming it ([`refuse_home_open`], #409, #410).
+fn open_regular_with(
+    path: &Path,
+    options: &mut fs::OpenOptions,
+    follow: bool,
+    refusal: fn(&Path) -> String,
+) -> Result<Option<(File, fs::Metadata)>> {
     #[cfg(unix)]
     {
         let nofollow = if follow { 0 } else { libc::O_NOFOLLOW };
@@ -190,34 +207,43 @@ fn open_regular(path: &Path, options: &mut fs::OpenOptions, follow: bool) -> Res
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         #[cfg(unix)]
-        Err(e) if !follow => return Err(refuse_home_open(path, e)),
-        Err(e) => return Err(e).with_context(opening),
+        Err(e) if !follow => return Err(refuse_home_open(path, e, refusal)),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
     };
-    let meta = file.metadata().with_context(opening)?;
-    if !meta.is_file() {
-        bail!(not_a_regular_home_file(path));
-    }
+    let meta = regular_file_metadata(path, &file, refusal)?;
     Ok(Some((file, meta)))
 }
 
+/// The error of an open without following a link at `path` that failed
+/// with `e`: `refusal`'s when something other than a regular file or a
+/// link is there (a write's open of a FIFO with no reader fails, #410),
+/// otherwise [`refuse_a_link`]'s.
+#[cfg(unix)]
+fn refuse_home_open(path: &Path, e: io::Error, refusal: fn(&Path) -> String) -> anyhow::Error {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() && !meta.file_type().is_symlink() => anyhow::anyhow!(refusal(path)),
+        _ => refuse_a_link(path, e),
+    }
+}
+
+/// The metadata of `file`, opened at `path`, when it is a regular file;
+/// otherwise (a FIFO, a device, a directory) the error `refusal` gives for
+/// `path`. Every open of a home or keystore file, to read it or to append
+/// to the store (#410), makes this one check (#395, #385, #404).
+fn regular_file_metadata(path: &Path, file: &File, refusal: fn(&Path) -> String) -> Result<fs::Metadata> {
+    let meta = file.metadata().with_context(|| format!("opening {}", path.display()))?;
+    if !meta.is_file() {
+        bail!(refusal(path));
+    }
+    Ok(meta)
+}
+
 /// The error for a file in the trust home that is not a regular file.
-fn not_a_regular_home_file(path: &Path) -> String {
+fn not_a_home_file(path: &Path) -> String {
     let path = path.display();
     format!(
         "opening {path}: it is not a regular file (a FIFO, a device or a directory), so it is not used; have it removed"
     )
-}
-
-/// The error of an open without following a link at `path` in the trust
-/// home that failed with `e`: [`not_a_regular_home_file`]'s when something
-/// other than a regular file or a link is there (a write's open of a FIFO
-/// with no reader fails, #410), otherwise [`refuse_a_link`]'s.
-#[cfg(unix)]
-fn refuse_home_open(path: &Path, e: io::Error) -> anyhow::Error {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.is_file() && !meta.file_type().is_symlink() => anyhow::anyhow!(not_a_regular_home_file(path)),
-        _ => refuse_a_link(path, e),
-    }
 }
 
 /// Opens the file at `path` in `keys/` or `dids/` (a key file or an
@@ -243,19 +269,7 @@ pub fn open_keystore_file(path: &Path) -> Result<Option<File>> {
     #[cfg(unix)]
     return open_keystore_file_unix(path);
     #[cfg(not(unix))]
-    {
-        let opening = || format!("opening {}", path.display());
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(opening),
-        };
-        let meta = file.metadata().with_context(opening)?;
-        if !meta.is_file() {
-            bail!(not_a_keystore_file(path));
-        }
-        Ok(Some(file))
-    }
+    Ok(open_regular_or(path, not_a_keystore_file)?.map(|(file, _)| file))
 }
 
 /// The error for a file in `keys/` or `dids/` that is not a regular file.
@@ -307,10 +321,7 @@ fn open_keystore_file_unix(path: &Path) -> Result<Option<File>> {
         Err(e) => return Err(refuse_a_link(path, e.into())),
     };
     if let Some(file) = &file {
-        let meta = file.metadata().with_context(|| format!("opening {}", path.display()))?;
-        if !meta.is_file() {
-            bail!(not_a_keystore_file(path));
-        }
+        let meta = regular_file_metadata(path, file, not_a_keystore_file)?;
         check_owner(path, &meta)?;
     }
     check_owner(dir_path, &dir_meta)?;
