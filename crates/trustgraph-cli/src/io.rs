@@ -121,7 +121,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()>
 fn synced(path: &Path, sync: io::Result<()>) -> io::Result<()> {
     match sync {
         Ok(()) => Ok(()),
-        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {
+        Err(e) if sync_unsupported(&e) => {
             eprintln!("warning: wrote {}, but could not sync its directory: {e}", path.display());
             Ok(())
         }
@@ -129,6 +129,20 @@ fn synced(path: &Path, sync: io::Result<()>) -> io::Result<()> {
             Err(io::Error::new(e.kind(), format!("the file was replaced, but its directory could not be synced: {e}")))
         }
     }
+}
+
+/// Whether a directory sync failed because the file system cannot do it.
+/// Before Rust 1.86 (the MSRV is 1.85), `ENOTSUP` and `EOPNOTSUPP` map to
+/// an uncategorized kind, so the raw error number is checked too.
+fn sync_unsupported(e: &io::Error) -> bool {
+    if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(n) = e.raw_os_error() {
+        return n == libc::EINVAL || n == libc::ENOTSUP || n == libc::EOPNOTSUPP;
+    }
+    false
 }
 
 /// Syncs the directory holding `path`, so a rename into it is durable.
@@ -276,6 +290,12 @@ mod tests {
         assert!(synced(path, Err(io::Error::from_raw_os_error(95))).is_ok(), "ENOTSUP");
         #[cfg(target_os = "macos")]
         assert!(synced(path, Err(io::Error::from_raw_os_error(45))).is_ok(), "ENOTSUP");
+        #[cfg(unix)]
+        for n in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP] {
+            assert!(synced(path, Err(io::Error::from_raw_os_error(n))).is_ok(), "errno {n}");
+        }
+        #[cfg(unix)]
+        assert!(synced(path, Err(io::Error::from_raw_os_error(libc::EIO))).is_err(), "EIO");
         let e = synced(path, Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
         assert!(e.to_string().starts_with("the file was replaced, but its directory could not be synced"), "{e}");

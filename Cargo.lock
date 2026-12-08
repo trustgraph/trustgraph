@@ -1776,6 +1776,7 @@ dependencies = [
  "dialoguer",
  "directories",
  "jiff",
+ "libc",
  "predicates",
  "rustls",
  "serde",
