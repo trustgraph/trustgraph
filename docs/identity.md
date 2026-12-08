@@ -256,11 +256,15 @@ so a crash or a full disk during `--force` leaves the old key as it was.
 On Unix `trust` then syncs the directory, so the new key survives a power
 loss once the command succeeds. A file system that cannot sync a directory
 (some FUSE, SMB and VirtualBox shared-folder mounts) gets a warning instead
-of an error: the file was written. A crash between creating the temporary file
-and the rename can leave `.NAME.json.*.tmp` behind in `keys/` or `dids/`:
-it is `0600` and holds the new secret, no `trust` command reads it, and it
-is safe to delete. If a key file is a symbolic link, `--force` replaces the
-link with a regular file and leaves the file it pointed to unchanged.
+of an error: the file was written. `contacts.json`, `following.json` and
+`dids/NAME.json` are written the same way. A crash between creating the
+temporary file and the rename can leave a `.FILE.*.tmp` beside the file:
+no `trust` command reads it, and it is safe to delete. Only a key file's
+temporary file (in `keys/`, or of a `dids/*.key.json`) is `0600` and holds
+a secret; the others hold none and get a plain new file's mode. If a key
+file, `contacts.json`, `following.json` or `dids/NAME.json` is a symbolic
+link, a save replaces the link with a regular file and leaves the file it
+pointed to unchanged.
 
 Key names, like contact names, are 1 to 64 letters, digits, `-` and
 `_`, and may not start with `-`. An older `trust` allowed a leading `-`;

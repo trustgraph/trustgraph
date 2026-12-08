@@ -431,3 +431,21 @@ fn did_webvh_rotate_keeps_the_committed_next_key_when_a_write_fails() {
     let latest = &env.json(&["did", "resolve", &did], "")[0];
     assert_eq!(latest["didDocumentMetadata"]["versionNumber"], 3);
 }
+
+/// See #288: a fetched `did-witness.json` that starts with a UTF-8 byte
+/// order mark resolves, as a `--witness FILE` does.
+#[test]
+fn did_witness_with_a_bom_resolves() {
+    // A did:webvh log whose entries need witness proofs (the didwebvh vectors).
+    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../trustgraph-core/tests/vectors/didwebvh/witness-threshold");
+    let log = std::fs::read_to_string(vectors.join("did.jsonl")).unwrap();
+    let witness = std::fs::read_to_string(vectors.join("did-witness.json")).unwrap();
+    let did = "did:webvh:QmaaKkr6nu7uSTpjSfAr3r7xBezNZGpWu6Gwtgqr6A4ynC:example.com";
+
+    let env = Env::new();
+    env.server.publish("/.well-known/did.jsonl", log);
+    env.server.publish("/.well-known/did-witness.json", format!("\u{feff}{witness}"));
+    let resolved = &env.json(&["did", "resolve", did], "")[0];
+    assert_eq!(resolved["didDocument"]["id"], did);
+}
