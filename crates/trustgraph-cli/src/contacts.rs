@@ -35,11 +35,7 @@ pub struct Contacts {
 impl Contacts {
     /// Loads contacts from `path`. A missing file means no contacts.
     pub fn load(path: PathBuf) -> Result<Self> {
-        let names = match fs::read_to_string(&path) {
-            Ok(json) => serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
+        let names = crate::io::read_json_file(&path)?.unwrap_or_default();
         Ok(Self { path, names })
     }
 
@@ -114,6 +110,19 @@ impl Contacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // See #231: a contact book is read like any local JSON file: a BOM is
+    // dropped, and the same name twice is refused, not read as its last value.
+    #[test]
+    fn load_strips_a_bom_and_refuses_duplicate_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        fs::write(&path, "\u{feff}{\"bob\": \"did:key:z6MkBob\"}").unwrap();
+        assert_eq!(Contacts::load(path.clone()).unwrap().resolve("bob").unwrap(), "did:key:z6MkBob");
+        fs::write(&path, r#"{"bob": "did:key:z6MkBob", "bob": "did:key:z6MkEve"}"#).unwrap();
+        let err = format!("{:#}", Contacts::load(path).unwrap_err());
+        assert!(err.contains("duplicate key `bob`"), "{err}");
+    }
 
     #[test]
     fn add_resolve_and_remove() {

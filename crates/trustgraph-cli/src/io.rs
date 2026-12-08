@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use trustgraph_core::json::Unique;
 
@@ -63,6 +64,24 @@ pub fn read_text(path: &Path) -> Result<String> {
 /// parser ignore it.
 pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Parses a local JSON file's text (a key, identity, contacts or cache
+/// file) into a `T`: a leading UTF-8 byte order mark is dropped (see
+/// [`strip_bom`]), and an object with the same key twice is an error (see
+/// [`trustgraph_core::json::from_str_as`]).
+pub fn parse_json_file<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    trustgraph_core::json::from_str_as(strip_bom(text))
+}
+
+/// Reads and parses the local JSON file at `path` (see [`parse_json_file`]).
+/// A missing file is `None`.
+pub fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(parse_json_file(&text).with_context(|| format!("parsing {}", path.display()))?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 /// Who may read a file [`write_atomic`] writes.

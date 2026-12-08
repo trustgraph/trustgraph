@@ -118,12 +118,7 @@ impl Home {
 
     /// The did:web / did:webvh identity of key `name`, if it has one.
     pub fn load_identity(&self, name: &str) -> Result<Option<Identity>> {
-        let path = self.identity_path(name);
-        match fs::read_to_string(&path) {
-            Ok(json) => Ok(Some(serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display()))?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
+        crate::io::read_json_file(&self.identity_path(name))
     }
 
     pub fn save_identity(&self, name: &str, identity: &Identity) -> Result<()> {
@@ -191,12 +186,7 @@ fn save_key_file(path: &Path, name: &str, keypair: &Keypair) -> Result<()> {
 }
 
 fn load_key_file(path: &Path) -> Result<Option<Keypair>> {
-    let json = match fs::read_to_string(path) {
-        Ok(json) => json,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    let file: KeyFile = serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display()))?;
+    let Some(file) = crate::io::read_json_file::<KeyFile>(path)? else { return Ok(None) };
     let keypair = Keypair::from_secret_multibase(&file.secret_key_multibase)?;
     if keypair.did() != file.did {
         bail!("{} is corrupt: its DID does not match its secret key", path.display());
@@ -317,6 +307,35 @@ mod tests {
             fs::read_to_string(&path).unwrap().replace(Keypair::from_seed(&[1; 32]).did().as_str(), other.as_str());
         fs::write(&path, json).unwrap();
         assert!(home.load_key("a").unwrap_err().to_string().contains("corrupt"));
+    }
+
+    // See #245, #231: key and identity files are read like any local JSON
+    // file: a leading BOM (an editor's) is dropped, and a key twice is refused.
+    #[test]
+    fn key_and_identity_files_drop_a_bom_and_refuse_duplicate_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let keypair = Keypair::from_seed(&[1; 32]);
+        home.save_key("a", &keypair, false).unwrap();
+        let path = home.key_path("a");
+        let json = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("\u{feff}{json}")).unwrap();
+        assert_eq!(home.load_key("a").unwrap().did(), keypair.did());
+
+        let twice = json.replacen('{', "{\"name\": \"b\",", 1);
+        fs::write(&path, twice).unwrap();
+        let err = format!("{:#}", home.load_key("a").unwrap_err());
+        assert!(err.contains("duplicate key `name`"), "{err}");
+
+        let identity = Identity { did: "did:web:example.com".into(), did_log: None, did_document: None };
+        home.save_identity("a", &identity).unwrap();
+        let path = home.identity_path("a");
+        let json = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("\u{feff}{json}")).unwrap();
+        assert_eq!(home.load_identity("a").unwrap().unwrap().did, "did:web:example.com");
+        fs::write(&path, json.replacen('{', "{\"did\": \"did:web:evil.example\",", 1)).unwrap();
+        let err = format!("{:#}", home.load_identity("a").unwrap_err());
+        assert!(err.contains("duplicate key `did`"), "{err}");
     }
 
     /// The names in `dir`, sorted.

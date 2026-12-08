@@ -363,3 +363,16 @@ fn did_json_with_a_duplicate_key_is_refused() {
     assert_eq!(result["valid"], false, "{result}");
     assert!(result["error"].as_str().unwrap().contains("duplicate key `id`"), "{result}");
 }
+
+/// See #246: a did.json that starts with a UTF-8 byte order mark resolves.
+#[test]
+fn did_json_with_a_bom_resolves() {
+    let env = Env::new();
+    env.run(&["key", "new", "org"], "");
+    let doc = env.file("did.json");
+    env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
+    let atom = env.run(&["atom", "--key", "org", "-t", "https://sushi.example", "-v", "1", "--sign"], "");
+    env.server.publish("/.well-known/did.json", format!("\u{feff}{}", env.read("did.json")));
+    let result = &env.verify(&[], &atom)[0];
+    assert_eq!(result["valid"], true, "{result}");
+}
