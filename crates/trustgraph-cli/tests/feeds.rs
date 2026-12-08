@@ -923,3 +923,46 @@ fn accepts_a_feed_index_dated_within_the_clock_skew() {
     bob.run(&["follow", dir.path().to_str().unwrap()]);
     assert_eq!(bob.targets(), ["https://sushi.example"]);
 }
+
+/// A `pull` waiting on a slow feed never undoes an `unfollow` or a
+/// `follow` made meanwhile (#275): it writes back only the entries it
+/// pulled, and only where the list still holds them as it found them.
+#[test]
+fn a_slow_pull_keeps_an_unfollow_and_a_follow_made_meanwhile() {
+    let (alice, bob) = (User::new(), User::new());
+    alice.rate("https://sushi.example", "0.9");
+    let site = tempfile::tempdir().unwrap();
+    alice.publish(site.path(), &[]);
+    let good = Server::serve(site.path().to_path_buf());
+    let bad = serve_badly(site.path().to_path_buf());
+    let (hang, kept, later) = (
+        format!("{bad}/hang/index.json"),
+        format!("{}/index.json", good.url),
+        format!("{}/later/index.json", good.url),
+    );
+    bob.run(&["follow", "--no-pull", &hang]);
+    bob.run(&["follow", "--no-pull", &kept]);
+
+    // The pull waits on the hung feed first; meanwhile the good one is
+    // unfollowed and another feed followed.
+    let pull = std::process::Command::new(assert_cmd::cargo::cargo_bin("trust"))
+        .env("TRUST_HOME", bob.home.path())
+        .env("TRUST_HTTP_TIMEOUT", "4")
+        .env_remove("TRUST_OFFLINE")
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .arg("pull")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    thread::sleep(std::time::Duration::from_millis(1500));
+    bob.run(&["unfollow", &kept]);
+    bob.run(&["follow", "--no-pull", &later]);
+    let status = pull.wait_with_output().unwrap().status;
+    assert_eq!(status.code(), Some(1), "the hung feed fails");
+
+    let following: Vec<_> =
+        bob.json_lines(&["following"]).iter().map(|f| f["feed"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(following, [hang, later]);
+}

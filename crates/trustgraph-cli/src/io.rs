@@ -112,6 +112,50 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()>
     sync_parent(path)
 }
 
+/// Writes a new file whole, like [`write_atomic`], but never replaces one:
+/// when `path` exists, even one another process made a moment ago, it
+/// fails with [`io::ErrorKind::AlreadyExists`] and leaves that file as it
+/// was (#275). The synced temporary file is hard-linked to `path`, which
+/// fails on an existing name on every platform, and then removed.
+///
+/// A file system without hard links (FAT, some network shares) refuses the
+/// link; then `path` is created with `create_new`, which never replaces a
+/// file either, but a crash mid-write there can leave part of the file.
+pub fn write_new(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    let (temp, mut file) = create_temp(path, mode)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let linked = written.map(|()| fs::hard_link(&temp, path));
+    let _ = fs::remove_file(&temp);
+    match linked? {
+        Ok(()) => sync_parent(path),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => write_new_in_place(path, bytes, mode),
+    }
+}
+
+/// [`write_new`] without a temporary file: creates `path` with
+/// `create_new` and writes it, removing it again if the write fails.
+fn write_new_in_place(path: &Path, bytes: &[u8], mode: FileMode) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if mode == FileMode::Private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written?;
+    sync_parent(path)
+}
+
 /// Syncs the directory holding `path`, so a rename into it is durable.
 /// Windows cannot open a directory as a file; there this does nothing.
 fn sync_parent(path: &Path) -> io::Result<()> {
@@ -257,5 +301,24 @@ mod tests {
         fs::write(&plain, b"{}").unwrap();
         assert_eq!(mode(&private), 0o600);
         assert_eq!(mode(&default), mode(&plain));
+    }
+
+    // `write_new` never replaces a file (#275): an existing one is kept and
+    // the error is `AlreadyExists`, with no temporary file left either way.
+    #[test]
+    fn write_new_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.json");
+        write_new(&path, b"first", FileMode::Private).unwrap();
+        let err = write_new(&path, b"second", FileMode::Private).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(names_in(dir.path()), ["key.json"]);
+        write_new_in_place(&dir.path().join("b.json"), b"x", FileMode::Default).unwrap();
+        assert_eq!(
+            write_new_in_place(&path, b"y", FileMode::Default).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"first");
     }
 }

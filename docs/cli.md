@@ -44,7 +44,7 @@ no other flags: `verify`, `add`, `did show`, `contact rm`, `unfollow`,
 
 | command | flags |
 | :--- | :--- |
-| `key new [NAME]` | `--force`: replace an existing key with the same name |
+| `key new [NAME]` | `--force`: replace an existing key with the same name. Without it, of two runs creating the same name at once, one fails and the other's key is kept |
 | `key import [NAME]` | `--force`: replace an existing key with the same name |
 | `contact add NAME DID` | `--force`: replace an existing contact with the same name |
 | `contact list` | `--format json\|table` (default `json`) |
@@ -109,6 +109,12 @@ that finds it waits up to 10 seconds, then fails with `the store is locked: …
 held by process <pid>`. Set `TRUST_LOCK_TIMEOUT` to a whole number of seconds,
 at least 1, to wait longer or shorter; any other value fails every command
 that opens the store.
+
+`trust follow`, `trust unfollow` and `trust pull` hold `following.json.lock`
+the same way while each updates `following.json`, only for the moment of the
+update, not while a feed downloads. A pull writes back only the feeds it
+pulled, and only those still listed as it found them, so a feed unfollowed
+or followed while a slow pull runs stays that way.
 
 `trust` never deletes a lock it did not make: it cannot tell for sure on
 every platform whether that process is still running, and a reused process
