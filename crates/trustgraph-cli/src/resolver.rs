@@ -332,13 +332,7 @@ impl Resolver {
         if !(200..300).contains(&status) {
             bail!("fetching {url}: HTTP {status}");
         }
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY)
-            .read_to_string()
-            .map_err(crate::http::error)
-            .with_context(|| format!("reading {url}"))?;
+        let body = crate::http::read_body(&mut response, MAX_BODY).with_context(|| format!("reading {url}"))?;
         Ok(Some(body))
     }
 

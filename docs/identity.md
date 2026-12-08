@@ -136,7 +136,8 @@ the old key then stop verifying, which is why `did:webvh` is preferred.
 feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
 `did:key`:
 
-- They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit.
+- They fetch over HTTPS only, with a 20 s timeout and an 8 MiB limit on the
+  body after any gzip `Content-Encoding` is decoded.
 - They cache what they fetch in `<trust home>/cache/did/`. A `did:web` is
   kept for an hour; a `did:webvh` for its `ttl` (default an hour). The
   cache is re-verified every time it is read.
