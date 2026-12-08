@@ -271,8 +271,10 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
   from one issuer cost one fetch, and an unreachable issuer one timeout.
   The DID documents one run resolves may total at most 16 MiB as JSON
-  (two documents at the 8 MiB limit): each is kept until the command
-  exits, and takes many times its size in memory. A lookup that would pass
+  (two documents at the 8 MiB limit); for a `did:webvh` that counts every
+  version of its log, with its parameters (such as `watchers`) and
+  witnesses. Each is kept until the command exits, and takes many times
+  its size in memory. A lookup that would pass
   that fails, saying so, so a host can't make one run hold an unbounded
   number of large documents; verify such credentials in another run. An
   error that repeats part of a served `did.json` (its `id`, or a duplicate

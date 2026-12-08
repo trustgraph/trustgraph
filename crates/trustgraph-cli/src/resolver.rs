@@ -22,7 +22,8 @@
 //! outcome, a failure included, is remembered until the command exits
 //! ([`Resolver::resolve`]), so N credentials from one issuer cost one
 //! lookup even when the cache can't be written. The documents a run keeps
-//! have a total budget ([`MEMO_BUDGET`]): a lookup past it fails (#469).
+//! (for a `did:webvh`, its whole log) have a total budget
+//! ([`MEMO_BUDGET`]): a lookup past it fails (#469).
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -149,16 +150,42 @@ fn bounded(s: &str) -> Cow<'_, str> {
     }
 }
 
-/// What a resolved DID counts against [`MEMO_BUDGET`]: the size of its
-/// documents as JSON, each `did:webvh` version's `state` included, counted
-/// without writing the text out. For most documents about the size of the
+/// What a resolved DID counts against [`MEMO_BUDGET`]: the size of what
+/// the run keeps of it as JSON, counted without writing the text out. For a
+/// `did:web`, its document; for a `did:webvh`, every version's id, `state`
+/// and `parameters`, and the witnesses that approved it (#469, S-2: a host
+/// can pad a log through its parameters, such as `watchers`, as well as
+/// through its documents). A list or witness set the versions share is
+/// counted once, as it is kept once. For most DIDs about the size of the
 /// body it was read from (a number may be written longer than it was
 /// served), and it grows with what the run keeps in memory.
 fn weight(resolved: &Resolved) -> usize {
     match resolved {
         Resolved::Document(document) => json_len(&**document),
         Resolved::Log(log) => {
-            log.versions.iter().map(|version| json_len(&version.state)).fold(0, usize::saturating_add)
+            // The address of each shared list and witness set counted so far.
+            let mut seen = HashSet::new();
+            let mut once = |address: *const (), len: usize| if seen.insert(address) { len } else { 0 };
+            let mut total = 0usize;
+            for version in &log.versions {
+                let parameters = &version.parameters;
+                let mut size = [
+                    version.version_id.len(),
+                    json_len(&version.state),
+                    parameters.method.len(),
+                    parameters.scid.len(),
+                ]
+                .into_iter()
+                .fold(0, usize::saturating_add);
+                for list in [&parameters.update_keys, &parameters.next_key_hashes, &parameters.watchers] {
+                    size = size.saturating_add(once(list.as_ptr().cast(), json_len(list)));
+                }
+                for witnesses in [&parameters.witness, &version.witnessed_by].into_iter().flatten() {
+                    size = size.saturating_add(once(std::sync::Arc::as_ptr(witnesses).cast(), json_len(&**witnesses)));
+                }
+                total = total.saturating_add(size);
+            }
+            total
         }
     }
 }
@@ -322,8 +349,9 @@ impl Resolver {
         let (size, used, budget) = (weight(&resolved), self.memo_bytes.get(), memo_budget());
         let total = used.saturating_add(size);
         if total > budget {
+            let what = if matches!(resolved, Resolved::Log(_)) { "log" } else { "DID document" };
             bail!(
-                "{did}: not resolved: its DID document is {size} bytes as JSON, and with the {used} bytes this run \
+                "{did}: not resolved: its {what} is {size} bytes as JSON, and with the {used} bytes this run \
                  already resolved that passes the limit of {budget} bytes per run; verify its credentials in a run \
                  of their own"
             );
@@ -2497,5 +2525,39 @@ mod tests {
         assert_eq!(resolver.memo_bytes.get(), size, "the refused document is not counted");
         Resolver::new(&home, true).unwrap().resolve(second).unwrap();
         TEST_MEMO_BUDGET.with(|b| b.set(None));
+    }
+
+    /// #469, S-2: a `did:webvh` log padded through its parameters (here
+    /// 1000 `watchers` in v2, about 50 KB, with documents of about 1 KB) is
+    /// counted against the budget, and so passes one of 16 KiB; a version
+    /// that keeps the list (v3) does not count it again, as it is kept once.
+    #[test]
+    fn a_webvh_log_padded_through_its_parameters_counts_against_the_budget() {
+        let tmp = tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let keypair = Keypair::from_seed(&[31; 32]);
+        let created = Timestamp::now().checked_sub(SignedDuration::from_hours(3)).unwrap();
+        let at = |hours: i64| created.checked_add(SignedDuration::from_hours(hours)).unwrap();
+        let (did, v1) = webvh::create_identity("example.com", &keypair, &[], false, created).unwrap();
+        let state = webvh::verify_log(&did, &v1, None, None).unwrap().latest().state.clone();
+        let watchers: Vec<String> = (0..1000).map(|n| format!("https://watcher-{n:04}.example.com/")).collect();
+        let mut padded = serde_json::Map::new();
+        padded.insert("watchers".into(), serde_json::json!(watchers));
+        let v2 = webvh::append(&did, &v1, state.clone(), padded, at(1), &keypair).unwrap();
+        let v3 = webvh::append(&did, &v2, state, serde_json::Map::new(), at(2), &keypair).unwrap();
+        let list = serde_json::to_string(&watchers).unwrap().len();
+        let weigh = |log: &str| weight(&Resolved::Log(webvh::verify_log(&did, log, None, None).unwrap()));
+        assert!(weigh(&v2) > list, "the watchers are counted: {} bytes", weigh(&v2));
+        assert!(weigh(&v3) - weigh(&v2) < list, "a version that keeps them does not count them again");
+
+        let resolver = Resolver::new(&home, true).unwrap();
+        resolver.store(&Cached { did: did.clone(), fetched: Timestamp::now(), body: v3, witness: None });
+        TEST_MEMO_BUDGET.with(|b| b.set(Some(16 * 1024)));
+        let err = resolver.resolve(&did).map(|_| ()).map_err(|e| format!("{e:#}"));
+        TEST_MEMO_BUDGET.with(|b| b.set(None));
+        let err = err.unwrap_err();
+        assert!(err.contains(&format!("{did}: not resolved: its log is")), "{err}");
+        assert!(err.contains("passes the limit of 16384 bytes per run"), "{err}");
+        assert_eq!(resolver.memo_bytes.get(), 0, "the refused log is not counted");
     }
 }
