@@ -167,6 +167,11 @@ pub struct Version {
     /// When the controller says this version took effect.
     pub version_time: Timestamp,
     /// The DID document of this version, as published (the log's `state`).
+    ///
+    /// Read once, when the entry is verified: signatures are checked
+    /// against the document parsed from it then
+    /// ([`DidLog::document_at`]), not against this field. Do not edit it
+    /// afterwards; an edit would not change what signatures verify against.
     pub state: Json,
     /// The parameters in force after this entry.
     pub parameters: Parameters,
