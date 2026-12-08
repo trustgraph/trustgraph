@@ -318,7 +318,7 @@ fn read_keystore_file(path: &Path) -> Result<Option<String>> {
 ///
 /// A path on the way that is not a directory (a file, or a symbolic link to
 /// nothing) fails naming it, not as [`std::io::ErrorKind::AlreadyExists`]
-/// ([`in_the_way`], #455).
+/// ([`crate::io::in_the_way`], #455).
 fn create_private_dir(dir: &Path) -> Result<()> {
     let creating = || format!("creating {}", dir.display());
     crate::io::check_path(dir).with_context(creating)?;
@@ -327,7 +327,7 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         crate::io::check_not_link(dir, &meta).with_context(creating)?;
     }
     if let Some(parent) = dir.parent() {
-        crate::io::create_dir_all(parent).map_err(|e| in_the_way(parent, e)).with_context(creating)?;
+        crate::io::create_dir_all(parent).with_context(creating)?;
     }
     #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is Unix-only.
     let mut builder = fs::DirBuilder::new();
@@ -338,7 +338,7 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     }
     match builder.create(dir) {
         Err(e) if !(e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir()) => {
-            return Err(in_the_way(dir, e)).with_context(creating);
+            return Err(crate::io::in_the_way(dir, e)).with_context(creating);
         }
         _ => {}
     }
@@ -365,34 +365,6 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// `e`, from making the directory `dir`, as an error naming the path on
-/// the way that is not a directory, when `e` says
-/// [`std::io::ErrorKind::AlreadyExists`]: a file there, or a symbolic link
-/// to nothing, which making a directory over fails with too. Its kind is
-/// [`std::io::ErrorKind::NotADirectory`], so no caller takes it for a file
-/// of its own already there: `trust key new` under a home path through a
-/// dangling link said the key already existed (#455). Any other `e` is
-/// returned as it is.
-fn in_the_way(dir: &Path, e: std::io::Error) -> std::io::Error {
-    use std::io::{Error, ErrorKind};
-    if e.kind() != ErrorKind::AlreadyExists {
-        return e;
-    }
-    let mut on_the_way: Vec<&Path> = dir.ancestors().collect();
-    on_the_way.reverse();
-    let Some(blocker) = on_the_way.into_iter().find(|path| fs::symlink_metadata(path).is_ok() && !path.is_dir()) else {
-        return Error::new(ErrorKind::NotADirectory, format!("{} is not a directory: {e}", dir.display()));
-    };
-    let why = match fs::read_link(blocker) {
-        Ok(target) if fs::metadata(blocker).is_err() => {
-            format!("it is a symbolic link to {}, which does not exist", target.display())
-        }
-        Ok(target) => format!("it is a symbolic link to {}, which is not a directory", target.display()),
-        Err(_) => "it is not a directory".to_owned(),
-    };
-    Error::new(ErrorKind::NotADirectory, format!("cannot make a directory at {}: {why}", blocker.display()))
 }
 
 #[cfg(test)]
