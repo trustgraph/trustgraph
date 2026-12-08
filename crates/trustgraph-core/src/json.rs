@@ -31,7 +31,8 @@ pub struct Unique(pub Json);
 /// # Errors
 ///
 /// Fails if `text` is not one JSON value, or an object in it has the same
-/// key twice (``duplicate key `k` at line … column …``).
+/// key twice (``duplicate key `k` at line … column …``; a key over
+/// 100 characters is cut to its first 100 and `…`).
 pub fn from_str(text: &str) -> serde_json::Result<Json> {
     serde_json::from_str::<Unique>(text).map(|Unique(json)| json)
 }
@@ -123,13 +124,20 @@ impl<'de> Visitor<'de> for UniqueVisitor {
         let mut object = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             if object.contains_key(&key) {
-                return Err(de::Error::custom(format_args!("duplicate key `{key}`")));
+                return Err(duplicate_key(&key));
             }
             let value = map.next_value_seed(UniqueVisitor)?;
             object.insert(key, value);
         }
         Ok(Json::Object(object))
     }
+}
+
+/// The error for a key seen twice in one object. The key is the input's own
+/// text, of any length, so it is cut to its first `MAX_ECHO_CHARS`
+/// characters (#477): every caller's error stays short.
+fn duplicate_key<E: de::Error>(key: &str) -> E {
+    E::custom(format_args!("duplicate key `{}`", crate::did::bounded(key)))
 }
 
 // One-pass strict deserialization for `from_str_as`: `Strict` wraps the
@@ -315,7 +323,7 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for StrictMap<A> {
         let value = self.map.next_key_seed(KeySeed { seed, key: Some(&mut key) })?;
         if let Some(key) = key {
             if self.seen.contains(&key) {
-                return Err(de::Error::custom(format_args!("duplicate key `{key}`")));
+                return Err(duplicate_key(&key));
             }
             self.seen.insert(key);
         }
@@ -497,5 +505,47 @@ mod tests {
             assert!(err.is_syntax() || err.is_eof(), "{text}: {err}");
         }
         assert!(from_str_as::<Json>("  {\"a\":1}\n").is_ok());
+    }
+
+    /// `long` is echoed in `err` only as its first `MAX_ECHO_CHARS`
+    /// characters and `…`, so the error stays short (#477).
+    fn assert_bounded(err: &str, long: &str) {
+        use crate::did::MAX_ECHO_CHARS;
+        let cut: String = long.chars().take(MAX_ECHO_CHARS).collect();
+        assert!(err.starts_with(&format!("duplicate key `{cut}…`")), "{err}");
+        assert!(!err.contains(long), "echoed whole: {} chars", err.len());
+        assert!(err.chars().count() < 3 * MAX_ECHO_CHARS, "{} chars", err.chars().count());
+    }
+
+    /// A duplicate key's name is the input's own text: `from_str` and
+    /// `from_slice` cut it to the bound, so every caller's error is short
+    /// (#477).
+    #[test]
+    fn a_long_duplicate_key_is_cut() {
+        let long = "k".repeat(10_000);
+        let text = format!(r#"{{"a":[{{"{long}":1,"{long}":2}}]}}"#);
+        assert_bounded(&from_str(&text).unwrap_err().to_string(), &long);
+        assert_bounded(&from_slice(text.as_bytes()).unwrap_err().to_string(), &long);
+        // Multi-byte characters are cut on a character boundary.
+        let long = "é".repeat(10_000);
+        let text = format!(r#"{{"{long}":1,"{long}":2}}"#);
+        assert_bounded(&from_str(&text).unwrap_err().to_string(), &long);
+    }
+
+    /// `from_str_as` reads keys through its own map: it cuts a long
+    /// duplicate key too, in typed and untyped fields (#477).
+    #[test]
+    fn from_str_as_cuts_a_long_duplicate_key() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Typed {
+            name: String,
+            extra: Json,
+        }
+        let long = "k".repeat(10_000);
+        let text = format!(r#"{{"name":"n","extra":{{"{long}":1,"{long}":2}}}}"#);
+        assert_bounded(&from_str_as::<Typed>(&text).unwrap_err().to_string(), &long);
+        let text = format!(r#"{{"name":"n","{long}":1,"{long}":2,"extra":1}}"#);
+        assert_bounded(&from_str_as::<Typed>(&text).unwrap_err().to_string(), &long);
     }
 }

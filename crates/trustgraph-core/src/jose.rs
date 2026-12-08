@@ -224,7 +224,15 @@ fn verify_with_key(jwt: &str, key: &dyn Fn(&str) -> Result<PublicKey>) -> Result
     }
     let signer = split_did_url(kid).0;
     if atom.source != signer {
-        let (source, signer) = (bounded(&atom.source), bounded(signer));
+        let source = bounded(&atom.source);
+        // A relative `kid` (`#key-1`) has no DID to name as the signer (#478).
+        if signer.is_empty() {
+            let kid = bounded(kid);
+            return Err(Error::Verification(format!(
+                "issuer `{source}` did not sign this credential: the `kid` `{kid}` names no DID"
+            )));
+        }
+        let signer = bounded(signer);
         return Err(Error::Verification(format!(
             "issuer `{source}` did not sign this credential (signed by `{signer}`)"
         )));
@@ -764,5 +772,35 @@ mod tests {
         let err = sign_atom_as(&long_atom, &alice(), &doc, Timestamp::UNIX_EPOCH).unwrap_err().to_string();
         assert!(err.ends_with(&format!("is not `{}`", doc.id)), "{err}");
         assert_bounded(&err, &long_issuer);
+    }
+
+    /// A relative `kid` (`#key-1`) resolves against the document, but names
+    /// no DID: the refusal says so, rather than naming an empty signer (#478).
+    #[test]
+    fn a_relative_kid_is_refused_naming_the_kid() {
+        let doc = web_doc(&alice());
+        let (mut header, mut payload) = segments(&jwt());
+        payload["issuer"] = json!(doc.id);
+        header["kid"] = json!("#key-1");
+        let err = verify_with(&forge(&header, &payload, &alice()), &doc).unwrap_err();
+        assert!(matches!(err, Error::Verification(_)), "{err}");
+        let err = err.to_string();
+        assert_eq!(
+            err,
+            format!(
+                "verification failed: issuer `{}` did not sign this credential: the `kid` `#key-1` names no DID",
+                doc.id
+            )
+        );
+
+        // A long relative `kid` is cut to the bound.
+        let long_kid = format!("#{}", "k".repeat(10_000));
+        let mut long_doc = doc.clone();
+        long_doc.verification_method[0].id = format!("{}{long_kid}", doc.id);
+        long_doc.assertion_method = vec![crate::did::Relationship::Reference(long_kid.clone())];
+        header["kid"] = json!(long_kid);
+        let err = verify_with(&forge(&header, &payload, &alice()), &long_doc).unwrap_err().to_string();
+        assert!(err.contains("names no DID"), "{err}");
+        assert_bounded(&err, &long_kid);
     }
 }

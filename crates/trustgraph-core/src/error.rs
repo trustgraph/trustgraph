@@ -8,7 +8,8 @@ pub enum Error {
     /// A trust value was not a number, or was outside `-1..=1`.
     #[error("invalid trust value `{input}`: {reason}")]
     InvalidValue {
-        /// The rejected input.
+        /// The rejected input: its first 100 characters and `…` if it is
+        /// longer, so a long input gives a short error (#475).
         input: String,
         /// Why it was rejected.
         reason: &'static str,
