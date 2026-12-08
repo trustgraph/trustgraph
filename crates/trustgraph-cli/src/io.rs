@@ -442,8 +442,9 @@ pub fn create_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// is read is what a write there replaced. `Ok(None)` when no file is
 /// there, or it is not a regular file (a FIFO, a device, a directory), or
 /// it holds more than `cap` bytes (#363): only a regular file is opened,
-/// without following a link and without blocking, and at most `cap` bytes
-/// are read, so the read can neither hang nor grow without bound.
+/// without following a link and without blocking, and at most one byte
+/// past `cap` is read ([`read_capped`]), so the read can neither hang nor
+/// grow without bound.
 ///
 /// # Errors
 ///
@@ -485,9 +486,22 @@ pub fn read_keeping_checked(
         return Ok(None);
     }
     check(&meta)?;
+    read_capped(file, cap)
+}
+
+/// Reads `reader` to its end, but at most one byte past `limit`: that one
+/// byte tells a reader of exactly `limit` bytes from a longer one, which
+/// gives `Ok(None)`. The one capped read behind a web feed's or a DID's
+/// body ([`crate::http::read_body`], #269), a local feed's file (#420) and
+/// [`read_keeping`] (#363), so the three stay in step (#428).
+///
+/// # Errors
+///
+/// A read that fails.
+pub fn read_capped(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+    reader.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(u64::try_from(bytes.len()).is_ok_and(|len| len <= limit).then_some(bytes))
 }
 
 /// [`fs::create_dir_all`] for a directory the user named, such as
@@ -519,8 +533,14 @@ pub fn check_path(path: &Path) -> io::Result<()> {
 /// error names `path` and says what to do.
 #[cfg(unix)]
 pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    check_owner_as(path, meta, caller_uid())
+}
+
+/// [`check_owner`] for the user `uid` (see [`link_target_as`]).
+#[cfg(unix)]
+fn check_owner_as(path: &Path, meta: &fs::Metadata, uid: u32) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    check_uid(path, meta)?;
+    check_uid_as(path, meta, uid)?;
     if meta.mode() & 0o022 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -539,8 +559,14 @@ pub fn check_owner(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
 /// ([`check_path`]).
 #[cfg(unix)]
 pub fn check_uid(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    check_uid_as(path, meta, caller_uid())
+}
+
+/// [`check_uid`] for the user `uid` (see [`link_target_as`]).
+#[cfg(unix)]
+fn check_uid_as(path: &Path, meta: &fs::Metadata, uid: u32) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    if meta.uid() != caller_uid() {
+    if meta.uid() != uid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -567,7 +593,8 @@ pub fn check_home_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
 /// `--home` (macOS lets anyone link to a file they cannot read) is a file
 /// the caller owns, so it passes [`check_owner`], and `trust` would read
 /// or append to that file under the home's name. The error names `path`
-/// and says what to do.
+/// and says what to do, naming the temporary file a crash in [`write_new`]
+/// can leave as the likely second link (#434).
 #[cfg(unix)]
 pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -576,9 +603,11 @@ pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
             io::ErrorKind::PermissionDenied,
             format!(
                 "refusing to use {}: it has {} hard links, so it may be another of your files under a second \
-                 name; move it aside (and copy it back, if it is yours)",
+                 name; if a `.{}.*.tmp` file is beside it (left by a write `trust` did not finish), that is the \
+                 second link: remove it; otherwise move this one aside (and copy it back, if it is yours)",
                 path.display(),
-                meta.nlink()
+                meta.nlink(),
+                path.file_name().unwrap_or_default().to_string_lossy()
             ),
         ));
     }
@@ -596,32 +625,44 @@ pub fn check_one_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
 /// `/`: a directory anywhere above can rename the whole
 /// tree under it. A link on the way is not checked itself (it cannot be
 /// changed in place); the directory it sits in is, and its target is on
-/// the real path. The error names the directory and says what to do.
+/// the real path. The error names the directory and says what to do; one
+/// that cannot be read is named too (#434).
 ///
 /// # Errors
 ///
 /// A directory refused as above, or one that cannot be read.
 #[cfg(unix)]
 pub fn check_home(home: &Path) -> io::Result<()> {
+    check_home_as(home, caller_uid())
+}
+
+/// [`check_home`] for the user `uid` (see [`link_target_as`]): so a test can
+/// show a directory above the home that another user owns refused (#433).
+#[cfg(unix)]
+fn check_home_as(home: &Path, uid: u32) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let home = std::path::absolute(home)?;
+    let unreadable = |dir: &Path, e: io::Error| {
+        io::Error::new(e.kind(), format!("checking the trust home: cannot read {}: {e}", dir.display()))
+    };
+    let home = std::path::absolute(home).map_err(|e| unreadable(home, e))?;
     match fs::metadata(&home) {
-        Ok(meta) => check_owner(&home, &meta)?,
+        Ok(meta) => check_owner_as(&home, &meta, uid)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+        Err(e) => return Err(unreadable(&home, e)),
     }
     let mut dirs: Vec<PathBuf> = home.ancestors().skip(1).map(Path::to_path_buf).collect();
     if let Some(there) = home.ancestors().find(|dir| dir.exists()) {
-        dirs.extend(fs::canonicalize(there)?.ancestors().skip(usize::from(there == home)).map(Path::to_path_buf));
+        let real = fs::canonicalize(there).map_err(|e| unreadable(there, e))?;
+        dirs.extend(real.ancestors().skip(usize::from(there == home)).map(Path::to_path_buf));
     }
     for dir in dirs {
         let meta = match fs::symlink_metadata(&dir) {
             Ok(meta) if meta.file_type().is_symlink() => continue,
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(unreadable(&dir, e)),
         };
-        let why = if meta.uid() != caller_uid() && meta.uid() != 0 {
+        let why = if meta.uid() != uid && meta.uid() != 0 {
             format!("another user (uid {}) owns {}", meta.uid(), dir.display())
         } else if meta.mode() & 0o002 != 0 && meta.mode() & 0o1000 == 0 {
             format!("{} is world-writable, and not sticky", dir.display())
@@ -1605,5 +1646,83 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&path).unwrap(), b"first");
+    }
+
+    /// #428: the one capped read takes exactly `limit` bytes, gives `None`
+    /// for one more, and reads no further than one byte past `limit`.
+    #[test]
+    fn read_capped_takes_the_limit_and_reads_one_byte_past_at_most() {
+        assert_eq!(read_capped(&b"abcd"[..], 4).unwrap().as_deref(), Some(&b"abcd"[..]));
+        assert_eq!(read_capped(&b""[..], 0).unwrap().as_deref(), Some(&b""[..]));
+        assert_eq!(read_capped(&b"a"[..], u64::MAX).unwrap().as_deref(), Some(&b"a"[..]));
+        let mut reader = &b"abcdefgh"[..];
+        assert_eq!(read_capped(&mut reader, 4).unwrap(), None);
+        assert_eq!(reader, b"fgh", "one byte past the limit is read, no more");
+    }
+
+    /// #433: a directory above the home that another user (not root) owns
+    /// is refused, naming it, and so is a home they own; the caller's own
+    /// pass. A test cannot make a directory another user owns, so the check
+    /// runs for another user instead ([`check_home_as`]).
+    #[cfg(unix)]
+    #[test]
+    fn check_home_refuses_a_directory_above_it_another_user_owns() {
+        let me = caller_uid();
+        if me == 0 {
+            eprintln!("skipped: as root, the directories here are root's, which the check allows");
+            return;
+        }
+        let other = me.wrapping_add(1);
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        check_home_as(&home, me).unwrap();
+        let err = check_home_as(&home, other).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        assert!(err.starts_with(&format!("refusing to use the trust home {}", home.display())), "{err}");
+        assert!(err.contains(&format!("another user (uid {me}) owns {},", dir.path().display())), "{err}");
+
+        fs::create_dir(&home).unwrap();
+        check_home_as(&home, me).unwrap();
+        let err = check_home_as(&home, other).unwrap_err().to_string();
+        assert!(err.starts_with(&format!("refusing to use {}: another user (uid {me})", home.display())), "{err}");
+    }
+
+    /// #434: a directory the home check cannot read is named in its error,
+    /// not left as a bare `Permission denied`.
+    #[cfg(unix)]
+    #[test]
+    fn check_home_names_a_directory_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if caller_uid() == 0 {
+            eprintln!("skipped: root reads every directory");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let home = locked.join("sub").join("home");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let checked = check_home(&home);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let err = checked.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = err.to_string();
+        assert!(err.starts_with(&format!("checking the trust home: cannot read {}: ", home.display())), "{err}");
+    }
+
+    /// #434: the hard-link refusal names the temporary file a crash in
+    /// `write_new` (after the link, before the temporary file is removed)
+    /// leaves beside the file, as the likely second link.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_link_refusal_names_a_leftover_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("default.json");
+        fs::write(&path, b"key").unwrap();
+        fs::hard_link(&path, dir.path().join(".default.json.1.0.tmp")).unwrap();
+        let err = check_one_link(&path, &fs::metadata(&path).unwrap()).unwrap_err().to_string();
+        assert!(err.contains("it has 2 hard links"), "{err}");
+        assert!(err.contains("if a `.default.json.*.tmp` file is beside it"), "{err}");
     }
 }
