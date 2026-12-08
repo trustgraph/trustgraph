@@ -178,3 +178,48 @@ fn a_home_under_a_directory_others_can_change_is_refused() {
     env.run(&["key", "new"], "");
     env.run(&["key", "list"], "");
 }
+
+impl Env {
+    /// [`Env::cmd`] with a umask of `002`, as on a system that gives each
+    /// user a group of their own (Ubuntu, Fedora).
+    fn cmd_umask_002(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.env("TRUST_HOME", &self.home)
+            .env_remove("TRUST_KEY")
+            .env_remove("TRUST_OFFLINE")
+            .args(["-c", "umask 002 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_trust")])
+            .args(args);
+        cmd
+    }
+}
+
+/// With a umask of `002`, the files `trust` itself writes in the home pass
+/// its own checks (#417): `following.json` after `follow`, and a DID cache
+/// entry after `did resolve --log`.
+#[test]
+fn files_trust_writes_pass_its_own_checks_with_a_umask_of_002() {
+    let alice = Env::new();
+    alice.run(&["key", "new"], "");
+    alice.run(&["add"], &alice.signed("https://sushi.example"));
+    let site = alice.root.path().join("site");
+    let site = site.to_str().unwrap();
+    alice.run(&["publish", "--out", site], "");
+
+    let bob = Env::new();
+    let ok = |args: &[&str]| {
+        let output = bob.cmd_umask_002(args).assert().success().get_output().stdout.clone();
+        String::from_utf8(output).unwrap()
+    };
+    ok(&["key", "new"]);
+    ok(&["follow", "--no-pull", site]);
+    assert_eq!(fs::metadata(bob.file("following.json")).unwrap().permissions().mode() & 0o022, 0);
+    ok(&["following"]);
+    ok(&["pull"]);
+
+    let log = bob.root.path().join("did.jsonl");
+    let log = log.to_str().unwrap();
+    let created = ok(&["did", "webvh", "create", "--domain", "example.com", "-o", log]);
+    let did = serde_json::from_str::<serde_json::Value>(&created).unwrap()["did"].as_str().unwrap().to_owned();
+    ok(&["--offline", "did", "resolve", &did, "--log", log]);
+    ok(&["--offline", "did", "resolve", &did]);
+}

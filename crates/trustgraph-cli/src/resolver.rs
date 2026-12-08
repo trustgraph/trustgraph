@@ -553,7 +553,7 @@ impl Resolver {
         let written = crate::io::create_dir_keeping(&self.cache_dir).and_then(|()| {
             // Whole or not at all: a crash never leaves half an entry (#289).
             let file = CacheFile { entry, served };
-            crate::io::write_atomic(&path, &serde_json::to_vec(&file).unwrap_or_default(), crate::io::FileMode::Default)
+            crate::io::write_atomic(&path, &serde_json::to_vec(&file).unwrap_or_default(), crate::io::FileMode::Home)
         });
         if let Err(e) = written {
             warn(&format!("could not cache {}: {e}", entry.did));
