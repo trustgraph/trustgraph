@@ -975,9 +975,9 @@ fn base64url(bytes: &[u8]) -> String {
     let mut text = String::new();
     for chunk in bytes.chunks(3) {
         let byte = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
-        let n = byte(0) << 16 | byte(1) << 8 | byte(2);
+        let n = (byte(0) << 16) | (byte(1) << 8) | byte(2);
         for i in 0..=chunk.len() {
-            text.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            text.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
         }
     }
     text
