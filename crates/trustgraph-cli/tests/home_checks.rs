@@ -256,3 +256,66 @@ fn a_home_under_a_group_writable_directory_of_the_callers_is_used() {
     env.chmod("mine", 0o777);
     env.fails(&["key", "list"], "", "mine is world-writable, and not sticky");
 }
+
+/// #433: with a umask of `002`, the three other files `trust` writes in the
+/// home are written with no group or world write bit, so they pass its
+/// own checks: `contacts.json` after `contact add`, an identity record
+/// (`dids/NAME.json`) after `did webvh create`, and the store's copies file
+/// (`atoms.ndjson.copies`) after the store refuses a copy of a credential
+/// it holds (#354).
+#[test]
+fn contacts_identity_records_and_the_copies_file_are_not_group_writable_with_a_umask_of_002() {
+    let env = Env::new();
+    let ok = |args: &[&str], stdin: &str| {
+        let output = env.cmd_umask_002(args).write_stdin(stdin).assert().success().get_output().stdout.clone();
+        String::from_utf8(output).unwrap()
+    };
+    ok(&["key", "new"], "");
+    ok(&["contact", "add", "alice", "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"], "");
+
+    let signed = env.signed("https://sushi.example");
+    let mut copy: serde_json::Value = serde_json::from_str(&signed).unwrap();
+    copy["proof"] = serde_json::json!([copy["proof"], { "type": "Junk" }]);
+    ok(&["add"], &signed);
+    ok(&["add"], &format!("{copy}\n"));
+
+    let log = env.root.path().join("did.jsonl");
+    ok(&["did", "webvh", "create", "--domain", "example.com", "-o", log.to_str().unwrap()], "");
+
+    for name in ["contacts.json", "dids/default.json", "atoms.ndjson.copies"] {
+        let mode = fs::metadata(env.file(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o022, 0, "{name} is {mode:o}");
+    }
+    ok(&["contact", "list"], "");
+    ok(&["query"], "");
+}
+
+/// #434: the hard-link refusal of a key file names the temporary file a
+/// `write_new` crash can leave beside it; that of `contacts.json` or the
+/// store, which no `write_new` writes, does not.
+#[test]
+fn only_a_key_files_hard_link_refusal_names_a_leftover_temporary_file() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    env.run(&["add"], &env.signed("https://a.example"));
+    env.run(&["contact", "add", "alice", "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"], "");
+    let atom = env.run(&["atom", "-t", "https://c.example", "-v", "1"], "");
+    let stderr = |args: &[&str], stdin: &str| {
+        let err = env.cmd(args).write_stdin(stdin).assert().failure().get_output().stderr.clone();
+        String::from_utf8(err).unwrap()
+    };
+
+    env.hard_link("contacts.json");
+    let err = stderr(&["contact", "list"], "");
+    assert!(err.contains("hard links") && !err.contains("*.tmp"), "{err}");
+    env.hard_link("atoms.ndjson");
+    let err = stderr(&["query"], "");
+    assert!(err.contains("hard links") && !err.contains("*.tmp"), "{err}");
+
+    env.hard_link("keys/default.json");
+    let err = stderr(&["sign"], &atom);
+    assert!(err.contains("if a `.default.json.*.tmp` file is beside it"), "{err}");
+    let list = env.cmd(&["key", "list"]).assert().success().get_output().stderr.clone();
+    let list = String::from_utf8(list).unwrap();
+    assert!(list.contains("skipped key `default`") && list.contains("`.default.json.*.tmp`"), "{list}");
+}

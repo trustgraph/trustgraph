@@ -294,19 +294,17 @@ pub enum Fetch {
 /// without blocking, so a FIFO there is refused, never waited on (#402).
 /// Its owner is not checked: a local feed may be another user's
 /// ([`crate::io::open_any_owner_file`]). So, as for a web feed, at most
-/// `limit` bytes are read ([`INDEX_LIMIT`], [`ATOMS_LIMIT`]): a larger
-/// file, even a sparse one, is refused with an error naming it (#420).
+/// one byte past `limit` is read ([`crate::io::read_capped`];
+/// [`INDEX_LIMIT`], [`ATOMS_LIMIT`]): a file over `limit`, even a sparse
+/// one, is refused with an error naming it (#420).
 fn read_local(path: &Path, limit: u64) -> Result<String> {
-    use std::io::Read;
     let reading = || format!("reading {}", path.display());
     let Some(file) = crate::io::open_any_owner_file(path)? else {
         bail!("reading {}: there is no such file", path.display());
     };
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).with_context(reading)?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
+    let Some(bytes) = crate::io::read_capped(file, limit).with_context(reading)? else {
         bail!("reading {}: it is over the {} MiB limit for a feed's file", path.display(), limit / (1024 * 1024));
-    }
+    };
     String::from_utf8(bytes).with_context(reading)
 }
 
