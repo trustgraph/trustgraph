@@ -126,26 +126,6 @@ impl Record {
     }
 }
 
-/// The credential IDs a `replaces` names the signed `credential` by, each
-/// worked out only when the one before it is not the one sought: its own
-/// credential ID, then the ID it has written with its issuer's proof alone,
-/// as one proof and as a proof set of one, where it is not written so. So
-/// a copy with other members added to its proof set is named by the ID of
-/// the credential it copies (#341). [`Supersession::is_replaced`] tells
-/// whether one is named; a reader that checks a credential often can keep
-/// these.
-pub fn naming_ids(credential: &Json) -> impl Iterator<Item = Result<ContentId>> + '_ {
-    let own = std::iter::once_with(|| credential::credential_id(credential));
-    let proof = issuer_proof(credential);
-    let alone = proof.into_iter().flat_map(|proof| [proof.clone(), Json::Array(vec![proof.clone()])]);
-    let others = alone.filter(|alone| credential.get("proof") != Some(alone)).map(|alone| {
-        let mut signed = credential.clone();
-        signed["proof"] = alone;
-        credential::credential_id(&signed)
-    });
-    own.chain(others)
-}
-
 /// Explicit supersession: which credentials have been replaced.
 ///
 /// A signed atom with `replaces: ipfs://<credential ID>` withdraws that
@@ -166,24 +146,13 @@ pub struct Supersession(HashMap<String, HashSet<ContentId>>);
 impl Supersession {
     /// Collects the `replaces` links of these **signed** (verified) atoms.
     pub fn new<'a>(signed: impl IntoIterator<Item = &'a TrustAtom>) -> Self {
-        let mut supersession = Self::default();
+        let mut replaced: HashMap<String, HashSet<ContentId>> = HashMap::new();
         for atom in signed {
-            supersession.add(atom);
+            if let Some(id) = atom.replaces {
+                replaced.entry(atom.source.clone()).or_default().insert(id);
+            }
         }
-        supersession
-    }
-
-    /// Collects the `replaces` link of one more **signed** (verified) atom,
-    /// as [`Supersession::new`] does, so a reader can keep one up to date
-    /// as atoms come in. Returns true if it names a credential not named
-    /// before by that source.
-    pub fn add(&mut self, signed: &TrustAtom) -> bool {
-        let Some(id) = signed.replaces else { return false };
-        if let Some(ids) = self.0.get_mut(&signed.source) {
-            return ids.insert(id);
-        }
-        self.0.insert(signed.source.clone(), HashSet::from([id]));
-        true
+        Self(replaced)
     }
 
     /// The implicit rule, the same for the lens
@@ -217,9 +186,17 @@ impl Supersession {
     /// hold the credential the `replaces` names (#341).
     fn names(&self, atom: &TrustAtom, credential: &Json) -> Result<bool> {
         let Some(ids) = self.0.get(&atom.source) else { return Ok(false) };
-        for id in naming_ids(credential) {
-            if ids.contains(&id?) {
-                return Ok(true);
+        if ids.contains(&credential::credential_id(credential)?) {
+            return Ok(true);
+        }
+        let Some(proof) = issuer_proof(credential) else { return Ok(false) };
+        for alone in [proof.clone(), Json::Array(vec![proof.clone()])] {
+            if credential.get("proof") != Some(&alone) {
+                let mut signed = credential.clone();
+                signed["proof"] = alone;
+                if ids.contains(&credential::credential_id(&signed)?) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

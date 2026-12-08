@@ -419,8 +419,7 @@ fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> 
 }
 
 /// [`Supersession::new`] for these signed (verified) atoms, read against
-/// `store` by [`Store::withdraw`], the rule the store makes room by
-/// (#366): a `replaces` naming a copy the store refused or skipped for
+/// `store`: a `replaces` naming a copy the store refused or skipped for
 /// holding its signature already ([`Store::held_copy`]) names the
 /// credential the store holds with that signature too (#354), so older
 /// tools' `replaces` of a copy's ID still withdraw it.
@@ -429,11 +428,16 @@ fn current_unchecked<'a>(home: &Home, store: &Store, records: &[&'a Record]) -> 
 ///
 /// Fails only if a credential cannot be serialized.
 fn supersession<'a>(store: &Store, signed: impl IntoIterator<Item = &'a TrustAtom>) -> Result<Supersession> {
-    let mut supersession = Supersession::default();
-    for atom in signed {
-        store.withdraw(&mut supersession, atom)?;
+    let signed: Vec<&TrustAtom> = signed.into_iter().collect();
+    let mut held = Vec::new();
+    for atom in &signed {
+        if let Some(credential) = atom.replaces.as_ref().and_then(|id| store.held_copy(id)) {
+            let mut naming = (*atom).clone();
+            naming.replaces = Some(credential::credential_id(credential)?);
+            held.push(naming);
+        }
     }
-    Ok(supersession)
+    Ok(Supersession::new(signed.into_iter().chain(&held)))
 }
 
 /// The ID `trust atom --replaces` names for `named` (#354): the ID of the
