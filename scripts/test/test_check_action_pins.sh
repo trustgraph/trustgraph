@@ -104,6 +104,16 @@ line "escaped key" 2 "$H" "        \"\\\\x75ses\": actions/setup-node@v7"
 line "escaped key in a flow mapping" 2 "$H" "      - {\"u\\\\u0073es\": actions/setup-node@v7}"
 line "anchored escaped key" 2 "$H" "      - &a \"\\\\x75ses\": actions/setup-node@v7"
 line "tagged escaped key" 2 "$H" "      - !!str \"\\\\x75ses\": actions/setup-node@v7"
+# A key whose `:` is on a later line, as a flow mapping allows, fails
+# closed whatever the key says (#266).
+SPL="a key whose \`:\` is on another line"
+line "plain key, colon on the next line" 2 "$SPL" "      - {name: x, uses\n        : actions/setup-node@v7}"
+line "escaped key, colon on the next line" 2 "$SPL" "      - {name: x, \"\\\\x75ses\"\n        : actions/setup-node@v7}"
+line "alias key, colon on the next line" 2 "$SPL" "      - {name: x, *k\n        : actions/setup-node@v7}"
+line "colon with no space, next line" 2 "$SPL" "      - {\"uses\"\n        :actions/setup-node@v7}"
+line "quoted key split by an escaped line break" 2 "$SPL" "      - {name: x, \"u\\\\\n        ses\": actions/setup-node@v7}"
+# A workflow command in a run line is not a split key.
+line "workflow command in a run line" 0 "all 1 uses: lines" "      - run: echo \"::error::bad tag\""
 # An alias as a whole value, a glob and a quoted escape that is not a key
 # still read.
 line "alias step" 0 "all 1 uses: lines" "      - *step"
