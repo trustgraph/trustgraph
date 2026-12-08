@@ -688,6 +688,7 @@ fn did_forget_drops_a_cached_log_the_honest_one_does_not_extend() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"versionNumber\":2"))
+        .stdout(predicate::str::contains("2026-03-01T00:00:00Z"))
         .stderr(predicate::str::contains(format!("trust did forget {did}")));
 
     assert_eq!(env.json(&["did", "forget", &did], ""), [serde_json::json!({ "did": did, "forgotten": true })]);
