@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::CommandFactory;
 use jiff::{Timestamp, Unit};
 use serde_json::{Value as Json, json};
@@ -794,26 +794,34 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
 fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {
     let location = Location::parse(&args.feed)?;
     let path = home.following_path();
-    let mut following = Following::load(&path)?;
     let mut entry = Followed { feed: location.name(), ..Followed::default() };
-    if following.get(&entry.feed).is_some() {
-        bail!("already following {}; use `trust pull` to update it", feeds::redact_userinfo_in_message(&entry.feed));
+    let already = |feed: &str| {
+        anyhow!("already following {}; use `trust pull` to update it", feeds::redact_userinfo_in_message(feed))
+    };
+    if Following::load(&path)?.get(&entry.feed).is_some() {
+        return Err(already(&entry.feed));
     }
-    if args.no_pull {
-        out.json(&json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "following": true }))?;
+    let report = if args.no_pull {
+        json!({ "feed": feeds::redact_userinfo_in_message(&entry.feed), "following": true })
     } else {
         // Only follow feeds that verify.
-        let report = pull_one(resolver, &location, &mut entry, &mut home.open_store()?)?;
-        out.json(&report)?;
-    }
-    following.feeds.push(entry);
-    following.save(&path)?;
+        pull_one(resolver, &location, &mut entry, &mut home.open_store()?)?
+    };
+    // The pull can take minutes: add the feed to the list as it is now,
+    // under its lock, so changes made meanwhile are kept (#275).
+    Following::update(&path, |following| {
+        if following.get(&entry.feed).is_some() {
+            return Err(already(&entry.feed));
+        }
+        following.feeds.push(entry.clone());
+        Ok(())
+    })?;
+    out.json(&report)?;
     Ok(Outcome::Success)
 }
 
 fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Outcome> {
     let path = home.following_path();
-    let mut following = Following::load(&path)?;
     // Match what was typed, or what it resolves to without any user name
     // and password. Failing that, match a feed an older `trust` stored with
     // one by the same URL without it, so long as only one feed matches.
@@ -836,22 +844,26 @@ fn unfollow<W: Write>(home: &Home, feed: &str, out: &mut Output<W>) -> Result<Ou
         is(&without_userinfo(stored))
             || typed_userinfo && is(&without_userinfo(&feeds::redact_userinfo_in_message(stored)))
     };
-    let exact = following.feeds.iter().any(|f| is(&f.feed));
-    let gone = |f: &Followed| if exact { is(&f.feed) } else { is_old(&f.feed) };
-    let matching = following.feeds.iter().filter(|f| gone(f)).count();
-    if matching > 1 && !exact {
-        bail!(
-            "{} matches {matching} followed feeds that differ only in a user name or password; give the one to stop \
-             following in full, or edit {}",
-            feeds::redact_userinfo_in_message(feed),
-            path.display()
-        );
-    }
-    let Some(removed) = following.feeds.iter().find(|f| gone(f)).map(|f| f.feed.clone()) else {
-        bail!("not following {}; see `trust following`", feeds::redact_userinfo_in_message(feed));
-    };
-    following.feeds.retain(|f| !gone(f));
-    following.save(&path)?;
+    // Under the list's lock, so a `pull` or `follow` running meanwhile
+    // cannot put the feed back (#275).
+    let removed = Following::update(&path, |following| {
+        let exact = following.feeds.iter().any(|f| is(&f.feed));
+        let gone = |f: &Followed| if exact { is(&f.feed) } else { is_old(&f.feed) };
+        let matching = following.feeds.iter().filter(|f| gone(f)).count();
+        if matching > 1 && !exact {
+            bail!(
+                "{} matches {matching} followed feeds that differ only in a user name or password; give the one to \
+                 stop following in full, or edit {}",
+                feeds::redact_userinfo_in_message(feed),
+                path.display()
+            );
+        }
+        let Some(removed) = following.feeds.iter().find(|f| gone(f)).map(|f| f.feed.clone()) else {
+            bail!("not following {}; see `trust following`", feeds::redact_userinfo_in_message(feed));
+        };
+        following.feeds.retain(|f| !gone(f));
+        Ok(removed)
+    })?;
     // Typed with a user name and password (`***` too), it may resolve to a
     // wrong split of them (`user:p@ss/word@host` to host `ss`): show what
     // was stored.
@@ -892,13 +904,16 @@ fn following<W: Write>(home: &Home, format: ListFormat, out: &mut Output<W>) -> 
 
 fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mut Output<W>) -> Result<Outcome> {
     let path = home.following_path();
-    let mut following = Following::load(&path)?;
+    // Read without the lock: a pull can take minutes. What it changes is
+    // written back by `save_pulled`, under the lock.
+    let following = Following::load(&path)?;
     let mut store = home.open_store()?;
     if let Some(feed) = feed {
         let location = Location::parse(feed)?;
-        let report = if let Some(entry) = following.get_mut(&location.name()) {
-            let report = pull_one(resolver, &location, entry, &mut store);
-            following.save(&path)?;
+        let report = if let Some(found) = following.get(&location.name()) {
+            let mut entry = found.clone();
+            let report = pull_one(resolver, &location, &mut entry, &mut store);
+            save_pulled(&path, vec![(found.clone(), entry)])?;
             report?
         } else {
             // A one-off pull of a feed you don't follow: nothing is remembered.
@@ -909,8 +924,12 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
     }
 
     let mut outcome = Outcome::Success;
-    for entry in &mut following.feeds {
-        match Location::parse(&entry.feed).and_then(|location| pull_one(resolver, &location, entry, &mut store)) {
+    let mut pulled = Vec::new();
+    for found in following.feeds {
+        let mut entry = found.clone();
+        let result =
+            Location::parse(&entry.feed).and_then(|location| pull_one(resolver, &location, &mut entry, &mut store));
+        match result {
             Ok(report) => out.json(&report)?,
             Err(err) => {
                 outcome = Outcome::Failed;
@@ -921,9 +940,31 @@ fn pull<W: Write>(home: &Home, resolver: &Resolver, feed: Option<&str>, out: &mu
                 )?;
             }
         }
+        pulled.push((found, entry));
     }
-    following.save(&path)?;
+    save_pulled(&path, pulled)?;
     Ok(outcome)
+}
+
+/// Writes back what a pull changed, as `(found, pulled)` pairs: the entry
+/// as the pull read it, and as it left it. Under the list's lock, each
+/// changed entry replaces the one still exactly as the pull found it; an
+/// entry unfollowed, followed again or pulled by another run meanwhile is
+/// left as that run made it, so a slow pull never undoes an `unfollow` or
+/// moves a newer pull's marks back (#275).
+fn save_pulled(path: &Path, pulled: Vec<(Followed, Followed)>) -> Result<()> {
+    let changed: Vec<_> = pulled.into_iter().filter(|(found, entry)| found != entry).collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Following::update(path, |following| {
+        for (found, entry) in changed {
+            if let Some(stored) = following.feeds.iter_mut().find(|stored| **stored == found) {
+                *stored = entry;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Fetches one feed, verifies all of it, and adds its atoms to the store.
