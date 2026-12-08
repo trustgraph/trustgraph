@@ -45,7 +45,8 @@ impl Contacts {
         }
         let mut json = serde_json::to_string_pretty(&self.names)?;
         json.push('\n');
-        fs::write(&self.path, json).with_context(|| format!("writing {}", self.path.display()))
+        crate::io::write_atomic(&self.path, json.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", self.path.display()))
     }
 
     /// Adds (or with `force`, replaces) a contact and saves the book.
@@ -122,6 +123,25 @@ mod tests {
         fs::write(&path, r#"{"bob": "did:key:z6MkBob", "bob": "did:key:z6MkEve"}"#).unwrap();
         let err = format!("{:#}", Contacts::load(path).unwrap_err());
         assert!(err.contains("duplicate key `bob`"), "{err}");
+    }
+
+    // A save replaces `contacts.json` whole (see #248): a reader that has
+    // the old file open keeps the old book, and no temporary file is left.
+    #[test]
+    fn save_replaces_the_file_whole() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        let mut contacts = Contacts::load(path.clone()).unwrap();
+        contacts.add("bob", "did:key:z6MkBob", false).unwrap();
+        let mut held = fs::File::open(&path).unwrap();
+        contacts.add("carol", "did:key:z6MkCarol", false).unwrap();
+        let mut text = String::new();
+        held.read_to_string(&mut text).unwrap();
+        assert!(!text.contains("carol"), "{text}");
+        assert_eq!(Contacts::load(path).unwrap().iter().count(), 2);
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["contacts.json"]);
     }
 
     #[test]

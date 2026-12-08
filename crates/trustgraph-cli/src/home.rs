@@ -126,7 +126,8 @@ impl Home {
         let path = self.identity_path(name);
         let mut json = serde_json::to_string_pretty(identity)?;
         json.push('\n');
-        fs::write(&path, json).with_context(|| format!("writing {}", path.display()))
+        crate::io::write_atomic(&path, json.as_bytes(), crate::io::FileMode::Default)
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     /// A key kept for an identity (a pre-rotation key, or a retired one):
@@ -345,6 +346,25 @@ mod tests {
         fs::write(&path, twice).unwrap();
         let err = format!("{:#}", home.load_identity("a").unwrap_err());
         assert!(err.contains("duplicate key `id`"), "{err}");
+    }
+
+    // `save_identity` replaces `dids/NAME.json` whole (see #248): a reader
+    // that has the old file open keeps the old identity, and no temporary
+    // file is left.
+    #[test]
+    fn saving_an_identity_replaces_the_file_whole() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(Some(dir.path().to_path_buf())).unwrap();
+        let identity = |did: &str| Identity { did: did.into(), did_log: None, did_document: None };
+        home.save_identity("a", &identity("did:web:old.example")).unwrap();
+        let mut held = fs::File::open(home.identity_path("a")).unwrap();
+        home.save_identity("a", &identity("did:web:new.example")).unwrap();
+        let mut text = String::new();
+        held.read_to_string(&mut text).unwrap();
+        assert!(text.contains("did:web:old.example"), "{text}");
+        assert_eq!(home.load_identity("a").unwrap().unwrap().did, "did:web:new.example");
+        assert_eq!(names_in(&home.dids_dir()), ["a.json"]);
     }
 
     /// The names in `dir`, sorted.
