@@ -6,6 +6,8 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
@@ -26,9 +28,9 @@ impl Env {
     }
 
     fn under(sub: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = common::tempdir().unwrap();
         let home = root.path().join(sub).join("home");
-        fs::create_dir_all(&home).unwrap();
+        common::create_dir_all(&home).unwrap();
         Self { root, home }
     }
 
@@ -154,7 +156,7 @@ fn a_symbolic_link_at_a_stray_next_key_is_refused() {
     let env = Env::new();
     env.run(&["key", "new"], "");
     env.run(&["key", "new", "other"], "");
-    fs::create_dir_all(env.file("dids")).unwrap();
+    common::create_dir_all(env.file("dids")).unwrap();
     symlink(env.file("keys/other.json"), env.file("dids/default.next.key.json")).unwrap();
     let log = env.file("did.jsonl");
     let create = ["did", "webvh", "create", "--domain", "example.com", "--force", "-o", log.to_str().unwrap()];
@@ -362,4 +364,24 @@ fn only_a_key_files_hard_link_refusal_names_a_leftover_temporary_file() {
     let list = env.cmd(&["key", "list"]).assert().success().get_output().stderr.clone();
     let list = String::from_utf8(list).unwrap();
     assert!(list.contains("skipped key `default`") && list.contains("`.default.json.*.tmp`"), "{list}");
+}
+
+/// #462: a command that makes the home itself (here `contact add`) through
+/// a dangling symbolic link fails naming the link, not with the bare
+/// "File exists" of the system call; nothing is made through the link.
+#[test]
+fn contact_add_through_a_dangling_link_names_the_link() {
+    let env = Env::new();
+    let link = env.root.path().join("link");
+    let nowhere = env.root.path().join("nowhere");
+    symlink(&nowhere, &link).unwrap();
+    let env = Env { home: link.join("home"), root: env.root };
+    let alice = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    let says = format!(
+        "cannot make a directory at {}: it is a symbolic link to {}, which does not exist",
+        link.display(),
+        nowhere.display()
+    );
+    env.fails(&["contact", "add", "alice", alice], "", &says);
+    assert!(!nowhere.exists(), "nothing is made through the link");
 }

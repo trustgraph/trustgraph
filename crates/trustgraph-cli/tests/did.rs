@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used)] // Panicking is how tests fail.
 
+mod common;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -72,7 +74,7 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        Self { home: tempfile::tempdir().unwrap(), server: Server::start() }
+        Self { home: common::tempdir().unwrap(), server: Server::start() }
     }
 
     fn cmd(&self) -> Command {
@@ -251,7 +253,7 @@ fn a_shorter_webvh_log_never_replaces_the_cached_one() {
         .unwrap()
         .to_owned();
     let prefix = env.read("did.jsonl");
-    std::fs::write(env.file("prefix.jsonl"), &prefix).unwrap();
+    common::write(env.file("prefix.jsonl"), &prefix).unwrap();
     // Signed by key 1, but dated after it is rotated out.
     let forged = env.sign("https://a.example", "2026-02-15T00:00:00Z");
     env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
@@ -581,13 +583,13 @@ fn did_webvh_rotate_finishes_a_rotation_that_stopped_before_the_log() {
         || env.cmd().args(["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log]).assert();
 
     // The stopped rotation's state: the committed key is active, the log is not rotated.
-    std::fs::write(env.file("keys/default.json"), &committed).unwrap();
+    common::write(env.file("keys/default.json"), &committed).unwrap();
     rotate().failure().stderr(predicate::str::contains("dids/default.retired-1.key.json"));
     // A retired key that is not an update key of the log is not used.
-    std::fs::write(env.file("dids/default.retired-1.key.json"), &committed).unwrap();
+    common::write(env.file("dids/default.retired-1.key.json"), &committed).unwrap();
     rotate().failure().stderr(predicate::str::contains("dids/default.retired-1.key.json"));
 
-    std::fs::write(env.file("dids/default.retired-1.key.json"), &old).unwrap();
+    common::write(env.file("dids/default.retired-1.key.json"), &old).unwrap();
     assert_eq!(
         env.json(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "")[0]["version"],
         2
@@ -614,7 +616,7 @@ fn did_webvh_rotate_keeps_a_different_retired_key() {
     let args = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
     env.run(&[&args[..], &[log.to_str().unwrap()]].concat(), "");
     let other = env.read("keys/other.json");
-    std::fs::write(env.file("dids/default.retired-1.key.json"), &other).unwrap();
+    common::write(env.file("dids/default.retired-1.key.json"), &other).unwrap();
     env.cmd()
         .args(["did", "webvh", "rotate", "-o", log.to_str().unwrap()])
         .assert()
@@ -642,13 +644,12 @@ fn did_webvh_rotate_finishes_a_rotation_that_stopped_after_the_log() {
     let fresh = env.read("dids/default.next.key.json");
     // A pending key that the log did not commit to is never installed.
     let active = env.read("keys/default.json");
-    std::fs::write(env.file("dids/default.next.key.json"), &active).unwrap();
-    std::fs::write(env.file("dids/default.next.pending.key.json"), env.read("dids/default.retired-1.key.json"))
-        .unwrap();
+    common::write(env.file("dids/default.next.key.json"), &active).unwrap();
+    common::write(env.file("dids/default.next.pending.key.json"), env.read("dids/default.retired-1.key.json")).unwrap();
     env.cmd().args(["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log]).assert().failure();
     assert_eq!(env.read("dids/default.next.key.json"), active, "an uncommitted pending key is not installed");
-    std::fs::write(env.file("dids/default.next.pending.key.json"), &fresh).unwrap();
-    std::fs::write(env.file("dids/default.next.key.json"), env.read("keys/default.json")).unwrap();
+    common::write(env.file("dids/default.next.pending.key.json"), &fresh).unwrap();
+    common::write(env.file("dids/default.next.key.json"), env.read("keys/default.json")).unwrap();
 
     assert_eq!(rotate("2026-03-01T00:00:00Z")[0]["version"], 3);
     let did_of = |text: &str| serde_json::from_str::<Json>(text).unwrap()["did"].clone();
@@ -677,9 +678,9 @@ fn did_forget_drops_a_cached_log_the_honest_one_does_not_extend() {
     let (key, identity) = (env.read("keys/default.json"), env.read("dids/default.json"));
     env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
     let honest = env.file("honest.jsonl");
-    std::fs::write(&honest, env.read("did.jsonl")).unwrap();
-    std::fs::write(env.file("keys/default.json"), key).unwrap();
-    std::fs::write(env.file("dids/default.json"), identity).unwrap();
+    common::write(&honest, env.read("did.jsonl")).unwrap();
+    common::write(env.file("keys/default.json"), key).unwrap();
+    common::write(env.file("dids/default.json"), identity).unwrap();
     env.run(&["did", "webvh", "rotate", "--version-time", "2026-03-01T00:00:00Z", "-o", log], "");
     env.run(&["--offline", "did", "resolve", &did, "--log", log], "");
     let honest = honest.to_str().unwrap();
@@ -713,8 +714,8 @@ fn did_publish_replaces_the_output_file_whole() {
     let env = Env::new();
     env.run(&["key", "new", "org"], "");
     let doc = env.file("site").join("did.json");
-    std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
-    std::fs::write(&doc, "old\n").unwrap();
+    common::create_dir_all(doc.parent().unwrap()).unwrap();
+    common::write(&doc, "old\n").unwrap();
     let old = env.file("old.json");
     std::fs::hard_link(&doc, &old).unwrap();
     env.run(&["did", "web", "create", "--key", "org", "--domain", "example.com", "-o", doc.to_str().unwrap()], "");
@@ -734,9 +735,9 @@ fn did_publish_writes_through_a_symlink_and_keeps_the_mode() {
     let env = Env::new();
     env.run(&["key", "new", "org"], "");
     let site = env.file("site");
-    std::fs::create_dir_all(&site).unwrap();
+    common::create_dir_all(&site).unwrap();
     let real = site.join("did.json");
-    std::fs::write(&real, "old\n").unwrap();
+    common::write(&real, "old\n").unwrap();
     std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
     let link = env.file("did.json");
     std::os::unix::fs::symlink("site/did.json", &link).unwrap();
@@ -769,7 +770,7 @@ fn caching_a_webvh_log_waits_for_its_cache_lock() {
     assert_eq!(entries.len(), 1, "{entries:?}");
     let mut lock = entries[0].clone().into_os_string();
     lock.push(".lock");
-    std::fs::write(&lock, "1\n").unwrap();
+    common::write(&lock, "1\n").unwrap();
     let cached = std::fs::read(&entries[0]).unwrap();
 
     env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
@@ -814,7 +815,7 @@ fn did_webvh_create_force_keeps_the_replaced_identitys_keys() {
 
     // The `-o` write fails (a directory).
     let dir = env.file("adir");
-    std::fs::create_dir(&dir).unwrap();
+    common::create_dir(&dir).unwrap();
     env.cmd()
         .args([&create("example.org", "2026-01-15T00:00:00Z")[..], &["-o", dir.to_str().unwrap()]].concat())
         .assert()
@@ -912,7 +913,7 @@ fn did_webvh_create_force_never_replaces_a_created_next_key() {
     let env = Env::new();
     let created = stopped_create(&env);
     let dir = env.file("adir");
-    std::fs::create_dir(&dir).unwrap();
+    common::create_dir(&dir).unwrap();
     let args = ["did", "webvh", "create", "--domain", "example.org", "--force", "--prerotate", "-o"];
     env.cmd()
         .args([&args[..], &[dir.to_str().unwrap()]].concat())
@@ -1014,7 +1015,7 @@ fn did_webvh_create_that_fails_its_write_leaves_no_created_next_key() {
     let env = Env::new();
     env.run(&["key", "new"], "");
     let dir = env.file("adir");
-    std::fs::create_dir(&dir).unwrap();
+    common::create_dir(&dir).unwrap();
     let create = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "-o"];
     env.cmd().args([&create[..], &[dir.to_str().unwrap()]].concat()).assert().failure();
     assert!(!env.file("dids/default.next.created.key.json").exists(), "the marker of the failed create goes");
@@ -1061,8 +1062,8 @@ fn did_webvh_create_refuses_a_stray_next_key_without_force() {
     let env = Env::new();
     env.run(&["key", "new"], "");
     let stray = env.file("dids/default.next.key.json");
-    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
-    std::fs::write(&stray, env.read("keys/default.json")).unwrap();
+    common::create_dir_all(stray.parent().unwrap()).unwrap();
+    common::write(&stray, env.read("keys/default.json")).unwrap();
     let stray_text = env.read("dids/default.next.key.json");
     let log = env.file("did.jsonl");
     let create = ["did", "webvh", "create", "--domain", "example.com", "--version-time", "2026-01-01T00:00:00Z", "-o"];
@@ -1116,9 +1117,9 @@ fn did_webvh_create_keeps_its_marker_when_the_read_back_fails() {
     let env = Env::new();
     env.run(&["key", "new"], "");
     let dir = env.file("locked");
-    std::fs::create_dir(&dir).unwrap();
+    common::create_dir(&dir).unwrap();
     let log = dir.join("did.jsonl");
-    std::fs::write(&log, "x").unwrap();
+    common::write(&log, "x").unwrap();
     std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o200)).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let unlock = || std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1144,7 +1145,7 @@ fn stray_next_key(env: &Env) -> Vec<u8> {
     env.run(&["key", "new"], "");
     env.run(&["key", "new", "other"], "");
     let stray = env.file("dids/default.next.key.json");
-    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    common::create_dir_all(stray.parent().unwrap()).unwrap();
     std::fs::copy(env.file("keys/other.json"), &stray).unwrap();
     std::fs::read(&stray).unwrap()
 }
@@ -1158,7 +1159,7 @@ fn stray_next_key(env: &Env) -> Vec<u8> {
 fn did_webvh_create_force_moves_a_stray_next_key_aside() {
     let env = Env::new();
     let stray = stray_next_key(&env);
-    std::fs::write(env.file("dids/default.replaced-1.notes"), "taken").unwrap();
+    common::write(env.file("dids/default.replaced-1.notes"), "taken").unwrap();
     let log = env.file("did.jsonl");
     let args = ["did", "webvh", "create", "--domain", "example.com", "--force", "--prerotate"];
     let args = [&args[..], &["--version-time", "2026-01-01T00:00:00Z", "-o", log.to_str().unwrap()]].concat();
@@ -1216,7 +1217,7 @@ fn did_webvh_create_force_without_prerotate_moves_a_stray_next_key_aside() {
     assert_eq!(std::fs::read(env.file("dids/default.next.key.json")).unwrap(), stray);
 
     let dir = env.file("adir");
-    std::fs::create_dir(&dir).unwrap();
+    common::create_dir(&dir).unwrap();
     env.cmd().args([&create[..], &[dir.to_str().unwrap(), "--force"]].concat()).assert().failure();
     assert_eq!(std::fs::read(env.file("dids/default.next.key.json")).unwrap(), stray, "a failed write keeps it");
     assert!(!env.file("dids/default.replaced-1.next.key.json").exists());
@@ -1241,7 +1242,7 @@ fn did_webvh_create_force_stops_at_a_stray_next_key_it_cannot_copy() {
     let env = Env::new();
     env.run(&["key", "new"], "");
     let stray = env.file("dids/default.next.key.json");
-    std::fs::create_dir_all(&stray).unwrap();
+    common::create_dir_all(&stray).unwrap();
     let log = env.file("did.jsonl");
     let args = ["did", "webvh", "create", "--domain", "example.com", "--force", "--prerotate", "-o"];
     env.cmd()
@@ -1303,7 +1304,7 @@ fn create_force_with_a_kept_key_that_will_not_load_writes_nothing() {
     let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
     env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
     env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
-    std::fs::write(env.file("dids/default.retired-1.key.json"), "not a key file\n").unwrap();
+    common::write(env.file("dids/default.retired-1.key.json"), "not a key file\n").unwrap();
     let dids = || {
         let mut names: Vec<_> = std::fs::read_dir(env.file("dids"))
             .unwrap()
@@ -1351,7 +1352,7 @@ fn identity_commands_wait_for_the_identity_lock() {
     let args = ["did", "webvh", "create", "--domain", "example.com", "--prerotate", "--version-time"];
     env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
     let lock = env.file("dids/default.json.lock");
-    std::fs::write(&lock, "1\n").unwrap();
+    common::write(&lock, "1\n").unwrap();
     let files = ["did.jsonl", "keys/default.json", "dids/default.json", "dids/default.next.key.json"];
     let before: Vec<_> = files.iter().map(|f| env.read(f)).collect();
     let secret = env.run(&["key", "export", "other"], "");
@@ -1504,7 +1505,7 @@ fn create_force_with_a_taken_copy_name_leaves_the_log_unchanged() {
     env.run(&[&args[..], &["2026-01-01T00:00:00Z", "-o", log]].concat(), "");
     env.run(&["did", "webvh", "rotate", "--version-time", "2026-02-01T00:00:00Z", "-o", log], "");
     let in_the_way = env.file("dids/default.REPLACED-1.json");
-    std::fs::write(&in_the_way, "in the way\n").unwrap();
+    common::write(&in_the_way, "in the way\n").unwrap();
     if !env.file("dids/default.replaced-1.json").exists() {
         eprintln!("skipped: this file system keeps case");
         return;
@@ -1520,7 +1521,7 @@ fn create_force_with_a_taken_copy_name_leaves_the_log_unchanged() {
         files.sort();
         files
     };
-    std::fs::write(env.file("did.json"), "an older did.json\n").unwrap();
+    common::write(env.file("did.json"), "an older did.json\n").unwrap();
     let (before, published, doc) = (dids(), std::fs::read(log).unwrap(), env.read("did.json"));
     let doc_path = env.file("did.json");
     let doc_path = doc_path.to_str().unwrap();
@@ -1545,7 +1546,7 @@ fn create_force_with_a_taken_copy_name_leaves_the_log_unchanged() {
     env.run(&["key", "new", "k"], "");
     env.run(&["key", "new", "other"], "");
     std::fs::copy(env.file("keys/other.json"), env.file("dids/k.next.key.json")).unwrap();
-    std::fs::write(env.file("dids/k.REPLACED-1.next.key.json"), "in the way\n").unwrap();
+    common::write(env.file("dids/k.REPLACED-1.next.key.json"), "in the way\n").unwrap();
     let before = dids();
     for prerotate in [false, true] {
         let mut args = vec!["did", "webvh", "create", "--domain", "example.net", "--key", "k", "--force", "-o", log];
@@ -1647,7 +1648,7 @@ fn key_force_replaces_a_key_file_that_does_not_load_with_no_did_webvh_log() {
         let mut file: Json = serde_json::from_str(&env.read("keys/default.json")).unwrap();
         file["did"] = Json::from("did:key:z6MkNotTheDidOfThisSecretKey");
         let text = serde_json::to_string(&file).unwrap();
-        std::fs::write(env.file("keys/default.json"), &text).unwrap();
+        common::write(env.file("keys/default.json"), &text).unwrap();
         text
     };
     for web in [false, true] {
@@ -1674,8 +1675,8 @@ fn did_webvh_create_force_stops_at_a_stray_next_key_over_the_cap() {
     let env = Env::new();
     env.run(&["key", "new"], "");
     let stray = env.file("dids/default.next.key.json");
-    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
-    std::fs::File::create(&stray).unwrap().set_len((1 << 20) + 1).unwrap();
+    common::create_dir_all(stray.parent().unwrap()).unwrap();
+    common::create(&stray).unwrap().set_len((1 << 20) + 1).unwrap();
     let log = env.file("did.jsonl");
     let args = ["did", "webvh", "create", "--domain", "example.com", "--force", "--prerotate", "-o"];
     env.cmd()
