@@ -25,7 +25,7 @@
 //! (for a `did:webvh`, its whole log) have a total budget
 //! ([`MEMO_BUDGET`]): a lookup past it fails (#469).
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -134,8 +134,8 @@ fn unparsable(e: &anyhow::Error) -> bool {
 /// an entry `lstat` cannot read, other than a missing one, as its kind is
 /// unknown (#468, S-4): a refusal never becomes a cache miss. A link, or
 /// anything else that is not a regular file, is skipped.
-fn refused_in_place(meta: std::io::Result<fs::Metadata>) -> bool {
-    match meta {
+fn refused_in_place(meta: impl Borrow<std::io::Result<fs::Metadata>>) -> bool {
+    match meta.borrow() {
         Ok(meta) => meta.is_file(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
@@ -282,7 +282,9 @@ impl Resolver {
     /// ([`Self::resolve`]). Online, a lookup fails before a fetch only for
     /// a DID that does not parse, which fails the same way again, or a
     /// refused `did:webvh` cache entry ([`Self::cache_file`]), which a
-    /// refetch would read again for each credential (#468, S-5).
+    /// refetch would read again for each credential (#468, S-5), or a copy
+    /// read from the cache that would take the run past [`MEMO_BUDGET`]
+    /// ([`Self::charge`]), which a refetch is counted against too.
     pub fn with_resolved<T>(&self, did: &str, check: impl Fn(&Rc<Resolved>) -> Result<T>) -> Result<T> {
         let first = check(&self.resolve(did)?);
         let remote = Method::of(did).is_ok_and(|m| m == Method::Web || m == Method::WebVh);
@@ -635,7 +637,9 @@ impl Resolver {
     /// the refusal and what to do: nothing is fetched, and the entry is not
     /// replaced. The error says to restore the entry as one file, which
     /// keeps that log; `trust did forget` drops the floor (#468, S-1), so it
-    /// is named only with that caveat. An entry whose kind `lstat` cannot
+    /// is named only with that caveat. A log given with `--log` is not named:
+    /// the host's log replaces it ([`Self::add_webvh_log`]), so it guards
+    /// nothing here. An entry whose kind `lstat` cannot
     /// tell fails the lookup too ([`refused_in_place`], #468, S-4). An
     /// entry that does not parse is only stale, and a
     /// `did:webvh` entry with no `served` field was written before #408, and
@@ -654,26 +658,29 @@ impl Resolver {
             Ok(Some(json)) => json,
             // An entry that does not parse (or is not UTF-8) is only stale.
             Err(e) if unparsable(&e) => return Ok(None),
-            Err(e) if is_webvh(did) && refused_in_place(fs::symlink_metadata(&path)) => {
-                // `lstat` fails when it cannot search `cache/did`: the cause
-                // is the directory, not the entry (#468, S-4).
-                if let Err(cause) = fs::symlink_metadata(&path) {
-                    let dir = self.cache_dir.display();
+            Err(e) => {
+                // One `lstat`, read by both checks: a second could see the
+                // entry gone and name the directory for it.
+                let lstat = is_webvh(did).then(|| fs::symlink_metadata(&path));
+                if let Some(lstat) = lstat.filter(|lstat| refused_in_place(lstat)) {
+                    // `lstat` fails when it cannot search `cache/did`: the
+                    // cause is the directory, not the entry (#468, S-4).
+                    if let Err(cause) = lstat {
+                        let cache_dir = self.cache_dir.display();
+                        return Err(e.context(format!(
+                            "{did}: its cached log was refused, and it is the log any new one must extend, so it \
+                             is not replaced; the cause is the cache directory {cache_dir}, which cannot be read \
+                             ({cause}): make it a directory you own and can read, and the entry in it is read again"
+                        )));
+                    }
                     return Err(e.context(format!(
-                        "{did}: its cached log was refused, and it is the log any new one must extend, so it is not \
-                         replaced; the cause is the cache directory {dir}, which cannot be read ({cause}): make it \
-                         a directory you own and can read, and the entry in it is read again"
+                        "{did}: its cached log was refused, and it is the log any new one must extend, so it is \
+                         not replaced; fix what the refusal names and restore the entry as one file you own (move \
+                         it aside, check it, and copy it back), which keeps that log. `trust did forget {did}` \
+                         also clears this, but it drops the rollback protection for {did}: the next lookup trusts \
+                         whatever log its host serves"
                     )));
                 }
-                return Err(e.context(format!(
-                    "{did}: its cached log was refused, and it is the log any new one must extend, so it is not \
-                     replaced; fix what the refusal names and restore the entry as one file you own (move it \
-                     aside, check it, and copy it back), which keeps that log. `trust did forget {did}` also \
-                     clears this, but it drops the rollback protection for {did}, so after it load a log you \
-                     trust with `trust did resolve {did} --log FILE` before resolving it online"
-                )));
-            }
-            Err(e) => {
                 if self.cache_refused.borrow_mut().insert(did.to_owned()) {
                     warn(&format!("not using the cached copy of {did}: {e:#}"));
                 }
@@ -2426,7 +2433,7 @@ mod tests {
 
     /// #468, S-1: the error for a refused `did:webvh` entry says to restore
     /// it as one file, which keeps the floor, and names `trust did forget`
-    /// only with what it drops and the way back: a bare `forget` would let
+    /// only with what it drops: a bare `forget` would let
     /// the host's fork in with no prior (as #344 removed it from the
     /// "older copy" warning).
     #[cfg(unix)]
@@ -2446,7 +2453,6 @@ mod tests {
             )),
             "{err}"
         );
-        assert!(err.contains(&format!("load a log you trust with `trust did resolve {did} --log FILE`")), "{err}");
     }
 
     /// #468, S-4: a refused `did:webvh` entry fails the lookup when it is a
@@ -2597,5 +2603,23 @@ mod tests {
         assert!(err.contains("its cached log was refused"), "{err}");
         assert!(err.contains(&format!("the cause is the cache directory {}", dir.display())), "{err}");
         assert!(!err.contains("restore the entry"), "the entry is not the cause: {err}");
+    }
+
+    /// #468, S-1 (round 2): the error for a refused `did:webvh` entry names
+    /// no `--log` step after `trust did forget`: the host's log replaces a
+    /// given one (`a_domain_log_replaces_a_forked_given_log`), so it would
+    /// guard nothing. It says the next lookup trusts what the host serves.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_webvh_entry_names_no_log_step_after_forget() {
+        let (tmp, h) = (tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
+        let path = Resolver::new(&home, true).unwrap().cache_path(&h.did);
+        fs::hard_link(&path, tmp.path().join("second-link.json")).unwrap();
+        let err = format!("{:#}", Resolver::new(&home, true).unwrap().resolve(&h.did).unwrap_err());
+        assert!(err.contains(&format!("trust did forget {}", h.did)), "{err}");
+        assert!(!err.contains("--log"), "{err}");
+        assert!(err.contains("the next lookup trusts whatever log its host serves"), "{err}");
     }
 }

@@ -244,11 +244,13 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   entry whose kind can't be read. Check the file, and restore it as one file
   you own (move it aside and copy it back): that keeps the log, and the
   rollback protection it gives. `trust did forget DID` also clears the
-  error, but it drops that protection: the next lookup takes whatever log
-  the host serves, so load a log you trust with `trust did resolve DID --log
-  FILE` first. The lookup is not tried again in that run. A `did:webvh`
-  entry written by a development build from before the cache recorded the
-  log its domain served is ignored, and the DID fetched again.
+  error, but it drops that protection: the next lookup trusts whatever log
+  the host serves. Restoring the entry is the only way to keep it: a log
+  given with `trust did resolve DID --log FILE` first does not, as the
+  domain's log replaces it (see below). The lookup is not tried again in
+  that run. A `did:webvh` entry written by a development build from before
+  the cache recorded the log its domain served is ignored, and the DID
+  fetched again.
 - If a signature does not verify against a cached copy (the signer may have
   just rotated keys), the DID is fetched again, once per DID per run, and
   the signature checked again. A copy fetched in the same run is not
