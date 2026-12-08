@@ -152,3 +152,17 @@ fn an_unsigned_line_after_the_signed_one_does_not_shadow_it() {
     assert_eq!(bob.targets(&["query", "--signed-only"]), [FIXED]);
     assert_eq!(bob.targets(&["query"]), [FIXED]);
 }
+
+#[test]
+fn a_batch_adds_one_signed_copy_and_no_unsigned_copy_after_it() {
+    let alice = User::new();
+    let (fixed, unsigned) = alice_corrects_a_typo(&alice);
+
+    // Signed first, then an unsigned copy and a second signed copy: only the
+    // first is added, and the store holds one line.
+    let dave = User::new();
+    let added = dave.json_lines(&["add"], &format!("{fixed}{unsigned}{fixed}"));
+    assert_eq!(added.iter().map(|a| a["added"].clone()).collect::<Vec<_>>(), [json!(true), json!(false), json!(false)]);
+    assert_eq!(fs::read_to_string(dave.store()).unwrap().lines().count(), 1);
+    assert_eq!(dave.targets(&["query", "--signed-only"]), [FIXED]);
+}
