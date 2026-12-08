@@ -398,7 +398,9 @@ link is followed there either: a `keys/` or `dids/` that is a link, or a
 key file or identity record that is one, is refused, as another user's
 link could pick which of your keys is used. Nor is a key file or
 identity record with another hard link (another user's link to a file of
-yours passes the owner check), or a file or directory there that others
+yours passes the owner check; a `.NAME.*.tmp` file beside it, left by a
+write `trust` did not finish, is likely the other link: remove that), or a
+file or directory there that others
 can write (group- or world-writable: `chmod go-w` it). Commands that use
 it stop with an error naming it, and `trust key list` skips a key file with
 a warning; have it removed. A key file or identity record that is not a

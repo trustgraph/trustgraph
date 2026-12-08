@@ -1664,3 +1664,27 @@ fn key_force_replaces_a_key_file_that_does_not_load_with_no_did_webvh_log() {
         }
     }
 }
+
+/// #374, #428: a stray `NAME.next.key.json` over the 1 MiB a key file may
+/// hold (even a sparse one) stops a `create --force` before its `-o`
+/// write, as one that is not a regular file does: nothing is written or
+/// copied aside, and the file is left for the user.
+#[test]
+fn did_webvh_create_force_stops_at_a_stray_next_key_over_the_cap() {
+    let env = Env::new();
+    env.run(&["key", "new"], "");
+    let stray = env.file("dids/default.next.key.json");
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::File::create(&stray).unwrap().set_len((1 << 20) + 1).unwrap();
+    let log = env.file("did.jsonl");
+    let args = ["did", "webvh", "create", "--domain", "example.com", "--force", "--prerotate", "-o"];
+    env.cmd()
+        .args([&args[..], &[log.to_str().unwrap()]].concat())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("dids/default.next.key.json is not a key file"));
+    assert_eq!(std::fs::metadata(&stray).unwrap().len(), (1 << 20) + 1, "left as it was");
+    assert!(!log.exists(), "the log is not written");
+    assert!(!env.file("dids/default.json").exists());
+    assert!(!env.file("dids/default.replaced-1.next.key.json").exists());
+}
