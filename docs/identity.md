@@ -186,9 +186,10 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   remembered until the command exits, even when it can't be cached (an
   unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
   from one issuer cost one fetch, and an unreachable issuer one timeout.
-  From an issuer's second signature on, its document is indexed (once per
-  run), so each signature costs one key lookup however many keys the
-  document lists.
+  From the second signature checked against one of an issuer's documents
+  on (each `did:webvh` version is a document of its own), that document is
+  indexed once, so each signature costs one key lookup however many keys
+  the document lists.
 - When the DID that fails to resolve is your own (a key in this trust
   home signs for it), the error says so: it is most likely not published
   yet. `trust lens --signed-only` and `trust query --signed-only` skip
