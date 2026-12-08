@@ -231,7 +231,7 @@ impl Store {
     /// True if `record` is new to the store: its ID is not stored, or only
     /// an unsigned record holds it and `record` is signed.
     fn is_new(&self, record: &Record) -> bool {
-        self.ids.get(&record.id).is_none_or(|&i| record.is_signed() && !self.records[i].is_signed())
+        self.ids.get(&record.id).is_none_or(|&i| outranks(record.is_signed(), self.records[i].is_signed()))
     }
 
     /// Keeps `record` in memory if it is new ([`Store::is_new`]); a signed
@@ -287,7 +287,7 @@ impl Store {
         let added: Vec<bool> = records
             .iter()
             .map(|r| {
-                let new = self.is_new(r) && batch.get(&r.id).is_none_or(|&signed| r.is_signed() && !signed);
+                let new = self.is_new(r) && batch.get(&r.id).is_none_or(|&signed| outranks(r.is_signed(), signed));
                 if new {
                     batch.insert(r.id, r.is_signed());
                 }
@@ -362,6 +362,12 @@ fn write_batch(file: &mut File, bytes: &[u8], fail_after: Option<usize>) -> std:
     file.flush()
 }
 
+/// The one rule between two records with the same ID: a signed record
+/// outranks an unsigned one held for that ID, and nothing else outranks.
+fn outranks(signed: bool, held_signed: bool) -> bool {
+    signed && !held_signed
+}
+
 /// The lock file for the store at `path`: the same name plus `.lock`.
 fn lock_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -382,6 +388,30 @@ mod tests {
     fn record(source: &str, target: &str) -> Record {
         let atom = TrustAtom::new(source, target).with_value("0.5".parse().unwrap());
         Record::from_json(serde_json::to_value(atom).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_signed_record_upgrades_an_unsigned_one_once_in_one_process() {
+        let keypair = trustgraph_core::Keypair::from_seed(&[7; 32]);
+        let atom = TrustAtom::new(keypair.did().as_str(), "urn:b").with_value("0.5".parse().unwrap());
+        let created = "2026-01-01T00:00:00Z".parse().unwrap();
+        let signed =
+            Record::from_json(trustgraph_core::credential::sign_atom(&atom, &keypair, created).unwrap()).unwrap();
+        let unsigned = Record::from_json(serde_json::to_value(&signed.atom).unwrap()).unwrap();
+        assert_eq!(signed.id, unsigned.id);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoms.ndjson");
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.add(unsigned.clone()).unwrap());
+        assert!(store.add(signed.clone()).unwrap(), "the signed record upgrades the unsigned one");
+        // Same process, as when one pull reads two feeds that hold it: the
+        // in-memory store already has the signed record, so nothing more is added.
+        assert!(!store.add_all(vec![signed.clone()]).unwrap()[0]);
+        assert!(!store.add(unsigned).unwrap());
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.records[0], signed);
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
     }
 
     #[test]
