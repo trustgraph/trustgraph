@@ -44,6 +44,19 @@ pub const MULTIKEY_CONTEXT: &str = "https://w3id.org/security/multikey/v1";
 /// The verification method type for keys in DID documents.
 pub const MULTIKEY: &str = "Multikey";
 
+/// The most characters of an input an error message repeats (#431).
+pub(crate) const MAX_ECHO_CHARS: usize = 100;
+
+/// `s` for an error message: whole if it has at most [`MAX_ECHO_CHARS`]
+/// characters, else its first [`MAX_ECHO_CHARS`] and `…`. So an input of
+/// any length gives an error of bounded length (#431, #446).
+pub(crate) fn bounded(s: &str) -> Cow<'_, str> {
+    match s.char_indices().nth(MAX_ECHO_CHARS) {
+        None => Cow::Borrowed(s),
+        Some((end, _)) => Cow::Owned(format!("{}…", &s[..end])),
+    }
+}
+
 /// The DID methods this crate knows about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,15 +84,15 @@ impl Method {
     /// printed on, #277).
     pub fn of(did: &str) -> Result<Self> {
         if did.chars().any(char::is_control) {
-            return Err(Error::InvalidDid(format!("{did:?} is not a DID: it holds a control character")));
+            return Err(Error::InvalidDid(format!("{:?} is not a DID: it holds a control character", bounded(did))));
         }
         let (did, _) = split_did_url(did);
         let mut parts = did.splitn(3, ':');
         let (Some("did"), Some(name), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(Error::InvalidDid(format!("`{did}` is not a DID")));
+            return Err(Error::InvalidDid(format!("`{}` is not a DID", bounded(did))));
         };
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) || id.is_empty() {
-            return Err(Error::InvalidDid(format!("`{did}` is not a DID")));
+            return Err(Error::InvalidDid(format!("`{}` is not a DID", bounded(did))));
         }
         Ok(match name {
             "key" => Self::Key,
@@ -141,13 +154,13 @@ impl VerificationMethod {
         if self.kind != MULTIKEY && self.kind != "Ed25519VerificationKey2020" {
             return Err(Error::InvalidKey(format!(
                 "verification method `{}` has unsupported type `{}`",
-                self.id, self.kind
+                bounded(&self.id),
+                bounded(&self.kind)
             )));
         }
-        let multibase = self
-            .public_key_multibase
-            .as_deref()
-            .ok_or_else(|| Error::InvalidKey(format!("verification method `{}` has no publicKeyMultibase", self.id)))?;
+        let multibase = self.public_key_multibase.as_deref().ok_or_else(|| {
+            Error::InvalidKey(format!("verification method `{}` has no publicKeyMultibase", bounded(&self.id)))
+        })?;
         ed25519_multikey(multibase)
     }
 }
@@ -235,7 +248,7 @@ impl DidDocument {
             serde_json::from_value(json.clone()).map_err(|e| Error::InvalidDid(format!("not a DID document: {e}")))?;
         Method::of(&doc.id)?;
         if !split_did_url(&doc.id).1.is_empty() {
-            return Err(Error::InvalidDid(format!("document id `{}` is a DID URL, not a DID", doc.id)));
+            return Err(Error::InvalidDid(format!("document id `{}` is a DID URL, not a DID", bounded(&doc.id))));
         }
         Ok(doc)
     }
@@ -405,7 +418,7 @@ impl<'a> AssertionKeys<'a> {
         let doc = self.document;
         let id = doc.absolute(id);
         if split_did_url(&id).0 != doc.id {
-            return Err(Error::Verification(format!("`{id}` is not a key of `{}`", doc.id)));
+            return Err(Error::Verification(format!("`{}` is not a key of `{}`", bounded(&id), bounded(&doc.id))));
         }
         // The positions were taken from this very document, which cannot
         // have changed since: each one is in range.
@@ -417,10 +430,16 @@ impl<'a> AssertionKeys<'a> {
                 .defined
                 .get(key)
                 .and_then(|&n| doc.verification_method.get(n))
-                .ok_or_else(|| Error::InvalidDid(format!("`{id}` is listed but not defined in the DID document")))?
+                .ok_or_else(|| {
+                    Error::InvalidDid(format!("`{}` is listed but not defined in the DID document", bounded(&id)))
+                })?
                 .public_key(),
             Some(Relationship::Embedded(method)) => method.public_key(),
-            None => Err(Error::Verification(format!("`{id}` is not an assertionMethod of `{}`", doc.id))),
+            None => Err(Error::Verification(format!(
+                "`{}` is not an assertionMethod of `{}`",
+                bounded(&id),
+                bounded(&doc.id)
+            ))),
         }
     }
 }
@@ -836,5 +855,55 @@ mod tests {
         assert_eq!(doc.assertion_key("did:web:example.com#k").unwrap().to_multibase(), mb(5));
         assert_eq!(doc.assertion_key("#").unwrap().to_multibase(), mb(4));
         assert_eq!(doc.assertion_key("##k").unwrap().to_multibase(), mb(6));
+    }
+
+    /// An attacker-sized DID, document `id` or key reference gives an error
+    /// of bounded length, and a short one keeps its exact message (#446).
+    #[test]
+    fn errors_on_long_dids_and_references_are_bounded() {
+        let long = "a".repeat(100_000);
+        let short_doc = || {
+            DidDocument::from_json(&json!({ "id": "did:web:example.com", "assertionMethod": [format!("#{long}")] }))
+                .unwrap()
+        };
+        let mut long_doc = short_doc();
+        long_doc.id = format!("did:web:example.com:{long}");
+        let mut method = VerificationMethod::multikey(
+            format!("#{long}"),
+            "did:web:example.com",
+            &Keypair::from_seed(&[1; 32]).public(),
+        );
+        method.public_key_multibase = None;
+        let errors = [
+            Method::of(&long).unwrap_err(),
+            Method::of(&format!("did::{long}")).unwrap_err(),
+            Method::of(&format!("did:web:{long}\u{7}")).unwrap_err(),
+            DidDocument::from_json(&json!({ "id": format!("did:web:example.com#{long}") })).unwrap_err(),
+            short_doc().assertion_key(&format!("did:web:other.example:{long}#k")).unwrap_err(),
+            short_doc().assertion_key(&format!("#{long}")).unwrap_err(),
+            short_doc().assertion_key(&format!("#k{long}")).unwrap_err(),
+            long_doc.assertion_key("did:web:example.com#k").unwrap_err(),
+            long_doc.assertion_key("#k").unwrap_err(),
+            method.public_key().unwrap_err(),
+            {
+                method.kind.clone_from(&long);
+                method.public_key().unwrap_err()
+            },
+        ];
+        for error in errors {
+            let error = error.to_string();
+            assert!(
+                error.chars().count() < 3 * MAX_ECHO_CHARS,
+                "{} characters: {}",
+                error.chars().count(),
+                bounded(&error)
+            );
+            assert!(error.contains('…'), "{}", bounded(&error));
+        }
+        assert_eq!(Method::of("nope").unwrap_err().to_string(), "invalid DID: `nope` is not a DID");
+        assert_eq!(
+            short_doc().assertion_key("#k").unwrap_err().to_string(),
+            "verification failed: `did:web:example.com#k` is not an assertionMethod of `did:web:example.com`"
+        );
     }
 }
