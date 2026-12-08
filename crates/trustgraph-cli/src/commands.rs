@@ -707,12 +707,11 @@ fn publish<W: Write>(home: &Home, args: &PublishArgs, out: &mut Output<W>) -> Re
     Ok(Outcome::Success)
 }
 
-/// Writes a file via a temporary file and a rename, so readers never see
-/// half of it.
+/// Writes a published feed file whole (see [`crate::io::write_atomic`]), so
+/// readers never see half of it.
 fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+    crate::io::write_atomic(path, bytes, crate::io::FileMode::Default)
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 fn follow<W: Write>(home: &Home, resolver: &Resolver, args: &FollowArgs, out: &mut Output<W>) -> Result<Outcome> {
