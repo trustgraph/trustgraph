@@ -4,6 +4,7 @@
 //! the key `alice` sign as the new did:webvh DID (stored in
 //! `dids/alice.json`) instead of its did:key.
 
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -106,13 +107,15 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
         }
         DidCommand::Web(DidWebCommand::Create { location, key, output, force }) => {
             let name = key.key;
-            refuse_to_replace(home, &name, force)?;
+            let replaced = refuse_to_replace(home, &name, force)?;
             let keypair = home.load_key(&name)?;
             let (host, port, path) = parse_location(&location)?;
             let did = WebDid::new(None, &host, port, &path)?;
             let document = webvh::identity_document(&did.to_string(), &keypair.public(), 1);
             let to_stdout = publish(&output, &(serde_json::to_string_pretty(&document)? + "\n"), out)?;
+            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, None)).transpose()?;
             home.save_identity(&name, &Identity { did: did.to_string(), did_log: None, did_document: Some(document) })?;
+            moved.map(|moved| moved.finish(home)).transpose()?;
             if !to_stdout {
                 out.json(
                     &json!({ "name": name, "did": did.to_string(), "publish": output, "at": did.document_url() }),
@@ -129,7 +132,7 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             force,
         }) => {
             let name = key.key;
-            refuse_to_replace(home, &name, force)?;
+            let replaced = refuse_to_replace(home, &name, force)?;
             let keypair = home.load_key(&name)?;
             let (host, port, path) = parse_location(&location)?;
             let web = WebDid::new(None, &host, port, &path)?.to_string();
@@ -141,11 +144,32 @@ pub fn run<W: Write>(home: &Home, offline: bool, cmd: DidCommand, out: &mut Outp
             }
             let (did, log) =
                 webvh::create_identity(location, &keypair, &hashes, portable, version_time.unwrap_or_else(now))?;
+            // The keys of an identity `--force` replaces stay on disk if a
+            // write fails (#344): the new next key is saved under its own
+            // name, and the old identity and its keys are copied aside
+            // before the new one is saved and the old files are removed.
+            // `NAME.next.created` is never replaced: one a `create` left
+            // (it stopped after the publish) may be the only copy of the key
+            // a published log commits to, and `rotate` finishes from it.
+            let created_stem = format!("{name}.next.created");
             if let Some(next) = &next {
-                home.save_identity_key(&format!("{name}.next"), next)?;
+                if home.load_identity_key(&created_stem)?.is_some() {
+                    bail!(
+                        "dids/{created_stem}.key.json holds the next key of a `create` that stopped; if the log of \
+                         key `{name}`'s identity commits to it, rename it to dids/{name}.next.key.json, else move \
+                         it aside, to create"
+                    );
+                }
+                home.save_identity_key(&created_stem, next)?;
             }
             let to_stdout = publish(&output, &log, out)?;
+            let moved = replaced.map(|old| ReplacedIdentity::copy(home, &name, &old, next.as_ref())).transpose()?;
             home.save_identity(&name, &Identity { did: did.clone(), did_log: Some(log), did_document: None })?;
+            moved.map(|moved| moved.finish(home)).transpose()?;
+            if let Some(next) = &next {
+                home.save_identity_key(&format!("{name}.next"), next)?;
+                home.remove_identity_key(&created_stem)?;
+            }
             if !to_stdout {
                 let at = trustgraph_core::api::did_document_url(&did)?;
                 out.json(&json!({ "name": name, "did": did, "publish": output, "at": at, "prerotation": prerotate }))?;
@@ -187,19 +211,20 @@ fn rotate<W: Write>(home: &Home, name: &str, at: Timestamp, output: &Path, out: 
     let (new, next) = if pre_rotation {
         let committed_to =
             |key: &Keypair| current.parameters().next_key_hashes.contains(&webvh::next_key_hash(&key.public()));
-        let committed = match home.load_identity_key(&next_stem)? {
-            Some(key) if committed_to(&key) => Some(key),
-            kept => match home.load_identity_key(&pending_stem)? {
-                // A rotation that stopped after saving the log and before
-                // replacing the committed next key (see #276): finish it.
-                Some(pending) if committed_to(&pending) => {
+        let mut committed = home.load_identity_key(&next_stem)?;
+        if !committed.as_ref().is_some_and(committed_to) {
+            // A rotation that stopped after saving the log and before
+            // replacing the committed next key (see #276), or a `create`
+            // that stopped after saving the identity (#344): finish it.
+            for stem in [pending_stem.clone(), format!("{name}.next.created")] {
+                if let Some(pending) = home.load_identity_key(&stem)?.filter(committed_to) {
                     home.save_identity_key(&next_stem, &pending)?;
-                    home.remove_identity_key(&pending_stem)?;
-                    Some(pending)
+                    home.remove_identity_key(&stem)?;
+                    committed = Some(pending);
+                    break;
                 }
-                _ => kept,
-            },
-        };
+            }
+        }
         let committed = committed
             .with_context(|| format!("pre-rotation is on, but the committed next key ({next_stem}) is missing"))?;
         (committed, Some(Keypair::generate()?))
@@ -270,13 +295,87 @@ fn resolve<W: Write>(home: &Home, offline: bool, args: &ResolveArgs, out: &mut O
     }
 }
 
-fn refuse_to_replace(home: &Home, name: &str, force: bool) -> Result<()> {
-    if let Some(identity) = home.load_identity(name)? {
+/// Refuses to replace the identity of key `name` without `force`. Returns
+/// the identity `force` replaces, if any.
+fn refuse_to_replace(home: &Home, name: &str, force: bool) -> Result<Option<Identity>> {
+    let identity = home.load_identity(name)?;
+    if let Some(identity) = &identity {
         if !force {
             bail!("key `{name}` already signs as {} (use --force to replace it)", identity.did);
         }
     }
-    Ok(())
+    Ok(identity)
+}
+
+/// An identity that `create --force` replaces, moved aside with its kept
+/// keys (#344): its next key may be the only copy of the key its published
+/// log commits to, and its retired keys the only copies of theirs. Its
+/// files `dids/NAME.*` become `dids/NAME.replaced-N.*`, for the first free
+/// `N`.
+struct ReplacedIdentity {
+    /// The stems copied aside, now to remove: `NAME.next`, and so on.
+    stems: Vec<String>,
+}
+
+impl ReplacedIdentity {
+    /// Copies `identity`, the identity of key `name`, and its keys aside.
+    /// The identity is copied last, so a free `N` never holds a partial copy
+    /// that a later run could take for a whole one. `fresh` is the next key
+    /// the new identity commits to, already saved: it is not the old
+    /// identity's, so it is neither copied nor removed.
+    fn copy(home: &Home, name: &str, identity: &Identity, fresh: Option<&Keypair>) -> Result<Self> {
+        let mut n = 1;
+        while home.load_identity(&format!("{name}.replaced-{n}"))?.is_some() {
+            n += 1;
+        }
+        let aside = format!("{name}.replaced-{n}");
+        let mut stems = Vec::new();
+        for suffix in kept_key_suffixes(home, name)? {
+            let stem = format!("{name}.{suffix}");
+            let key = home.load_identity_key(&stem)?;
+            let is_fresh =
+                |key: &Keypair| fresh.is_some_and(|f| f.public().to_multibase() == key.public().to_multibase());
+            if let Some(key) = key.filter(|key| !is_fresh(key)) {
+                let to = format!("{aside}.{suffix}");
+                match home.load_identity_key(&to)? {
+                    Some(kept) if kept.public().to_multibase() != key.public().to_multibase() => {
+                        bail!("dids/{to}.key.json holds a different key; move it aside to replace {}", identity.did)
+                    }
+                    Some(_) => {}
+                    None => home.save_identity_key(&to, &key)?,
+                }
+                stems.push(stem);
+            }
+        }
+        home.save_identity(&aside, identity)?;
+        Ok(Self { stems })
+    }
+
+    /// Removes the old key files, once the new identity is saved.
+    fn finish(self, home: &Home) -> Result<()> {
+        self.stems.iter().try_for_each(|stem| home.remove_identity_key(stem))
+    }
+}
+
+/// The suffixes of the keys kept for the identity of key `name`: `next`,
+/// `next.pending`, `next.created` and each `retired-N`
+/// (`dids/NAME.<suffix>.key.json`).
+fn kept_key_suffixes(home: &Home, name: &str) -> Result<Vec<String>> {
+    let mut suffixes = vec!["next".to_owned(), "next.pending".to_owned(), "next.created".to_owned()];
+    let entries = match fs::read_dir(home.dids_dir()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(suffixes),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", home.dids_dir().display())),
+    };
+    let prefix = format!("{name}.retired-");
+    for entry in entries {
+        let file = entry?.file_name();
+        let retired = file.to_str().and_then(|f| f.strip_prefix(&prefix)?.strip_suffix(".key.json"));
+        if let Some(n) = retired.filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+            suffixes.push(format!("retired-{n}"));
+        }
+    }
+    Ok(suffixes)
 }
 
 /// `--domain host[:port]` and `--path a/b` → host, port, path segments.

@@ -46,7 +46,7 @@
 //! Like the rest of the core, nothing here does I/O: callers fetch and write
 //! the files, and pass in the time.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::context::TRUST_ATOM_CREDENTIAL_CONTEXT;
 use crate::credential::{CREDENTIALS_V2_CONTEXT, TRUSTGRAPH_CONTEXT, VERIFIABLE_CREDENTIAL};
-use crate::did::{self, Method, Resolved};
+use crate::did::{self, AssertionKeys, DidDocument, Method, Resolved};
 use crate::{ContentId, Did, Error, Keypair, Record, Result, TrustAtom, credential};
 
 /// The file holding a feed's signed atoms, one per line.
@@ -238,9 +238,10 @@ pub fn build(credentials: &[Json], keypair: &Keypair, updated: Timestamp) -> Res
 pub fn build_as(credentials: &[Json], keypair: &Keypair, owner: &Resolved, updated: Timestamp) -> Result<Feed> {
     let mut seen = HashSet::new();
     let mut atoms = String::new();
+    let mut indexed = Indexed::new();
     for (n, json) in credentials.iter().enumerate() {
         let item = |e: Error| Error::InvalidFeed(format!("atom {}: {e}", n + 1));
-        let atom = verify_atom(json, owner).map_err(item)?;
+        let atom = verify_atom(json, owner, &mut indexed).map_err(item)?;
         if seen.insert(atom.id()?) {
             let line = serde_json::to_string(json)?;
             if line.len() > MAX_ATOM_LINE {
@@ -366,22 +367,29 @@ pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<Verifi
 
     // One record per line, or an error: the count above stays exact.
     let mut records = Vec::new();
+    let mut indexed = Indexed::new();
     for (n, line) in lines() {
         let at = |e: Error| match e {
             Error::Verification(msg) => Error::Verification(format!("{ATOMS_FILE} line {}: {msg}", n + 1)),
             other => bad(&format!("{ATOMS_FILE} line {}: {other}", n + 1)),
         };
         let json = crate::json::from_str(line).map_err(|e| at(e.into()))?;
-        let atom = verify_atom(&json, owner).map_err(at)?;
+        let atom = verify_atom(&json, owner, &mut indexed).map_err(at)?;
         records.push(Record { id: atom.id().map_err(at)?, atom, credential: Some(json) });
     }
     let owner = parsed.owner.clone();
     Ok(VerifiedFeed { index: parsed, owner, records })
 }
 
+/// The owner's documents that a feed's lines were checked against, each
+/// indexed once (#352). A `did:webvh` owner has one per version in use,
+/// told apart by address: each is borrowed from the [`Resolved`], which
+/// outlives the map, so no two are ever at the same address.
+type Indexed<'a> = BTreeMap<*const DidDocument, AssertionKeys<'a>>;
+
 /// Verifies one signed atom of `owner`'s feed, against the owner's DID as it
 /// was when the atom was signed.
-fn verify_atom(json: &Json, owner: &Resolved) -> Result<TrustAtom> {
+fn verify_atom<'a>(json: &Json, owner: &'a Resolved, indexed: &mut Indexed<'a>) -> Result<TrustAtom> {
     if json.get("proof").is_none() {
         return Err(Error::InvalidCredential("not signed".into()));
     }
@@ -389,7 +397,9 @@ fn verify_atom(json: &Json, owner: &Resolved) -> Result<TrustAtom> {
     if atom.source != owner.did() {
         return Err(Error::Verification(format!("issued by `{}`, not the feed owner `{}`", atom.source, owner.did())));
     }
-    did::verify_atom_with(json, owner.document_for(json)?)
+    let document = owner.document_for(json)?;
+    let keys = indexed.entry(std::ptr::from_ref(document)).or_insert_with(|| document.assertion_keys());
+    did::verify_atom_with_keys(json, keys)
 }
 
 fn bad(msg: &str) -> Error {

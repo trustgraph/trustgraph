@@ -300,11 +300,19 @@ line "explicit key then a quote in a flow mapping" 1 "\`actions/setup-node@v7\` 
 line "explicit key then a quote in a flow sequence" 1 "\`actions/setup-node@v7\` is not pinned" "      - name: x\n        with: [?'y]\n  k: |\n        ']\n      - uses: actions/setup-node@v7"
 line "explicit key after a comma in a flow mapping" 1 "\`actions/setup-node@v7\` is not pinned" "      - name: x\n        with: {a: x,?'y}\n  k: |\n        '}\n      - uses: actions/setup-node@v7"
 line "explicit escaped key with no blank" 1 "\`actions/setup-node@v7\` is not pinned" '      - {?"\\x75ses": actions/setup-node@v7}'
-# libyaml 0.2.1 (macOS's /usr/bin/ruby) rejects a `?` inside a plain scalar
-# in a flow collection; 0.2.5 (GitHub's Ubuntu runners) reads it.
+# libyaml before 0.2.5 rejects a `?` inside a plain scalar in a flow
+# collection (0.2.1 is macOS's /usr/bin/ruby); 0.2.5 (GitHub's Ubuntu
+# runners) reads it: libyaml 0.2.5's Changes, PR #105, commit 1008696.
+libyaml=$(ruby -rpsych -e 'print Psych::LIBYAML_VERSION')
 want=0
-case $(ruby -rpsych -e 'print Psych::LIBYAML_VERSION') in 0.1.* | 0.2.[01]) want=2 ;; esac
+case $libyaml in 0.1.* | 0.2.[0-4]) want=2 ;; esac
 line "? inside a plain scalar in a flow sequence" "$want" "" "      - with: [a?b]"
+# The same split for a `:` with no blank inside a flow mapping, one release
+# earlier: 0.2.2 and later read one plain key `uses:a/b@v1`, as YAML 1.2
+# does (#348): libyaml 0.2.2's Changes, PR #104, commit 20496ee.
+want=0
+case $libyaml in 0.1.* | 0.2.[01]) want=2 ;; esac
+line "uses:value with no blank in a flow mapping" "$want" "" "      - {uses:a/b@v1}"
 # An alias in a flow collection is YAML (#325). One with a `:` right after
 # it fails closed: libyaml ends the name there, YAML 1.2 reads the `:` as
 # part of it.
@@ -385,6 +393,8 @@ line "tag at a flow sequence's end" 2 "a shape this does not read" "      - with
 line "alias to an unpinned value" 1 "\`a/b@v1\` is not pinned" "      - name: &u a/b@v1\n        uses: *u"
 line "alias to a pinned value" 0 "all 2 uses: lines" "      - name: &u actions/setup-node@$SHA\n        uses: *u"
 line "step reused by an alias" 1 "\`a/b@v1\` is not pinned" "      - &s\n        uses: a/b@v1\n      - *s"
+# An alias names the latest anchor of its name before it (#348).
+line "alias to a re-defined anchor" 1 "\`a/b@v1\` is not pinned" "      - name: &u actions/setup-node@$SHA\n      - name: &u a/b@v1\n        uses: *u"
 # A `uses` value that is not a string, and a key that is not one, fail
 # closed.
 V="a \`uses\` value that is not a string"
@@ -417,6 +427,16 @@ if [ "$got" = 2 ] && printf '%s\n' "$out" | grep -qF 'a/b@v1' && printf '%s\n' "
 else
   bad "parse error in one file, unpinned value in another: exit $got: $out"
 fi
+# Nesting too deep to walk fails closed (#348).
+ruby -e 'n = 20_000; print "jobs:", "\n [" * n, "\n ]" * n, "\n"' > "$WF"
+run "nested too deep" 2 "nested too deep"
+# No Psych: exit 2, not Ruby's 1 for an uncaught error (#348). RUBYLIB,
+# not RUBYOPT's -I, carries the path: RUBYOPT splits on blanks, so a
+# $TMPDIR with a space in it would break the -I.
+mkdir "$work/nopsych"
+echo "raise LoadError, 'cannot load such file -- psych'" > "$work/nopsych/psych.rb"
+printf 'jobs: {}\n' > "$WF"
+RUBYLIB="$work/nopsych" run "no Psych" 2 "cannot load Ruby's Psych"
 # No ruby on PATH: exit 2.
 got=0; out=$(PATH=/nonexistent /bin/bash "$S" "$WF" 2>&1) || got=$?
 if [ "$got" = 2 ] && printf '%s\n' "$out" | grep -qF 'ruby not found'; then ok "no ruby"; else bad "no ruby: exit $got: $out"; fi
