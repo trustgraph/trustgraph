@@ -145,10 +145,14 @@ When one atom was signed twice (two different credentials, one atom ID),
 the second is stored too and reported as added, but the atom keeps one
 record, the first. A signed `replaces` withdraws only the credential it
 names ([protocol](protocol.md) §6), so the lens keeps the atom until every
-one of its credentials is replaced. With `--signed-only`, a credential
+one of its stored credentials is replaced. With `--signed-only`, a credential
 other than the record's counts only when it verifies; one that does not is
 ignored with a warning. `trust publish` ships one credential per atom, one
 that is not replaced when there is one, so a follower's lens matches yours.
+The store keeps at most 16 credentials per atom besides the record's own: a
+later one is reported as not added (and a line past it in `atoms.ndjson` is
+skipped when the store is read), with one warning per atom per command, so
+many signings of one atom cannot slow every later command.
 
 A credential counts as its issuer's signature (the `proofValue` of its
 `eddsa-jcs-2022` proof), not as its bytes. Anyone can add other members to a
@@ -157,10 +161,10 @@ ID, but it is the same signature. The store keeps the first credential with
 a signature, and `trust add` reports a later copy as not added. Lines an
 older `trust` already wrote are read the same way: the first with a
 signature counts, the rest are skipped. A `replaces` withdraws the
-credential it names and every copy of its signature: a copy that is the
-named credential once its other proof-set members are dropped, or any copy
-when the store also holds the named credential. So a copy does not bring a
-withdrawn rating back into the lens or a published feed.
+credential it names and a copy of its signature that the store kept
+instead: one that is the named credential once its other proof-set members
+are dropped. So a copy does not bring a withdrawn rating back into the lens
+or a published feed.
 
 ### Reading the store
 
