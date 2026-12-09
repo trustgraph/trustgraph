@@ -1248,7 +1248,7 @@ mod tests {
     /// withdrawal of her rating of Mallory still counts.
     #[test]
     fn a_withdrawal_stays_withdrawn_when_a_padded_issuer_is_resolved_first() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_fs::tempdir().unwrap();
         let (home, mallory, alice) = padded_and_honest(dir.path());
         let mut planted = mallory.atom("https://example.com/anything", "1", 1);
         planted.replaces = Some(ContentId::of_bytes(b"nothing"));
@@ -1271,7 +1271,7 @@ mod tests {
     /// `trust query` and in `trust lens`.
     #[test]
     fn an_honest_issuer_after_a_padded_one_still_resolves_under_signed_only() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_fs::tempdir().unwrap();
         let (home, mallory, alice) = padded_and_honest(dir.path());
         let mut store = home.open_store().unwrap();
         let first = mallory.sign(&mallory.atom("https://example.com/anything", "1", 1));
@@ -1291,7 +1291,7 @@ mod tests {
     /// a later `did:web` feed fail the run's budget.
     #[test]
     fn a_padded_feed_pulled_first_does_not_fail_later_feeds() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_fs::tempdir().unwrap();
         let (home, mallory, alice) = padded_and_honest(&dir.path().join("home"));
         let mut following = Following::default();
         for (name, issuer) in [("mallory", &mallory), ("alice", &alice)] {
