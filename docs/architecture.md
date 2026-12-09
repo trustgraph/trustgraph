@@ -141,8 +141,9 @@ an object, as a proxy has no internal slot to check. An options object with an
 unknown field throws `options: unknown field <name>`. JSON text the core parses
 (a `vc+jwt` token's header and payload, a feed's `atoms.ndjson` lines, a
 `did:webvh` `didLog` and `didWitness` for `resolveDidWebvh` and `verifyWith`)
-with the same key twice in one object fails with ``duplicate key `<name>` ``,
-as the CLI's input does. A non-string where
+with the same key twice in one object fails with ``duplicate key `<name>` ``
+(a name over 100 characters cut to its first 100 and `…`), as the CLI's
+input does. A non-string where
 a string is expected throws an error with `code: "StringExpected"` (in the
 WebAssembly build, a `TypeError` naming the function and argument), and
 `keypairFromSeed` takes only a `Uint8Array` (`code: "InvalidArg"`
