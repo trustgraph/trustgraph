@@ -46,6 +46,7 @@
 //! Like the rest of the core, nothing here does I/O: callers fetch and write
 //! the files, and pass in the time.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
@@ -145,11 +146,18 @@ impl FeedIndex {
         }
         let owner = doc.get("issuer").and_then(Json::as_str).ok_or_else(|| bad("`issuer` must be a DID string"))?;
         match Method::of(owner).map_err(|e| bad(&format!("`issuer`: {e}")))? {
-            Method::Key => _ = owner.parse::<Did>().map_err(|e| bad(&format!("`issuer`: {e}")))?,
+            // The parse error quotes the issuer whole: cut it (#477).
+            Method::Key => {
+                _ = owner.parse::<Did>().map_err(|e| bad(&format!("`issuer`: {}", bound_echo(&e, owner))))?;
+            }
             Method::Web | Method::WebVh => {}
-            _ => return Err(bad(&format!("`issuer`: `{owner}` is not a did:key, did:web or did:webvh"))),
+            _ => {
+                let owner = did::bounded(owner);
+                return Err(bad(&format!("`issuer`: `{owner}` is not a did:key, did:web or did:webvh")));
+            }
         }
         if !did::split_did_url(owner).1.is_empty() {
+            let owner = did::bounded(owner);
             return Err(bad(&format!("`issuer`: `{owner}` is a DID URL, not a DID")));
         }
         let owner = owner.to_owned();
@@ -175,13 +183,25 @@ impl FeedIndex {
         if atom_count > MAX_ATOM_COUNT {
             return Err(bad(&format!("`atomCount` is {atom_count}; a feed holds at most {MAX_ATOM_COUNT} atoms")));
         }
-        let atoms_digest = subject
-            .get("atomsDigest")
-            .and_then(Json::as_str)
-            .ok_or_else(|| bad("`atomsDigest` must be a string"))?
-            .parse()
-            .map_err(|e| bad(&format!("`atomsDigest`: {e}")))?;
+        let atoms_digest =
+            subject.get("atomsDigest").and_then(Json::as_str).ok_or_else(|| bad("`atomsDigest` must be a string"))?;
+        // The parse error quotes the digest whole: cut it (#477).
+        let atoms_digest =
+            atoms_digest.parse().map_err(|e| bad(&format!("`atomsDigest`: {}", bound_echo(&e, atoms_digest))))?;
         Ok(Self { owner, updated, atom_count, atoms_digest })
+    }
+}
+
+/// `e`, an error from parsing `input`, as a message whose echo of `input` is
+/// cut to the bound (#477). Only the echo is cut: an input within the bound
+/// leaves the message whole, and a longer one keeps the reason after it.
+fn bound_echo(e: &Error, input: &str) -> String {
+    let msg = e.to_string();
+    match did::bounded(input) {
+        Cow::Borrowed(_) => msg,
+        Cow::Owned(cut) if msg.contains(input) => msg.replace(input, &cut),
+        // The message quotes only a part of the input: cut it whole.
+        Cow::Owned(_) => did::bounded(&msg).into_owned(),
     }
 }
 
@@ -282,7 +302,8 @@ pub fn sign_index(index: &FeedIndex, keypair: &Keypair) -> Result<Json> {
 /// [`Error::InvalidKey`] if `keypair` is not one of its keys at `updated`.
 pub fn sign_index_as(index: &FeedIndex, keypair: &Keypair, owner: &Resolved) -> Result<Json> {
     if owner.did() != index.owner {
-        return Err(Error::InvalidFeed(format!("the index belongs to `{}`, not `{}`", index.owner, owner.did())));
+        let (index_owner, owner) = (did::bounded(&index.owner), did::bounded(owner.did()));
+        return Err(Error::InvalidFeed(format!("the index belongs to `{index_owner}`, not `{owner}`")));
     }
     did::sign_as(&index.to_credential(), keypair, owner.document_at(Some(index.updated))?, index.updated)
 }
@@ -311,6 +332,7 @@ pub fn owner(index: &Json) -> Result<String> {
 pub fn verify(index: &Json, atoms: &str) -> Result<VerifiedFeed> {
     let owner = owner(index)?;
     let Ok(did) = owner.parse::<Did>() else {
+        let owner = did::bounded(&owner);
         return Err(Error::InvalidFeed(format!(
             "the owner `{owner}` is not a did:key: resolve it, and verify the feed against its DID"
         )));
@@ -329,15 +351,14 @@ pub fn verify(index: &Json, atoms: &str) -> Result<VerifiedFeed> {
 pub fn verify_with(index: &Json, atoms: &str, owner: &Resolved) -> Result<VerifiedFeed> {
     let parsed = FeedIndex::from_credential(index)?;
     if parsed.owner != owner.did() {
+        let (index_owner, owner) = (did::bounded(&parsed.owner), did::bounded(owner.did()));
         return Err(Error::Verification(format!(
-            "{INDEX_FILE} is owned by `{}`, but the DID given is `{}`",
-            parsed.owner,
-            owner.did()
+            "{INDEX_FILE} is owned by `{index_owner}`, but the DID given is `{owner}`"
         )));
     }
     owner.document_for(index).and_then(|document| did::verify_with(index, document)).map_err(|e| match e {
         Error::Verification(msg) => {
-            Error::Verification(format!("index owner `{}` did not sign it: {msg}", parsed.owner))
+            Error::Verification(format!("index owner `{}` did not sign it: {msg}", did::bounded(&parsed.owner)))
         }
         other => other,
     })?;
@@ -395,7 +416,8 @@ fn verify_atom<'a>(json: &Json, owner: &'a Resolved, indexed: &mut Indexed<'a>) 
     }
     let atom = credential::from_credential(json)?;
     if atom.source != owner.did() {
-        return Err(Error::Verification(format!("issued by `{}`, not the feed owner `{}`", atom.source, owner.did())));
+        let (source, owner) = (did::bounded(&atom.source), did::bounded(owner.did()));
+        return Err(Error::Verification(format!("issued by `{source}`, not the feed owner `{owner}`")));
     }
     let document = owner.document_for(json)?;
     let keys = indexed.entry(std::ptr::from_ref(document)).or_insert_with(|| document.assertion_keys());
@@ -409,6 +431,8 @@ fn bad(msg: &str) -> Error {
 /// Requires exactly the `expected` properties.
 fn check_properties(object: &Map<String, Json>, expected: &[&str], what: &str) -> Result<()> {
     if let Some(key) = object.keys().find(|k| !expected.contains(&k.as_str())) {
+        // The key is the feed's own text, of any length.
+        let key = did::bounded(key);
         return Err(bad(&format!("`{key}` is not allowed in {what} by the Trust Graph v1 profile")));
     }
     if let Some(key) = expected.iter().find(|k| !object.contains_key(**k)) {
@@ -761,5 +785,209 @@ mod tests {
             index["credentialSubject"]["id"] = json!(issuer);
             assert!(matches!(owner(&index), Err(Error::InvalidFeed(_))), "{issuer}");
         }
+    }
+
+    /// `long` is echoed in `err` only as its first `MAX_ECHO_CHARS`
+    /// characters and `…`, so the error stays short (#477).
+    fn assert_bounded(err: &str, long: &str) {
+        use crate::did::MAX_ECHO_CHARS;
+        let cut: String = long.chars().take(MAX_ECHO_CHARS).collect();
+        assert!(err.contains(&format!("{cut}…")), "{err}");
+        assert!(!err.contains(long), "echoed whole: {} chars", err.len());
+        assert!(err.chars().count() < 5 * MAX_ECHO_CHARS, "{} chars", err.chars().count());
+    }
+
+    fn long_did(method: &str) -> String {
+        format!("did:{method}:{}", "o".repeat(10_000))
+    }
+
+    /// `feed()`'s index, its owner set to `issuer` (its proof left stale).
+    fn owned_by(issuer: &str) -> Json {
+        let mut index = feed().index;
+        index["issuer"] = json!(issuer);
+        index["credentialSubject"]["id"] = json!(issuer);
+        index
+    }
+
+    /// A resolved DID whose id is `id`, with Alice's key.
+    fn resolved_as(id: &str) -> Resolved {
+        let mut doc = DidDocument::for_did_key(&alice().did());
+        doc.id = id.to_owned();
+        Resolved::Document(Box::new(doc))
+    }
+
+    /// The index's `issuer` is read before any signature: a refused one is
+    /// echoed cut to the bound (#477).
+    #[test]
+    fn index_parse_errors_bound_a_long_issuer() {
+        let long = long_did("plc");
+        let err = owner(&owned_by(&long)).unwrap_err().to_string();
+        assert!(err.contains("is not a did:key, did:web or did:webvh"), "{err}");
+        assert_bounded(&err, &long);
+
+        let long = format!("did:web:alice.example#{}", "k".repeat(10_000));
+        let err = owner(&owned_by(&long)).unwrap_err().to_string();
+        assert!(err.contains("is a DID URL, not a DID"), "{err}");
+        assert_bounded(&err, &long);
+
+        // A did:key whose parse error quotes it whole.
+        let long = format!("did:key:z6Mk#{}", "k".repeat(10_000));
+        let err = owner(&owned_by(&long)).unwrap_err().to_string();
+        assert!(err.contains("`issuer`: invalid key: `did:key:z6Mk#kkk"), "{err}");
+        assert!(!err.contains(&long), "echoed whole: {} chars", err.len());
+        assert!(err.chars().count() < 3 * crate::did::MAX_ECHO_CHARS, "{} chars", err.chars().count());
+
+        // An `atomsDigest` whose parse error quotes it whole.
+        let long = format!("bafkrei{}", "a".repeat(10_000));
+        let mut index = feed().index;
+        index["credentialSubject"]["atomsDigest"] = json!(long);
+        let err = owner(&index).unwrap_err().to_string();
+        assert!(err.contains("`atomsDigest`: "), "{err}");
+        assert!(!err.contains(&long), "echoed whole: {} chars", err.len());
+        assert!(err.chars().count() < 3 * crate::did::MAX_ECHO_CHARS, "{} chars", err.chars().count());
+
+        // A did:web owner, given to the did:key path.
+        let long = long_did("web");
+        let err = verify(&owned_by(&long), &feed().atoms).unwrap_err().to_string();
+        assert!(err.contains("is not a did:key: resolve it"), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// An ordinary bad `issuer` or `atomsDigest` is echoed whole with its
+    /// reason: only an echo past the bound is cut, never the reason (#477).
+    #[test]
+    fn index_parse_errors_keep_an_ordinary_input_and_its_reason_whole() {
+        let issuer = format!("{}#key-1", alice().did());
+        let err = owner(&owned_by(&issuer)).unwrap_err().to_string();
+        assert!(err.ends_with(&format!("`issuer`: invalid key: `{issuer}` has an unexpected fragment")), "{err}");
+
+        // A dag-cbor CIDv1 (`bafyrei…`), not the raw codec a feed digest uses.
+        let digest = "bafyreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
+        let mut index = feed().index;
+        index["credentialSubject"]["atomsDigest"] = json!(digest);
+        let err = owner(&index).unwrap_err().to_string();
+        let reason = "is not a CIDv1 (bafkrei…) or SHA2-256 multihash (Qm…)";
+        assert!(err.ends_with(&format!("`atomsDigest`: invalid content ID: `{digest}` {reason}")), "{err}");
+    }
+
+    /// A long bad `issuer` or `atomsDigest` is cut in the echo only: the
+    /// reason after it is kept (#477).
+    #[test]
+    fn index_parse_errors_keep_the_reason_after_a_cut_echo() {
+        let long = format!("did:key:z6Mk#{}", "k".repeat(10_000));
+        let err = owner(&owned_by(&long)).unwrap_err().to_string();
+        assert!(err.ends_with("…` has an unexpected fragment"), "{err}");
+        assert_bounded(&err, &long);
+
+        let long = format!("bafkrei{}", "a".repeat(10_000));
+        let mut index = feed().index;
+        index["credentialSubject"]["atomsDigest"] = json!(long);
+        let err = owner(&index).unwrap_err().to_string();
+        assert!(err.ends_with("…` is not a CIDv1 (bafkrei…) or SHA2-256 multihash (Qm…)"), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// A property the v1 profile does not allow is named, cut to the bound:
+    /// its name is the feed's own text (#477).
+    #[test]
+    fn an_unknown_property_is_named_cut_to_the_bound() {
+        let long = "p".repeat(10_000);
+        for subject in [false, true] {
+            let mut index = feed().index;
+            let object = if subject { &mut index["credentialSubject"] } else { &mut index };
+            object[long.as_str()] = json!(1);
+            let err = owner(&index).unwrap_err().to_string();
+            assert!(err.contains("is not allowed in"), "{err}");
+            assert_bounded(&err, &long);
+        }
+    }
+
+    /// An index owned by someone other than the DID given names both, each
+    /// cut to the bound (#477).
+    #[test]
+    fn an_owner_mismatch_error_is_bounded() {
+        let long = long_did("web");
+        let err =
+            verify_with(&owned_by(&long), &feed().atoms, &Resolved::did_key(&alice().did())).unwrap_err().to_string();
+        assert!(err.contains(&format!("but the DID given is `{}`", alice().did().as_str())), "{err}");
+        assert_bounded(&err, &long);
+
+        let err = verify_with(&feed().index, &feed().atoms, &resolved_as(&long)).unwrap_err().to_string();
+        assert!(err.contains(&format!("is owned by `{}`", alice().did().as_str())), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// An index whose proof does not check out names its owner, cut to the
+    /// bound (#477).
+    #[test]
+    fn an_unsigned_by_owner_error_is_bounded() {
+        let long = long_did("web");
+        let err = verify_with(&owned_by(&long), &feed().atoms, &resolved_as(&long)).unwrap_err();
+        assert!(matches!(err, Error::Verification(_)), "{err}");
+        let err = err.to_string();
+        assert!(err.contains("did not sign it"), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// Signing an index as a DID other than its owner names both, each cut
+    /// to the bound (#477).
+    #[test]
+    fn sign_index_as_bounds_both_owners() {
+        let long = long_did("web");
+        let mut index = verify(&feed().index, &feed().atoms).unwrap().index;
+        let err = sign_index_as(&index, &alice(), &resolved_as(&long)).unwrap_err().to_string();
+        assert!(err.contains(&format!("the index belongs to `{}`", alice().did().as_str())), "{err}");
+        assert_bounded(&err, &long);
+
+        index.owner.clone_from(&long);
+        let err = sign_index(&index, &alice()).unwrap_err().to_string();
+        assert!(err.ends_with(&format!("not `{}`", alice().did().as_str())), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// An atom issued by someone other than the feed's owner names both,
+    /// each cut to the bound (#477).
+    #[test]
+    fn a_foreign_atom_error_is_bounded() {
+        let long = long_did("web");
+        let mut atom = signed(&alice(), "https://a.example");
+        atom["issuer"] = json!(long);
+        let err = build(&[atom], &alice(), at()).unwrap_err().to_string();
+        assert!(err.contains(&format!("not the feed owner `{}`", alice().did().as_str())), "{err}");
+        assert_bounded(&err, &long);
+
+        let err = build_as(&[signed(&alice(), "https://a.example")], &alice(), &resolved_as(&long), at())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("issued by `{}`", alice().did().as_str())), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// A duplicate key in an atoms line is named cut to the bound, by
+    /// `crate::json` itself (#477).
+    #[test]
+    fn a_long_duplicate_key_in_an_atoms_line_is_cut() {
+        let long = "k".repeat(10_000);
+        let atoms = feed().atoms.replacen('{', &format!(r#"{{"{long}":1,"{long}":2,"#), 1);
+        let index =
+            resigned(&alice(), |doc| doc["credentialSubject"]["atomsDigest"] = json!(digest(&atoms).to_string()));
+        let err = verify(&index, &atoms).unwrap_err().to_string();
+        assert!(err.contains("atoms.ndjson line 1") && err.contains("duplicate key `kkk"), "{err}");
+        assert_bounded(&err, &long);
+    }
+
+    /// A long `did:key` issuer whose parse error quotes only its multibase
+    /// (`z…`, without `did:key:`): the error is cut to the bound as a whole,
+    /// not echoed in full (#477).
+    #[test]
+    fn index_parse_errors_bound_a_did_key_whose_error_quotes_part_of_it() {
+        let multibase = format!("z{}", "o".repeat(10_000));
+        let long = format!("did:key:{multibase}");
+        let whole = long.parse::<Did>().unwrap_err().to_string();
+        assert!(whole.contains(&format!("`{multibase}`")) && !whole.contains(&long), "{whole}");
+        let err = owner(&owned_by(&long)).unwrap_err().to_string();
+        assert!(err.contains("`issuer`: "), "{err}");
+        assert!(!err.contains(&multibase), "echoed whole: {} chars", err.len());
+        assert_bounded(&err, &whole);
     }
 }
