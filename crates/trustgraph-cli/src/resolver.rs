@@ -2613,6 +2613,7 @@ mod tests {
         assert_says_forget_and_not_restore(&did, &err);
         assert!(!err.contains("`chmod go-w` it, after"), "the refusal's remedy keeps the entry: {err}");
         assert!(!err.contains("--log"), "a given log guards nothing after forget: {err}");
+        assert!(!err.contains("chmod"), "no remedy that keeps the entry, however io.rs words it: {err}");
     }
 
     /// #484, S-2: so does a refused `did:webvh` entry another user owns.
