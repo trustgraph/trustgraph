@@ -221,6 +221,8 @@ fn check_identifier(field: &str, s: &str) -> Result<()> {
         return Err(Error::InvalidAtom(format!("{field} must not contain whitespace or control characters")));
     }
     if !is_absolute_uri(s) {
+        // A signed credential's source or target can be any length (#475).
+        let s = crate::did::bounded(s);
         return Err(Error::InvalidAtom(format!(
             "{field} `{s}` is not an absolute URI (such as did:key:z6Mk…, https://example.com or urn:isbn:…)"
         )));
@@ -371,5 +373,23 @@ mod tests {
         assert!(tagged.matches_topic("programming, elixir"));
         assert!(!tagged.matches_topic("rust"));
         assert!(!atom().matches_topic("rust"));
+    }
+
+    /// A signed credential's source or target can be any length: a refusal
+    /// echoes it cut to its first `MAX_ECHO_CHARS` characters (#475).
+    #[test]
+    fn identifier_errors_bound_a_long_identifier() {
+        use crate::did::MAX_ECHO_CHARS;
+        let long = "x".repeat(10_000);
+        let cut: String = long.chars().take(MAX_ECHO_CHARS).collect();
+        for (field, atom) in [("source", TrustAtom::new(&long, "b:b")), ("target", TrustAtom::new("a:a", &long))] {
+            let err = atom.validate().unwrap_err().to_string();
+            assert!(err.contains(&format!("{field} `{cut}…` is not an absolute URI")), "{err}");
+            assert!(!err.contains(&long), "echoed whole: {} chars", err.len());
+            assert!(err.chars().count() < 3 * MAX_ECHO_CHARS, "{} chars", err.chars().count());
+        }
+        // A short one is echoed whole.
+        let err = TrustAtom::new("nope", "b:b").validate().unwrap_err().to_string();
+        assert!(err.contains("source `nope` is not an absolute URI"), "{err}");
     }
 }

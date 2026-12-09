@@ -47,7 +47,7 @@ impl Value {
     pub fn new(decimal: Decimal) -> Result<Self> {
         let rounded = decimal.round_dp_with_strategy(DECIMAL_PLACES, RoundingStrategy::MidpointAwayFromZero);
         if rounded > Decimal::ONE || rounded < Decimal::NEGATIVE_ONE {
-            return Err(invalid(decimal.to_string(), "must be in the range -1..=1"));
+            return Err(invalid(&decimal.to_string(), "must be in the range -1..=1"));
         }
         Ok(Self(rounded.normalize()))
     }
@@ -61,10 +61,10 @@ impl Value {
     /// within the scale.
     pub fn from_scale(rating: Decimal, worst: Decimal, best: Decimal) -> Result<Self> {
         if worst >= best {
-            return Err(invalid(format!("{worst}..={best}"), "scale must have worst < best"));
+            return Err(invalid(&format!("{worst}..={best}"), "scale must have worst < best"));
         }
         if rating < worst || rating > best {
-            return Err(invalid(rating.to_string(), "rating is outside its scale"));
+            return Err(invalid(&rating.to_string(), "rating is outside its scale"));
         }
         Self::new((rating - worst) / (best - worst))
     }
@@ -88,7 +88,7 @@ impl Value {
     ///
     /// Returns [`Error::InvalidValue`] if `f` is not finite or outside `-1..=1`.
     pub fn from_f64(f: f64) -> Result<Self> {
-        let decimal = Decimal::from_f64_retain(f).ok_or_else(|| invalid(f.to_string(), "not a finite number"))?;
+        let decimal = Decimal::from_f64_retain(f).ok_or_else(|| invalid(&f.to_string(), "not a finite number"))?;
         Self::new(decimal)
     }
 
@@ -102,7 +102,7 @@ impl Value {
     pub fn parse_canonical(s: &str) -> Result<Self> {
         let value: Self = s.parse()?;
         if value.to_string() != s {
-            return Err(invalid(s.to_owned(), "not in canonical form (e.g. `0.9`, `-1`, `0`)"));
+            return Err(invalid(s, "not in canonical form (e.g. `0.9`, `-1`, `0`)"));
         }
         Ok(value)
     }
@@ -114,8 +114,10 @@ impl Value {
     }
 }
 
-fn invalid(input: String, reason: &'static str) -> Error {
-    Error::InvalidValue { input, reason }
+/// The error for `input`, cut to its first `MAX_ECHO_CHARS` characters: a
+/// signed credential carries its value as text of any length (#475).
+fn invalid(input: &str, reason: &'static str) -> Error {
+    Error::InvalidValue { input: crate::did::bounded(input).into_owned(), reason }
 }
 
 impl FromStr for Value {
@@ -134,9 +136,9 @@ impl FromStr for Value {
                 && frac.is_none_or(|f| f.bytes().all(|b| b.is_ascii_digit()))
         };
         if !well_formed {
-            return Err(invalid(s.to_owned(), "not a decimal number"));
+            return Err(invalid(s, "not a decimal number"));
         }
-        let decimal = Decimal::from_str(s).map_err(|_| invalid(s.to_owned(), "not a decimal number"))?;
+        let decimal = Decimal::from_str(s).map_err(|_| invalid(s, "not a decimal number"))?;
         Self::new(decimal)
     }
 }
@@ -310,5 +312,44 @@ mod tests {
         assert!(v("0.1").is_positive());
         assert!(!Value::ZERO.is_positive());
         assert!(!v("-0.1").is_positive());
+    }
+
+    /// `long` is echoed in `err` only as its first `MAX_ECHO_CHARS`
+    /// characters and `…`, so the error stays short (#475).
+    fn assert_bounded(err: &Error, long: &str) {
+        use crate::did::MAX_ECHO_CHARS;
+        let Error::InvalidValue { input, .. } = err else { panic!("{err}") };
+        let cut: String = long.chars().take(MAX_ECHO_CHARS).collect();
+        assert_eq!(*input, format!("{cut}…"));
+        let err = err.to_string();
+        assert!(!err.contains(long), "echoed whole: {} chars", err.len());
+        assert!(err.chars().count() < 3 * MAX_ECHO_CHARS, "{} chars", err.chars().count());
+    }
+
+    /// A signed credential carries its value as text, of any length: each
+    /// refusal of it echoes the text cut to the bound (#475).
+    #[test]
+    fn errors_bound_a_long_value() {
+        // Not a decimal number.
+        let long = "x".repeat(10_000);
+        let err = long.parse::<Value>().unwrap_err();
+        assert!(err.to_string().contains("not a decimal number"), "{err}");
+        assert_bounded(&err, &long);
+
+        // Well formed, but too many digits for a decimal.
+        let long = "9".repeat(10_000);
+        let err = long.parse::<Value>().unwrap_err();
+        assert!(err.to_string().contains("not a decimal number"), "{err}");
+        assert_bounded(&err, &long);
+
+        // A value, but not written canonically.
+        let long = format!("0.9{}", "0".repeat(10_000));
+        let err = Value::parse_canonical(&long).unwrap_err();
+        assert!(err.to_string().contains("not in canonical form"), "{err}");
+        assert_bounded(&err, &long);
+
+        // A short input is echoed whole.
+        let err = "nope".parse::<Value>().unwrap_err();
+        assert!(err.to_string().starts_with("invalid trust value `nope`"), "{err}");
     }
 }
