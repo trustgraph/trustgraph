@@ -186,10 +186,18 @@ A `witness` parameter may list at most 256 witnesses
 (`webvh::MAX_WITNESSES`); a log that lists more is rejected, and the error
 names the limit. Approvals from keys that are not witnesses are ignored
 without checking their signatures, so the witness check costs time linear in
-the size of `did.jsonl` and `did-witness.json`. Versions share the
-`updateKeys`, `nextKeyHashes`, `watchers` and `witness` they inherit rather
-than copying them, and signers and pre-rotation commitments are looked up in
-sets, so a long list set once does not add to the cost of every later entry.
+the size of `did.jsonl` and `did-witness.json`.
+
+The other parameter lists are capped too, so core bounds a hostile log
+whatever its caller: `updateKeys` at 4,096 keys (`webvh::MAX_UPDATE_KEYS`),
+`nextKeyHashes` at 131,072 hashes (`webvh::MAX_NEXT_KEY_HASHES`) and
+`watchers` at 131,072 URLs (`webvh::MAX_WATCHERS`). The spec bounds none of
+them. A log with a longer list is rejected, and the error names the limit.
+The `trust` CLI's 8 MiB limit per fetched log is the outer bound. Versions
+share the `updateKeys`, `nextKeyHashes`, `watchers` and `witness` they
+inherit rather than copying them, and signers and pre-rotation commitments
+are looked up in sets, so a long list set once does not add to the cost of
+every later entry.
 
 Two vectors in the DIF test suite and in didwebvh-ts disagree with the spec
 text, and `trust` (like didwebvh-rs) rejects them:
