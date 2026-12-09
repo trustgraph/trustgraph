@@ -277,16 +277,23 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   the log again, or `trust did resolve DID --log did.jsonl` loads the one
   you trust.
 - Each DID is looked up at most once per run, and the outcome is
-  remembered until the command exits, even when it can't be cached (an
-  unwritable cache, or a `did:webvh` with `ttl: 0`). So many credentials
-  from one issuer cost one fetch, and an unreachable issuer one timeout.
-  The DID documents one run resolves may total at most 16 MiB as JSON
+  remembered until the command exits (unless the limit below drops it),
+  even when it can't be cached (an unwritable cache, or a `did:webvh`
+  with `ttl: 0`). So many credentials from one issuer cost one fetch, and
+  an unreachable issuer one timeout.
+  The DID documents one run keeps may total at most 16 MiB as JSON
   (two documents at the 8 MiB limit); for a `did:webvh` that counts every
   version of its log, with its parameters (such as `watchers`) and
-  witnesses. Each is kept until the command exits, and takes many times
-  its size in memory. A lookup that would pass
-  that fails, saying so, so a host can't make one run hold an unbounded
-  number of large documents; verify such credentials in another run. An
+  witnesses. A parsed document takes many times its size in memory, so a
+  host can't make one run hold an unbounded number of large documents: a
+  lookup that would pass the limit drops the documents kept longest (and
+  their indexes, below) until it fits, and a dropped DID is looked up
+  again when next used (offline, read from the cache again). A document
+  that alone passes the limit is kept alone. The limit never fails a
+  lookup, so a large document can't make a run skip an honest issuer, or
+  ignore its `replaces`; under that pressure a run reads the cache (or,
+  when it can't be cached, the network) more often, and is
+  slower. An
   error that repeats part of a served `did.json` (its `id`, or a duplicate
   key) repeats at most 100 characters of it.
   From the second signature checked against one of an issuer's documents
