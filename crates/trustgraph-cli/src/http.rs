@@ -128,10 +128,17 @@ pub fn read_body(response: &mut ureq::http::Response<ureq::Body>, limit: u64) ->
     String::from_utf8(bytes).map_err(|err| anyhow!("the response body is not UTF-8: {err}"))
 }
 
+/// The most characters of a `ureq` error's text that [`error`] keeps.
+const MAX_ERROR_CHARS: usize = 1024;
+
 /// Turns a `ureq` error into one for people: a stall reads `timed out (the
 /// server stalled for <n> s)`, a spent total `timed out (the whole fetch
 /// took too long)`, and any other spent `ureq` budget `timed out (<the
-/// step's name>)`.
+/// step's name>)`. Any other error's text is cut to its first
+/// [`MAX_ERROR_CHARS`] characters and `…`: some carry what the server sent,
+/// such as a malformed `Location` header of tens of KB, which a resolver
+/// would print for every credential of that issuer and keep to exit
+/// (#484, S-3).
 pub fn error(err: ureq::Error) -> anyhow::Error {
     match err {
         ureq::Error::Timeout(ureq::Timeout::PerRead | ureq::Timeout::PerWrite) => {
@@ -141,7 +148,13 @@ pub fn error(err: ureq::Error) -> anyhow::Error {
         }
         ureq::Error::Timeout(ureq::Timeout::Global) => anyhow!("timed out (the whole fetch took too long)"),
         ureq::Error::Timeout(reason) => anyhow!("timed out ({reason})"),
-        other => anyhow::Error::new(other),
+        other => {
+            let text = format!("{:#}", anyhow::Error::new(other));
+            match text.char_indices().nth(MAX_ERROR_CHARS) {
+                None => anyhow!(text),
+                Some((end, _)) => anyhow!("{}…", &text[..end]),
+            }
+        }
     }
 }
 
@@ -176,6 +189,16 @@ mod tests {
             let err = parse(Some(value)).expect_err(value).to_string();
             assert!(err.contains("TRUST_HTTP_TIMEOUT must be a whole number of seconds"), "{value}: {err}");
         }
+    }
+
+    /// #484, S-3: an error's text is cut to [`MAX_ERROR_CHARS`] characters
+    /// and `…`; a short one is kept whole.
+    #[test]
+    fn a_long_error_text_is_cut() {
+        let long = format!("{}", error(ureq::Error::BadUri("é".repeat(60_000))));
+        assert_eq!(long.chars().count(), MAX_ERROR_CHARS + 1, "{}", &long[..200]);
+        assert!(long.starts_with("bad uri: éé") && long.ends_with("é…"), "{}", &long[..200]);
+        assert_eq!(error(ureq::Error::BadUri("x".into())).to_string(), "bad uri: x");
     }
 
     /// A body source that fails if read: `read_body` must stop before it.
