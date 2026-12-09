@@ -31,7 +31,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -143,6 +143,64 @@ fn refused_in_place(meta: impl Borrow<std::io::Result<fs::Metadata>>) -> bool {
         Ok(meta) => meta.is_file(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+/// What to do about the refused `did:webvh` cache entry of `did` at
+/// `path`, a regular file whose `lstat` is `meta` ([`Resolver::cache_file`]).
+/// Only when the caller owns the entry and no one else can write it
+/// ([`crate::io::check_owner`]; always, elsewhere than Unix) is its content
+/// the caller's (the refusal is, say, a second link): then restoring it
+/// keeps the log it must extend. Otherwise another user may have written
+/// it, and putting it back would keep their log as that floor (#484, S-2).
+fn refused_entry_advice(did: &str, path: &Path, meta: &fs::Metadata) -> String {
+    if entry_is_ours(path, meta) {
+        format!(
+            "{did}: its cached log was refused, and it is the log any new one must extend, so it is not replaced; \
+             fix what the refusal names and restore the entry as one file you own (move it aside, check it, and \
+             copy it back), which keeps that log. `trust did forget {did}` also clears this, but it drops the \
+             rollback protection for {did}: the next lookup trusts whatever log its host serves"
+        )
+    } else {
+        format!(
+            "{did}: its cached log was refused, and it is the log any new one must extend, so it is not replaced; \
+             another user owns the entry or can write it, so its content may be theirs and must not be put back. \
+             Remove it with `trust did forget {did}`, then resolve {did} again: forgetting drops the rollback \
+             protection for {did}, so that lookup trusts whatever log its host serves"
+        )
+    }
+}
+
+/// Whether the refused cache entry at `path`, whose `lstat` is `meta`, is
+/// the caller's: owned by them, and no one else can write it
+/// ([`crate::io::check_owner`]; always, elsewhere than Unix).
+fn entry_is_ours(path: &Path, meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        crate::io::check_owner(path, meta).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, meta);
+        true
+    }
+}
+
+/// The remedy [`crate::io::check_owner`] ends its refusal of a group- or
+/// world-writable file with. It keeps the file's content.
+const CHMOD_REMEDY: &str = "; `chmod go-w` it, after checking it";
+
+/// The error for the refused `did:webvh` cache entry of `did` at `path`
+/// (see [`refused_entry_advice`]), from the refusal `refusal`. When the
+/// entry is not the caller's, the refusal's own `chmod go-w` remedy is
+/// left out: it would keep content another user may have written as the
+/// log every later one must extend (#484, S-2).
+fn refused_entry_error(did: &str, path: &Path, meta: &fs::Metadata, refusal: anyhow::Error) -> anyhow::Error {
+    let advice = refused_entry_advice(did, path, meta);
+    if entry_is_ours(path, meta) {
+        return refusal.context(advice);
+    }
+    let reason = format!("{refusal:#}").replace(CHMOD_REMEDY, "");
+    anyhow!("{advice}: {reason}")
 }
 
 /// `s` for an error message: whole if it has at most [`MAX_ECHO_CHARS`]
@@ -702,11 +760,15 @@ impl Resolver {
     /// another user's hard link to it is refused, and they need no write
     /// access to `cache/did/` to make one). The lookup fails instead, with
     /// the refusal and what to do: nothing is fetched, and the entry is not
-    /// replaced. The error says to restore the entry as one file, which
-    /// keeps that log; `trust did forget` drops the floor (#468, S-1), so it
-    /// is named only with that caveat. A log given with `--log` is not named:
-    /// the host's log replaces it ([`Self::add_webvh_log`]), so it guards
-    /// nothing here. An entry whose kind `lstat` cannot
+    /// replaced. When the caller owns the entry and no one else can write
+    /// it (so the refusal is a second link), the error says to restore the
+    /// entry as one file, which keeps that log; `trust did forget` drops the
+    /// floor (#468, S-1), so it is named only with that caveat. Otherwise
+    /// the entry's content may be another user's, and the error says not to
+    /// put it back but to forget it, with that caveat
+    /// ([`refused_entry_advice`], #484, S-2). A log given with `--log` is not
+    /// named as a way to keep the entry: the host's log replaces it
+    /// ([`Self::add_webvh_log`]), so it guards nothing here. An entry whose kind `lstat` cannot
     /// tell fails the lookup too ([`refused_in_place`], #468, S-4). An
     /// entry that does not parse is only stale, and a
     /// `did:webvh` entry with no `served` field was written before #408, and
@@ -730,23 +792,20 @@ impl Resolver {
                 // entry gone and name the directory for it.
                 let lstat = is_webvh(did).then(|| fs::symlink_metadata(&path));
                 if let Some(lstat) = lstat.filter(|lstat| refused_in_place(lstat)) {
-                    // `lstat` fails when it cannot search `cache/did`: the
-                    // cause is the directory, not the entry (#468, S-4).
-                    if let Err(cause) = lstat {
-                        let cache_dir = self.cache_dir.display();
-                        return Err(e.context(format!(
-                            "{did}: its cached log was refused, and it is the log any new one must extend, so it \
-                             is not replaced; the cause is the cache directory {cache_dir}, which cannot be read \
-                             ({cause}): make it a directory you own and can read, and the entry in it is read again"
-                        )));
-                    }
-                    return Err(e.context(format!(
-                        "{did}: its cached log was refused, and it is the log any new one must extend, so it is \
-                         not replaced; fix what the refusal names and restore the entry as one file you own (move \
-                         it aside, check it, and copy it back), which keeps that log. `trust did forget {did}` \
-                         also clears this, but it drops the rollback protection for {did}: the next lookup trusts \
-                         whatever log its host serves"
-                    )));
+                    return Err(match lstat {
+                        Ok(meta) => refused_entry_error(did, &path, &meta, e),
+                        // `lstat` fails when it cannot search `cache/did`: the
+                        // cause is the directory, not the entry (#468, S-4).
+                        Err(cause) => {
+                            let cache_dir = self.cache_dir.display();
+                            e.context(format!(
+                                "{did}: its cached log was refused, and it is the log any new one must extend, so \
+                                 it is not replaced; the cause is the cache directory {cache_dir}, which cannot be \
+                                 read ({cause}): make it a directory you own and can read, and the entry in it is \
+                                 read again"
+                            ))
+                        }
+                    });
                 }
                 if self.cache_refused.borrow_mut().insert(did.to_owned()) {
                     warn(&format!("not using the cached copy of {did}: {e:#}"));
@@ -1381,6 +1440,13 @@ mod tests {
     /// Serves `body` for every GET on a loopback port, for as long as the
     /// test runs, and returns its origin.
     fn serve(body: String) -> String {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        serve_raw([head.into_bytes(), body.into_bytes()].concat())
+    }
+
+    /// Answers every GET on a loopback port with `response`, status line and
+    /// headers included, for as long as the test runs, and returns its origin.
+    fn serve_raw(response: Vec<u8>) -> String {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1392,11 +1458,29 @@ mod tests {
                 while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
                     line.clear();
                 }
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body.as_bytes()));
+                let _ = stream.write_all(&response);
             }
         });
         origin
+    }
+
+    /// #484, S-3: a host that answers with a redirect whose `Location` is
+    /// 60 KB and malformed fails the lookup with an error of at most a few
+    /// KB, which the memo keeps and gives again: not the header whole.
+    #[test]
+    fn a_long_malformed_location_is_not_echoed_whole() {
+        let tmp = tempdir().unwrap();
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        let mut response = b"HTTP/1.1 302 Found\r\nLocation: /".to_vec();
+        response.extend(std::iter::repeat_n(0xFF, 60_000));
+        response.extend(b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let mut resolver = Resolver::new(&home, false).unwrap();
+        resolver.origin_override = Some(serve_raw(response));
+        for lookup in ["first", "memoised"] {
+            let err = format!("{:#}", resolver.resolve("did:web:example.com").unwrap_err());
+            assert!(err.contains("location header is malformed"), "{lookup}: {err}");
+            assert!(err.len() < 4 * 1024 && err.ends_with('…'), "{lookup}: {} bytes", err.len());
+        }
     }
 
     /// A lookup that refetches a cached `did:webvh` log verifies the cached
@@ -2493,6 +2577,61 @@ mod tests {
             )),
             "{err}"
         );
+    }
+
+    /// The DID of a cached `did:webvh` log, and the error a lookup of it
+    /// with the cache only gives once `refuse` makes its entry refused.
+    #[cfg(all(test, unix))]
+    fn offline_refusal(refuse: impl FnOnce(&Path)) -> (String, String) {
+        let (tmp, h) = (tempdir().unwrap(), history());
+        let home = Home::new(Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(h.served(&home, &h.v2), h.id(&h.v2));
+        refuse(&Resolver::new(&home, true).unwrap().cache_path(&h.did));
+        let err = format!("{:#}", Resolver::new(&home, true).unwrap().resolve(&h.did).unwrap_err());
+        (h.did.clone(), err)
+    }
+
+    /// The advice for an entry another user may have written: forget it,
+    /// and never put it back (#484, S-2).
+    #[cfg(all(test, unix))]
+    fn assert_says_forget_and_not_restore(did: &str, err: &str) {
+        assert!(err.contains("its cached log was refused"), "{err}");
+        assert!(err.contains("its content may be theirs and must not be put back"), "{err}");
+        assert!(err.contains(&format!("Remove it with `trust did forget {did}`")), "{err}");
+        assert!(err.contains(&format!("forgetting drops the rollback protection for {did}")), "{err}");
+        assert!(!err.contains("copy it back") && !err.contains("which keeps that log"), "{err}");
+    }
+
+    /// #484, S-2: a refused `did:webvh` entry that others can write may
+    /// hold another user's log, so the error does not say to restore it.
+    #[cfg(unix)]
+    #[test]
+    fn a_group_writable_webvh_entry_says_to_forget_it_not_restore_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (did, err) = offline_refusal(|path| fs::set_permissions(path, fs::Permissions::from_mode(0o664)).unwrap());
+        assert!(err.contains("group- or world-writable"), "{err}");
+        assert_says_forget_and_not_restore(&did, &err);
+        assert!(!err.contains("`chmod go-w` it, after"), "the refusal's remedy keeps the entry: {err}");
+        assert!(!err.contains("--log"), "a given log guards nothing after forget: {err}");
+        assert!(!err.contains("chmod"), "no remedy that keeps the entry, however io.rs words it: {err}");
+    }
+
+    /// #484, S-2: so does a refused `did:webvh` entry another user owns.
+    /// A whole lookup would refuse the cache directories first, so this
+    /// asks for the advice alone, acting as another user
+    /// ([`crate::io::AsUser`]); as the owner, the advice is to restore it.
+    #[cfg(unix)]
+    #[test]
+    fn a_webvh_entry_another_user_owns_says_to_forget_it_not_restore_it() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("entry.json");
+        write(&path, "{}").unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let did = "did:webvh:QmScid:example.com";
+        let own = refused_entry_advice(did, &path, &meta);
+        assert!(own.contains("restore the entry as one file you own") && own.contains("which keeps that log"), "{own}");
+        let _other = crate::io::AsUser::other();
+        assert_says_forget_and_not_restore(did, &refused_entry_advice(did, &path, &meta));
     }
 
     /// #468, S-4: a refused `did:webvh` entry fails the lookup when it is a

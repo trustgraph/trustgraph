@@ -249,13 +249,21 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   owner, its mode, another hard link) is not skipped: it may hold the log a
   new one must extend (see below), so the lookup fails with an error naming
   the file: nothing is fetched, and the entry is not replaced. So does an
-  entry whose kind can't be read. Check the file, and restore it as one file
-  you own (move it aside and copy it back): that keeps the log, and the
-  rollback protection it gives. `trust did forget DID` also clears the
-  error, but it drops that protection: the next lookup trusts whatever log
-  the host serves. Restoring the entry is the only way to keep it: a log
+  entry whose kind can't be read. The error's advice depends on why. When
+  you own the entry and no one else can write it, its content is still yours
+  (the refusal is another hard link, say): check the file, and restore it
+  as one file you own (move it aside and copy it back): that keeps the log,
+  and the rollback protection it gives. `trust did forget DID` also clears
+  the error, but it drops that protection: the next lookup trusts whatever
+  log the host serves. Restoring the entry is the only way to keep it: a log
   given with `trust did resolve DID --log FILE` first does not, as the
-  domain's log replaces it (see below). The lookup is not tried again in
+  domain's log replaces it (see below). When another user owns the entry,
+  or others can write it, its content may be theirs (a fork log, signed
+  with a key the DID rotated out), and putting it back would keep their log
+  as the one every later log must extend. Then the error says not to put it
+  back (nor to `chmod go-w` it, which would keep it too): remove it with
+  `trust did forget DID`, and resolve the DID again, knowing the rollback
+  protection is gone. The lookup is not tried again in
   that run. A `did:webvh` entry written by a development build from before
   the cache recorded the log its domain served is ignored, and the DID
   fetched again.
