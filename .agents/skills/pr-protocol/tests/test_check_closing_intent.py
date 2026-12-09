@@ -50,6 +50,12 @@ if _FIELDS == "closingIssuesReferences":
         if counter:
             open(counter, "w").write(str(n + 1))
 
+# #129: the repo's default branch, read to decide whether the forge channel
+# exists at all. FAKE_GH_DEFAULT="" serves an empty read.
+if args[:2] == ["repo", "view"]:
+    answer(json.dumps({"defaultBranchRef": {
+        "name": os.environ.get("FAKE_GH_DEFAULT", "main")}}))
+
 if args[:2] == ["pr", "view"]:
     answer(json.dumps({
         # The forge's OWN parse of the body, served independently of the body
@@ -59,7 +65,7 @@ if args[:2] == ["pr", "view"]:
             {"number": int(n)} for n in closing_raw.split() if n],
         "body": os.environ.get("FAKE_GH_BODY", ""),
         "headRefName": "feature",
-        "baseRefName": "main",
+        "baseRefName": os.environ.get("FAKE_GH_BASE", "main"),
     }))
 sys.exit(0)
 '''
@@ -94,12 +100,14 @@ def harness(tmp_path):
     git("push", "-q", "origin", "main")
 
     def run(*, commits=(), body="", closing="", expect=None, fail="",
-            stale_calls=0, retry_sleep="0"):
+            stale_calls=0, retry_sleep="0", base="main", default="main"):
         git("checkout", "-q", "-B", "feature", "main")
         for i, msg in enumerate(commits):
             (repo / f"c{i}").write_text("y")
             git("add", f"c{i}")
             git("commit", "-qm", msg)
+        if base != "main":
+            git("push", "-q", "-f", "origin", f"main:{base}")
         git("push", "-q", "-f", "origin", "feature")
         git("checkout", "-q", "main")
 
@@ -108,7 +116,8 @@ def harness(tmp_path):
                    FAKE_GH_BODY=body, FAKE_GH_CLOSING=closing,
                    FAKE_GH_CLOSING_STALE_CALLS=str(stale_calls),
                    FAKE_GH_CALL_COUNTER=str(tmp_path / "gh-closing.count"),
-                   CHECK_CLOSING_RETRY_SLEEP=retry_sleep)
+                   CHECK_CLOSING_RETRY_SLEEP=retry_sleep,
+                   FAKE_GH_BASE=base, FAKE_GH_DEFAULT=default)
         if fail:
             env["FAKE_GH_FAIL"] = fail
         else:
@@ -405,3 +414,56 @@ def test_a_genuinely_empty_forge_read_pays_the_same_retries_and_still_reports_co
 def test_a_non_empty_forge_read_is_never_retried(harness):
     r = harness(body="Closes #406", closing="406", commits=("a plain subject",))
     assert "RETRY" not in r.stdout, r.stdout
+
+
+# ── #129: off the default branch there is no forge channel ──────────────────
+# GitHub fills `closingIssuesReferences` only on a PR into the repo's default
+# branch. A fleet PR into `next` read `[]` there whatever its body said, and
+# this check FAILed every one of them (#120, #127).
+
+def test_a_pr_into_a_non_default_base_judges_on_the_body_not_the_empty_forge(harness):
+    r = harness(body="Closes #406", closing="", commits=("a plain subject",),
+                base="next", expect="406")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "forge     n/a" in r.stdout, r.stdout
+    assert "next is not the default branch main" in r.stdout, r.stdout
+    assert "closes    406" in r.stdout, r.stdout
+    assert "RETRY" not in r.stdout, r.stdout  # no forge read to wait on
+
+
+def test_off_the_default_branch_a_commit_closing_past_the_body_still_fails(harness):
+    r = harness(body="Closes #406", closing="", base="next",
+                commits=("a subject\n\nCloses #710",))
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "MISMATCH" in r.stdout and "710" in r.stdout, r.stdout
+
+
+def test_off_the_default_branch_expect_still_binds(harness):
+    r = harness(body="Refs #406", closing="", base="next", expect="406")
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "EXPECTED" in r.stdout, r.stdout
+
+
+def test_into_the_default_branch_a_missing_forge_link_still_fails(harness):
+    # The fleet base differs from the default, but THIS PR targets the
+    # default: the forge channel applies, retries, and its absence fails.
+    r = harness(body="Closes #406", closing="", base="main", default="main",
+                commits=("a subject\n\nCloses #406",), expect="406",
+                stale_calls=99)
+    assert r.stdout.count("RETRY") == 3, r.stdout
+    assert "forge     no closing reference" in r.stdout, r.stdout
+    assert r.returncode == 1, (r.stdout, r.stderr)
+
+
+def test_a_failed_default_branch_read_is_exit_2(harness):
+    r = harness(body="Closes #406", closing="406", fail="defaultBranchRef")
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "RESULT: OK" not in r.stdout, r.stdout
+    assert "default branch" in r.stderr, r.stderr
+
+
+def test_an_empty_default_branch_read_is_exit_2_not_a_guess(harness):
+    r = harness(body="Closes #406", closing="", base="next", default="")
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "RESULT: OK" not in r.stdout, r.stdout
+    assert "default branch" in r.stderr, r.stderr

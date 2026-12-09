@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "lib": ["es2022"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext"
+  },
+  "files": ["types-wasm-node.cts", "types-wasm-node.mts"]
+}

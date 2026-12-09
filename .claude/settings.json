@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/pr-protocol/scripts/aos-guard-rm.py\"", "timeout": 5 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Skill", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/pr-protocol/scripts/aos-seat-hook.py\" skill", "timeout": 5 }] }
+    ],
+    "UserPromptExpansion": [
+      { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/pr-protocol/scripts/aos-seat-hook.py\" expansion", "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/pr-protocol/scripts/aos-seat-hook.py\" stop", "timeout": 15 }] }
+    ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/pr-protocol/scripts/aos-seat-hook.py\" pre-compact", "timeout": 5 }] }
+    ],
+    "SessionStart": [
+      { "matcher": "compact", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/pr-protocol/scripts/aos-seat-hook.py\" session-compact", "timeout": 5 }] }
+    ]
+  }
+}

@@ -1,0 +1,255 @@
+name: CI
+
+# Job names are the check names the PR fleet waits on (AOS_CI_CHECKS_DEFAULT in
+# .aos-pr-skills.env): keep them free of spaces. The lint job fails when the
+# two differ (scripts/check-ci-checks.sh). Steps that test the code are
+# named "Suite: ..." (AOS_SUITE_STEP_PREFIX); a red elsewhere is setup, and the
+# merger re-runs it once. No label event runs this workflow: a skipped run would
+# replace the green results for those check names (#48). The `ci-signoff` label
+# starts it through workflow_dispatch on the PR's head (ci-signoff.yml).
+on:
+  push:
+    branches: [main, next]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels that PR's older run. Every other run (a push to
+# main or next, the ci-signoff dispatch) gets a group of its own, keyed by its
+# run id, so nothing cancels it or holds it pending: GitHub cancels a pending
+# run in a group even with cancel-in-progress false.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: "Suite: rustfmt"
+        run: cargo fmt --all --check
+      - name: "Suite: clippy"
+        run: cargo clippy --workspace --all-targets --locked
+      - name: "Suite: clippy, core alone, default features (no randomness)"
+        run: cargo clippy -p trustgraph-core --all-targets --locked
+      - name: "Suite: rustdoc"
+        run: cargo doc --workspace --no-deps --locked
+      - name: "Suite: rustdoc, core alone, default features (no randomness)"
+        run: cargo doc -p trustgraph-core --no-deps --locked
+      - name: "Suite: trustgraph-core does no I/O"
+        run: scripts/check-core-purity.sh
+      - name: "Suite: shellcheck"
+        run: shellcheck install.sh scripts/*.sh scripts/test/*.sh
+      - name: "Suite: CI check names match AOS_CI_CHECKS_DEFAULT"
+        run: scripts/check-ci-checks.sh
+      - name: "Suite: check-ci-checks.sh fixture tests"
+        run: scripts/test/test_check_ci_checks.sh
+      - name: "Suite: every workflow action is pinned to a commit SHA"
+        run: scripts/check-action-pins.sh
+      - name: "Suite: check-action-pins.sh fixture tests"
+        run: scripts/test/test_check_action_pins.sh
+
+  test:
+    name: test-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: "Suite: cargo test"
+        if: matrix.os != 'ubuntu-latest'
+        run: cargo test --workspace --locked
+      # Ubuntu runs the tests under umask 002, so a test whose setup makes a
+      # home file or directory group-writable fails here, not only for a
+      # developer on umask 002 (#472). The umask 022 runs stay: macOS here,
+      # and the msrv and coverage jobs. Windows has no umask.
+      - name: "Suite: cargo test (umask 002)"
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          umask 002
+          echo "umask $(umask)"
+          cargo test --workspace --locked
+
+  deny:
+    name: deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: "Suite: cargo deny"
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check  # deny.toml: licenses, advisories, bans, sources
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-llvm-cov
+      # The wasm and node wrappers are tested from JavaScript (jobs below).
+      - name: "Suite: coverage"
+        run: cargo llvm-cov --workspace --exclude trustgraph-wasm --exclude trustgraph-node --locked --lcov --output-path lcov.info
+      - run: cargo llvm-cov report --html --output-dir coverage
+      - name: Summary
+        run: |
+          {
+            echo '## Coverage'
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage/html/
+
+  msrv:
+    name: msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@33280e014b87ec2afd73c872fdd38a9ebebf4df9 # 1.85
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: "Suite: clippy"
+        run: cargo clippy --workspace --all-targets --locked
+      - name: "Suite: cargo test"
+        run: cargo test --workspace --locked
+
+  wasm:
+    name: wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        run: |
+          version=$(scripts/wasm-bindgen-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      # pnpm's version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc  # latest LTS
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: "Suite: clippy (wasm32)"
+        run: cargo clippy --target wasm32-unknown-unknown -p trustgraph-core -p trustgraph-wasm --locked
+      - name: "Suite: build the WebAssembly package (size budget)"
+        run: scripts/build-wasm-package.sh
+      - name: "Suite: smoke test (node build)"
+        run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
+      - name: "Suite: smoke test (web build)"
+        run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/web/trustgraph_wasm.js
+      - name: "Suite: interop with @digitalbazaar/vc (eddsa-jcs-2022, JSON-LD safe mode, JSON Schema)"
+        run: node tests/js/interop.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
+      - name: "Suite: TypeScript types"
+        run: pnpm run typecheck
+      - name: "Suite: exports match bindings/trustgraph.d.ts (node and web builds)"
+        run: node tests/js/exports.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs target/npm/trustgraph-wasm/web/trustgraph_wasm.js
+      - name: "Suite: TypeScript types of the WebAssembly package (init, initSync)"
+        run: pnpm run typecheck:wasm
+      - name: Benchmark (informational)
+        run: node tests/js/bench.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
+      # The support floor (docs/DEVELOPMENT.md, "Node versions"): the same
+      # build again, on the exact Node release that .node-floor pins.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .node-floor  # the support floor
+      - name: Node version (floor)
+        run: node --version
+      - name: "Suite: oldest supported Node: smoke test (node build)"
+        run: node tests/js/smoke.mjs target/npm/trustgraph-wasm/node/trustgraph_wasm.cjs
+
+  node:
+    name: node-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # pnpm's version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc  # latest LTS
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: "Suite: build the native addon"
+        run: pnpm run build:node
+      - name: "Suite: native addon tests"
+        run: pnpm run test:node
+      - name: "Suite: exports match bindings/trustgraph.d.ts"
+        run: node tests/js/exports.mjs crates/trustgraph-node/index.js
+      - name: "Suite: interop with @digitalbazaar/vc"
+        run: node tests/js/interop.mjs crates/trustgraph-node/index.js
+      # The support floor (docs/DEVELOPMENT.md, "Node versions"), on every OS:
+      # the same addon again, on the exact Node release that .node-floor pins.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .node-floor  # the support floor
+      - name: Node version (floor)
+        run: node --version
+      - name: "Suite: oldest supported Node: smoke test"
+        run: node tests/js/smoke.mjs crates/trustgraph-node/index.js
+      - name: "Suite: oldest supported Node: interop with @digitalbazaar/vc"
+        run: node tests/js/interop.mjs crates/trustgraph-node/index.js

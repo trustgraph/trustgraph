@@ -1,0 +1,246 @@
+name: Factory provenance
+
+# Reusable workflow. A product repo calls it when a human merges a factory PR
+# (see templates/product-repo/.github/workflows/factory-provenance.yml).
+# It signs, with the factory's did:key, a Trust Atom about the PR that carries
+# an in-toto agent-run statement, verifies it, uploads it as an artifact, and
+# posts it as a PR comment. docs/dogfood-trust-graph.md explains the design.
+#
+# Least privilege, one job per power:
+#   gather  - read-only token, no key:   PR facts -> statement.json
+#   sign    - key, no write token:       statement -> signed credential
+#   publish - PR write token, no key:    credential -> PR comment
+# No job checks out or runs product-repo code. PR text is data: it reaches
+# the scripts as files, never through `${{ }}` in a shell line.
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: Factory commit sha this workflow was called at (same sha as in `uses:`)
+        required: true
+        type: string
+      pr_number:
+        description: Number of the merged PR in the calling repo
+        required: true
+        type: number
+      factory_did:
+        description: The factory's public did:key; signing fails if the secret key doesn't match it
+        required: true
+        type: string
+      factory_repository:
+        description: Where the factory lives
+        required: false
+        type: string
+        default: harlantwood/factory
+      trust_rev:
+        description: trustgraph commit to build `trust` from
+        required: false
+        type: string
+        default: 6c824a07a7ea0ba827ab32686760c8d09c83eeb6
+      require_label:
+        description: Refuse PRs without this label ('' to skip)
+        required: false
+        type: string
+        default: ai-generated
+    secrets:
+      FACTORY_TRUST_KEY:
+        description: The factory's secretKeyMultibase, from `trust key export`
+        required: true
+    outputs:
+      atom_id:
+        description: Content ID (Qm...) of the signed Trust Atom
+        value: ${{ jobs.sign.outputs.atom_id }}
+
+permissions: {}
+
+concurrency:
+  group: factory-provenance-${{ github.repository }}-${{ inputs.pr_number }}
+  cancel-in-progress: false
+
+env:
+  STATEMENT_ARTIFACT: provenance-statement-pr-${{ inputs.pr_number }}
+  RESULT_ARTIFACT: factory-provenance-pr-${{ inputs.pr_number }}
+
+jobs:
+  gather:
+    name: Gather PR facts (read-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+      statuses: read
+    steps:
+      - name: Check inputs
+        env:
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          TRUST_REV: ${{ inputs.trust_rev }}
+        run: |
+          [[ "$FACTORY_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::factory_ref must be a full commit sha"; exit 1; }
+          [[ "$TRUST_REV" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::trust_rev must be a full commit sha"; exit 1; }
+
+      - name: Check out the factory at the pinned ref
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.factory_repository }}
+          ref: ${{ inputs.factory_ref }}
+          path: factory
+          persist-credentials: false
+
+      - name: Read the PR with gh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+        run: |
+          mkdir -p out
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
+            --json "$(python3 factory/scripts/provenance.py gh-fields)" > out/pr.json
+
+      - name: Build the agent-run statement
+        env:
+          PR: ${{ inputs.pr_number }}
+          FACTORY_REPOSITORY: ${{ inputs.factory_repository }}
+          FACTORY_REF: ${{ inputs.factory_ref }}
+          FACTORY_DID: ${{ inputs.factory_did }}
+          TRUST_REV: ${{ inputs.trust_rev }}
+          REQUIRE_LABEL: ${{ inputs.require_label }}
+        run: |
+          python3 factory/scripts/provenance.py statement \
+            --pr-json out/pr.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --factory-repo "$FACTORY_REPOSITORY" \
+            --factory-ref "$FACTORY_REF" \
+            --factory-did "$FACTORY_DID" \
+            --signer-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --trust-rev "$TRUST_REV" \
+            --require-label "$REQUIRE_LABEL" > out/statement.json
+          cat out/statement.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.STATEMENT_ARTIFACT }}
+          path: out/statement.json
+          retention-days: 1
+
+  sign:
+    name: Sign and verify (holds the key)
+    needs: gather
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      atom_id: ${{ steps.verify.outputs.atom_id }}
+    steps:
+      - name: Check out the factory at the pinned ref
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.factory_repository }}
+          ref: ${{ inputs.factory_ref }}
+          path: factory
+          persist-credentials: false
+
+      # No cache in the job that holds the key: a poisoned cache entry would
+      # run attacker code next to the secret. Building takes ~2 minutes.
+      - name: Install the trust CLI
+        env:
+          TRUST_REV: ${{ inputs.trust_rev }}
+        run: |
+          cargo install --locked --git https://github.com/trustgraph/trustgraph \
+            --rev "$TRUST_REV" trustgraph-cli
+
+      - name: Check the trust CLI
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/trust" --version
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.STATEMENT_ARTIFACT }}
+          path: out
+
+      - name: Import the factory key into a temporary TRUST_HOME
+        env:
+          FACTORY_TRUST_KEY: ${{ secrets.FACTORY_TRUST_KEY }}
+          FACTORY_DID: ${{ inputs.factory_did }}
+          TRUST_HOME: ${{ runner.temp }}/trust-home
+        run: |
+          umask 077
+          printf '%s' "$FACTORY_TRUST_KEY" | trust key import factory > /dev/null
+          did=$(trust key show factory | python3 -c 'import json,sys; print(json.load(sys.stdin)["did"])')
+          if [ "$did" != "$FACTORY_DID" ]; then
+            echo "::error::FACTORY_TRUST_KEY is for $did, not the pinned factory_did $FACTORY_DID"
+            exit 1
+          fi
+
+      - name: Sign the Trust Atom
+        env:
+          FACTORY_DID: ${{ inputs.factory_did }}
+          TRUST_HOME: ${{ runner.temp }}/trust-home
+        run: |
+          python3 factory/scripts/provenance.py atom \
+            --statement out/statement.json --factory-did "$FACTORY_DID" > out/atom.json
+          trust sign --key factory --pretty out/atom.json > out/credential.json
+
+      - name: Forget the key
+        if: always()
+        env:
+          TRUST_HOME: ${{ runner.temp }}/trust-home
+        run: rm -rf "$TRUST_HOME"
+
+      - name: Verify with no key present
+        id: verify
+        env:
+          TRUST_HOME: ${{ runner.temp }}/trust-verify
+          FACTORY_DID: ${{ inputs.factory_did }}
+        run: |
+          trust verify out/credential.json > out/verify.json
+          cat out/verify.json
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          v = json.loads(open("out/verify.json").readline())
+          assert v["valid"] is True, v
+          assert v["issuer"] == os.environ["FACTORY_DID"], v
+          print(f"atom_id={v['id']}")
+          PY
+
+      - name: Render the PR comment
+        env:
+          RESULT_ARTIFACT: ${{ env.RESULT_ARTIFACT }}
+        run: |
+          python3 factory/scripts/provenance.py comment \
+            --statement out/statement.json --credential out/credential.json \
+            --verify out/verify.json --artifact "$RESULT_ARTIFACT" > out/comment.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.RESULT_ARTIFACT }}
+          path: |
+            out/statement.json
+            out/atom.json
+            out/credential.json
+            out/verify.json
+            out/comment.md
+          retention-days: 90
+
+  publish:
+    name: Comment on the PR (no key)
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.RESULT_ARTIFACT }}
+          path: out
+
+      - name: Post the signed credential
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file out/comment.md

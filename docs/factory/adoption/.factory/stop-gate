@@ -1,0 +1,2 @@
+# The fast gate the factory must pass before it stops (L1). Same as CI's lint + test jobs.
+cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && scripts/check-core-purity.sh
