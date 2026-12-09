@@ -196,8 +196,12 @@ mod tests {
     #[test]
     fn a_long_error_text_is_cut() {
         let long = format!("{}", error(ureq::Error::BadUri("é".repeat(60_000))));
-        assert_eq!(long.chars().count(), MAX_ERROR_CHARS + 1, "{}", &long[..200]);
-        assert!(long.starts_with("bad uri: éé") && long.ends_with("é…"), "{}", &long[..200]);
+        assert_eq!(long.chars().count(), MAX_ERROR_CHARS + 1, "{}", long.chars().take(100).collect::<String>());
+        assert!(
+            long.starts_with("bad uri: éé") && long.ends_with("é…"),
+            "{}",
+            long.chars().take(100).collect::<String>()
+        );
         assert_eq!(error(ureq::Error::BadUri("x".into())).to_string(), "bad uri: x");
     }
 

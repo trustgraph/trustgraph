@@ -153,14 +153,7 @@ fn refused_in_place(meta: impl Borrow<std::io::Result<fs::Metadata>>) -> bool {
 /// keeps the log it must extend. Otherwise another user may have written
 /// it, and putting it back would keep their log as that floor (#484, S-2).
 fn refused_entry_advice(did: &str, path: &Path, meta: &fs::Metadata) -> String {
-    #[cfg(unix)]
-    let ours = crate::io::check_owner(path, meta).is_ok();
-    #[cfg(not(unix))]
-    let ours = {
-        let _ = (path, meta);
-        true
-    };
-    if ours {
+    if entry_is_ours(path, meta) {
         format!(
             "{did}: its cached log was refused, and it is the log any new one must extend, so it is not replaced; \
              fix what the refusal names and restore the entry as one file you own (move it aside, check it, and \
@@ -171,11 +164,43 @@ fn refused_entry_advice(did: &str, path: &Path, meta: &fs::Metadata) -> String {
         format!(
             "{did}: its cached log was refused, and it is the log any new one must extend, so it is not replaced; \
              another user owns the entry or can write it, so its content may be theirs and must not be put back. \
-             Remove it with `trust did forget {did}`, then resolve {did} from its host or from a log you trust \
-             from its issuer (`trust did resolve {did} --log FILE`): forgetting drops the rollback protection for \
-             {did}, so that lookup trusts whatever log it gets"
+             Remove it with `trust did forget {did}`, then resolve {did} again: forgetting drops the rollback \
+             protection for {did}, so that lookup trusts whatever log its host serves"
         )
     }
+}
+
+/// Whether the refused cache entry at `path`, whose `lstat` is `meta`, is
+/// the caller's: owned by them, and no one else can write it
+/// ([`crate::io::check_owner`]; always, elsewhere than Unix).
+fn entry_is_ours(path: &Path, meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        crate::io::check_owner(path, meta).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, meta);
+        true
+    }
+}
+
+/// The remedy [`crate::io::check_owner`] ends its refusal of a group- or
+/// world-writable file with. It keeps the file's content.
+const CHMOD_REMEDY: &str = "; `chmod go-w` it, after checking it";
+
+/// The error for the refused `did:webvh` cache entry of `did` at `path`
+/// (see [`refused_entry_advice`]), from the refusal `refusal`. When the
+/// entry is not the caller's, the refusal's own `chmod go-w` remedy is
+/// left out: it would keep content another user may have written as the
+/// log every later one must extend (#484, S-2).
+fn refused_entry_error(did: &str, path: &Path, meta: &fs::Metadata, refusal: anyhow::Error) -> anyhow::Error {
+    let advice = refused_entry_advice(did, path, meta);
+    if entry_is_ours(path, meta) {
+        return refusal.context(advice);
+    }
+    let reason = format!("{refusal:#}").replace(CHMOD_REMEDY, "");
+    anyhow!("{advice}: {reason}")
 }
 
 /// `s` for an error message: whole if it has at most [`MAX_ECHO_CHARS`]
@@ -768,7 +793,7 @@ impl Resolver {
                 let lstat = is_webvh(did).then(|| fs::symlink_metadata(&path));
                 if let Some(lstat) = lstat.filter(|lstat| refused_in_place(lstat)) {
                     return Err(match lstat {
-                        Ok(meta) => e.context(refused_entry_advice(did, &path, &meta)),
+                        Ok(meta) => refused_entry_error(did, &path, &meta, e),
                         // `lstat` fails when it cannot search `cache/did`: the
                         // cause is the directory, not the entry (#468, S-4).
                         Err(cause) => {
@@ -2586,6 +2611,8 @@ mod tests {
         let (did, err) = offline_refusal(|path| fs::set_permissions(path, fs::Permissions::from_mode(0o664)).unwrap());
         assert!(err.contains("group- or world-writable"), "{err}");
         assert_says_forget_and_not_restore(&did, &err);
+        assert!(!err.contains("`chmod go-w` it, after"), "the refusal's remedy keeps the entry: {err}");
+        assert!(!err.contains("--log"), "a given log guards nothing after forget: {err}");
     }
 
     /// #484, S-2: so does a refused `did:webvh` entry another user owns.

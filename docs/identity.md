@@ -261,8 +261,8 @@ feed's owner, see [feeds](feeds.md)) resolve the DID when it isn't a
   or others can write it, its content may be theirs (a fork log, signed
   with a key the DID rotated out), and putting it back would keep their log
   as the one every later log must extend. Then the error says not to put it
-  back: remove it with `trust did forget DID`, and resolve the DID from its
-  host, or from a log you trust from its issuer, knowing the rollback
+  back (nor to `chmod go-w` it, which would keep it too): remove it with
+  `trust did forget DID`, and resolve the DID again, knowing the rollback
   protection is gone. The lookup is not tried again in
   that run. A `did:webvh` entry written by a development build from before
   the cache recorded the log its domain served is ignored, and the DID
